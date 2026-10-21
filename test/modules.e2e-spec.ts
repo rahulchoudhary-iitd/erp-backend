@@ -120,4 +120,20 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const dash = (await a.get('/dashboard').expect(200)).body;
     expect(dash.stock).toBeUndefined();
   });
+
+  it('installs the studio design library as a template and instantiates it with dependencies', async () => {
+    const { adminToken } = await h.createEnterprise('Studio Ltd', ['projects'], 'admin@studio.test');
+    const a = h.api(adminToken);
+    const lib = (await a.get('/project-setup/template-library').expect(200)).body;
+    expect(lib[0]).toMatchObject({ key: 'architecture-studio', itemCount: 122 });
+    const t = (await a.post('/project-setup/template-library/architecture-studio/install').expect(201)).body;
+    await a.post('/project-setup/template-library/architecture-studio/install').expect(409);
+    expect(t.items).toHaveLength(122);
+    const withDeps = t.items.filter((i: any) => i.dependsOn.length).length;
+    expect(withDeps).toBeGreaterThan(100);
+    const proj = (await a.post(`/projects/from-template/${t._id ?? t.id}`, { name: 'Villa 12' }).expect(201)).body;
+    const pid = proj.project?._id ?? proj.project?.id ?? proj._id ?? proj.id;
+    const ds = (await a.get(`/projects/${pid}/deliverables`).expect(200)).body;
+    expect((ds.deliverables ?? ds).length).toBe(122);
+  });
 });

@@ -1,0 +1,939 @@
+{
+ "key": "architecture-studio",
+ "name": "Architecture & interior studio – design deliverables",
+ "description": "The default design-document checklist used by the studio, with dependencies between deliverables.",
+ "items": [
+  {
+   "key": "d1",
+   "name": "Life Style Questionaire - Doc1",
+   "dependsOn": []
+  },
+  {
+   "key": "d2",
+   "name": "Services Requirement Check List - Doc2",
+   "dependsOn": []
+  },
+  {
+   "key": "d3",
+   "name": "Space Planning Requirements - Doc3",
+   "dependsOn": []
+  },
+  {
+   "key": "d4",
+   "name": "Architectural Layout - PR100",
+   "dependsOn": []
+  },
+  {
+   "key": "d5",
+   "name": "Space Planning Layout & Presentation for Façade - Doc4",
+   "dependsOn": [
+    "d1",
+    "d2",
+    "d3",
+    "d4"
+   ]
+  },
+  {
+   "key": "d6",
+   "name": "Architectural BOQ - Doc5",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d7",
+   "name": "List - Architectural Drawings - Doc6",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d8",
+   "name": "List of Exterior Finishes - Doc7",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d9",
+   "name": "Civil Layout: Basement - AR200",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d10",
+   "name": "Civil Layout: Stilt Floor - AR210",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d11",
+   "name": "Civil Layout: Typical Floor - AR220",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d12",
+   "name": "Civil Layout: Terrace - AR230",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d13",
+   "name": "Door Window Schedule (Plan & Openings Elevation) and Door/Window Frame detail - AR240",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d14",
+   "name": "Building Architectural section - AR250",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d15",
+   "name": "Staircase Section - AR260",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d16",
+   "name": "Elevation with detail - AR207",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d17",
+   "name": "Ramp and Gate side detail - AR270",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d18",
+   "name": "Niche location marking plan & detail (basic) - AR280",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d19",
+   "name": "Fixed wood work platform drawing - AR290",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d20",
+   "name": "Structure drawing - ST300",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d21",
+   "name": "Sleeves for services - ST310",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d22",
+   "name": "Slab electrical : Basement - AR-SE-400",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d23",
+   "name": "Slab electrical : Stilt - AR-SE-410",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d24",
+   "name": "Slab electrical : Typical - AR-SE-420",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d25",
+   "name": "Slab electrical : terrace - AR-SE-430",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d26",
+   "name": "All floor plumbing detail - AR-PB-500",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d27",
+   "name": "Toilet fixture detail plan & elevation - AR-PB-510",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d28",
+   "name": "Kitchen Layout & plumbing - AR-PB-520",
+   "dependsOn": [
+    "d5"
+   ]
+  },
+  {
+   "key": "d29",
+   "name": "Interior Design Concept 1- Introduction - Doc8",
+   "dependsOn": [
+    "d4",
+    "d5"
+   ]
+  },
+  {
+   "key": "d30",
+   "name": "Interior Design Concept 1- Development - Doc9",
+   "dependsOn": [
+    "d29"
+   ]
+  },
+  {
+   "key": "d31",
+   "name": "Interior Design Concept 1- Detailed - Doc10",
+   "dependsOn": [
+    "d30"
+   ]
+  },
+  {
+   "key": "d32",
+   "name": "Interior Furniture Layout Plan : TYPICAL - INT-LAY-100",
+   "dependsOn": [
+    "d31"
+   ]
+  },
+  {
+   "key": "d33",
+   "name": "Master bedroom - INT-SLD-101",
+   "dependsOn": [
+    "d32"
+   ]
+  },
+  {
+   "key": "d34",
+   "name": "Bedroom 1 - INT-SLD-102",
+   "dependsOn": [
+    "d32"
+   ]
+  },
+  {
+   "key": "d35",
+   "name": "Bedroom 2 - INT-SLD-103",
+   "dependsOn": [
+    "d32"
+   ]
+  },
+  {
+   "key": "d36",
+   "name": "Bedroom 3 - INT-SLD-104",
+   "dependsOn": [
+    "d32"
+   ]
+  },
+  {
+   "key": "d37",
+   "name": "Living & dining area - INT-SLD-105",
+   "dependsOn": [
+    "d32"
+   ]
+  },
+  {
+   "key": "d38",
+   "name": "Entry lobby - INT-SLD-106",
+   "dependsOn": [
+    "d32"
+   ]
+  },
+  {
+   "key": "d39",
+   "name": "Kitchen and Utility - INT-SLD-107",
+   "dependsOn": [
+    "d32"
+   ]
+  },
+  {
+   "key": "d40",
+   "name": "Interior Design 3D view compilation DOC.11",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d41",
+   "name": "List-interior Drawings DOC.12",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d42",
+   "name": "Interior BOQ DOC13",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d43",
+   "name": "List - Toilet Fitting Fixtures and selection DOC14",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d44",
+   "name": "Quanitity- Stone and Tiles DOC15",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d45",
+   "name": "Selection - Stone and Tiles, Laminates, Veneers, PU, and other finishes - FINISHING SCHEDULE DOC16",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d46",
+   "name": "Selection - Switch/Socket Model DOC17",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d47",
+   "name": "Selection - Architecture lights (in isloation) DOC18",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d48",
+   "name": "List - Fixed Furniture DOC19",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d49",
+   "name": "List - Loose Furniture DOC20",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d50",
+   "name": "List - Kitchen Applicances with size DOC21",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d51",
+   "name": "List - Electronics (TV, music etc) with detail DOC22",
+   "dependsOn": [
+    "d33",
+    "d34",
+    "d35",
+    "d36",
+    "d37",
+    "d38",
+    "d39"
+   ]
+  },
+  {
+   "key": "d52",
+   "name": "Reflected Ceiling Plan INT-SL-600",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d53",
+   "name": "False ceiling sections INT-SL-610",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d54",
+   "name": "Electrical light looping INT-SL-620",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d55",
+   "name": "Wall Electrical INT-SL-630",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d56",
+   "name": "Toilet wall & floor tiling details INT-SL-640",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d57",
+   "name": "Flooring Layout INT-SL-650",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d58",
+   "name": "Wall Elevation INT-SL-660",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d59",
+   "name": "Reflected Ceiling Plan INT-BS-700",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d60",
+   "name": "False ceiling sections INT-BS-710",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d61",
+   "name": "Electrical light looping INT-BS-720",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d62",
+   "name": "Wall Electrical INT-BS-730",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d63",
+   "name": "Toilet wall & floor tiling details INT-BS-740",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d64",
+   "name": "Flooring Layout INT-BS-750",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d65",
+   "name": "Wall Elevation INT-SL-660",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d66",
+   "name": "Flooring plan: Stilt INT-TR-800",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d67",
+   "name": "Toilet wall & floor tiling details INT-TR-810",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d68",
+   "name": "Wall Electrical INT-TR-820",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d69",
+   "name": "Staircase finishing Drawing INT-FIN-900",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d70",
+   "name": "Staircase Railing Drawing INT-FIN-910",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d71",
+   "name": "Lift Façade INT-FIN-920",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d72",
+   "name": "Toilet wall & floor tiling details INT-TLT-200",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d73",
+   "name": "Toilet 1 Tiling Layout and Elevation INT-TLT-201",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d74",
+   "name": "Toilet 2 Tiling Layout and Elevation INT-TLT-202",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d75",
+   "name": "Toilet 3 Tiling Layout and Elevation INT-TLT-203",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d76",
+   "name": "Toilet 4 Tiling Layout and Elevation INT-TLT-204",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d77",
+   "name": "Toilet 5 Tiling Layout and Elevation INT-TLT-205",
+   "dependsOn": [
+    "d40",
+    "d45"
+   ]
+  },
+  {
+   "key": "d78",
+   "name": "Power Electrical Layout :Master bedroom & toilet INT-ELE-301",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d79",
+   "name": "Power Electrical Layout:Bedroom 1 & toilet 1 INT-ELE-302",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d80",
+   "name": "Power Electrical Layout:Bedroom 2 & toilet 2 INT-ELE-303",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d81",
+   "name": "Power Electrical Layout:Bedroom 3 & toilet 3 INT-ELE-304",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d82",
+   "name": "Power Electrical Layout:Living & dining area INT-ELE-305",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d83",
+   "name": "Power Electrical Layout:Powder washroom, Entry lobby INT-ELE-306",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d84",
+   "name": "Power Electrical Layout:Kitchen and Utility INT-ELE-307",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d85",
+   "name": "Power Electrical Layout Balcony INT-ELE-308",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d86",
+   "name": "Reflected Ceiling Plan: master bedroom & toilet INT-RCP-401",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d87",
+   "name": "Reflected Ceiling Plan: Bedroom 1 & toilet 1 INT-RCP-402",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d88",
+   "name": "Reflected Ceiling Plan: Bedroom 2 & toilet 2 INT-RCP-403",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d89",
+   "name": "Reflected Ceiling Plan: Bedroom 3 & toilet 3 INT-RCP-404",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d90",
+   "name": "Reflected Ceiling Plan: Living & dining area INT-RCP-405",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d91",
+   "name": "Reflected Ceiling Plan: Powder washroom, Entry lobby INT-RCP-406",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d92",
+   "name": "Reflected Ceiling Plan: Kitchen and Utility INT-RCP-407",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d93",
+   "name": "Reflected Ceiling Plan Balcony INT-RCP-408",
+   "dependsOn": [
+    "d40"
+   ]
+  },
+  {
+   "key": "d94",
+   "name": "Quantity - Architectural light DOC24",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d95",
+   "name": "Quantity - Decorative Light DOC25",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d96",
+   "name": "Electrical light looping : master bedroom & toilet INT-PE-501",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d97",
+   "name": "Electrical light looping : Bedroom 1 & toilet 1 INT-PE-502",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d98",
+   "name": "Electrical light looping : Bedroom 2 & toilet 2 INT-PE-503",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d99",
+   "name": "Electrical light looping : Bedroom 3 & toilet 3 INT-PE-504",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d100",
+   "name": "Electrical light looping : Living & dining area INT-PE-505",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d101",
+   "name": "Electrical light looping : Powder washroom, Entry lobby INT-PE-506",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d102",
+   "name": "Electrical light looping : Kitchen and Utility INT-PE-507",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d103",
+   "name": "Electrical light looping : Balcony INT-PE-508",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d104",
+   "name": "Flooring Layout: Basement FF-600",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d105",
+   "name": "Flooring Layout:Stilt Layout FF-601",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d106",
+   "name": "Flooring Layout:Typical Layout FF-602",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d107",
+   "name": "Flooring Layout:Terrace Layout FF-603",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d108",
+   "name": "Flooring Details FF-604",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d109",
+   "name": "Quanitity- Stone and Tiles- Final DOC25",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d110",
+   "name": "Master bedroom INT-EV-701",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d111",
+   "name": "Bedroom 1 INT-EV-702",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d112",
+   "name": "Bedroom 2 INT-EV-703",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d113",
+   "name": "Bedroom 3 INT-EV-704",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d114",
+   "name": "Living & dining area INT-EV-705",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d115",
+   "name": "Entry lobby INT-EV-706",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d116",
+   "name": "Kitchen and Utility INT-EV-707",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d117",
+   "name": "Any other required detail dawing INT-EV-708",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d118",
+   "name": "Fixed furniture drawings (All fixed wood work drawing wardrobe, TV unit, Vanity, Kitchen. Partitoin, Sliding Doors etc) FF-800",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d119",
+   "name": "Door and cover molding design (entrance and main) FF-850",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d120",
+   "name": "Loose Furniture drawings FF-860",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d121",
+   "name": "Fabrication drawings, FF-860",
+   "dependsOn": [
+    "d1"
+   ]
+  },
+  {
+   "key": "d122",
+   "name": "List - Interior Finishes, Stone and Tiles, Laminates, Veneers, PU, and other finishes - FINISHING SCHEDULE DOC26",
+   "dependsOn": [
+    "d1"
+   ]
+  }
+ ]
+}

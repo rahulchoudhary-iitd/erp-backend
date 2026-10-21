@@ -140,6 +140,16 @@ export class ProjectsController {
     return this.tpl.list(eid);
   }
 
+  @Get('project-setup/template-library') @Perm('projects.templates')
+  templateLibrary() {
+    return this.tpl.library();
+  }
+
+  @Post('project-setup/template-library/:key/install') @Perm('projects.templates')
+  templateInstall(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('key') key: string) {
+    return this.tpl.installFromLibrary(eid, key, u);
+  }
+
   @Post('project-setup/templates') @Perm('projects.templates')
   templateCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: TemplateDto) {
     return this.tpl.save(eid, null, b, u);

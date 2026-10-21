@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
 import { Model, Types } from 'mongoose';
@@ -7,6 +7,7 @@ import { oid } from '../common/db/objectid';
 import { addDays } from '../common/utils/dates';
 import { AuditService } from '../audit/audit.service';
 import { ProjectsService } from './projects.service';
+import { TEMPLATE_LIBRARY } from './library';
 import { Deliverable, Project, ProjectTemplate, ProjectTracker, TrackerTemplate } from './projects.schemas';
 
 @Injectable()
@@ -58,6 +59,17 @@ export class TemplatesService {
     const t = await this.templates.create({ ...dto, enterpriseId: oid(eid) });
     this.audit.record(actor, 'project_template.created', 'project_template', t._id);
     return t;
+  }
+
+  library() {
+    return TEMPLATE_LIBRARY.map((t) => ({ key: t.key, name: t.name, description: t.description, itemCount: t.items.length }));
+  }
+
+  async installFromLibrary(eid: string, key: string, actor: AuthUser) {
+    const t = TEMPLATE_LIBRARY.find((x) => x.key === key);
+    if (!t) throw new NotFoundException('Unknown library template');
+    if (await this.templates.exists({ enterpriseId: oid(eid), name: t.name })) throw new ConflictException('This template is already installed');
+    return this.save(eid, null, { name: t.name, description: t.description, items: t.items.map((i) => ({ ...i })) }, actor);
   }
 
   async remove(eid: string, id: string) {
