@@ -13,14 +13,14 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     name: 'Employee',
     description: 'Everyday self-service access.',
-    permissions: ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self', 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view', 'inventory.request', 'inventory.receive_return', 'inventory.view'],
+    permissions: ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self', 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view', 'inventory.request', 'inventory.view'],
   },
   {
     name: 'Manager',
     description: 'Approves leave & regularisation, sees the team.',
     permissions: [
       'users.view', 'attendance.self', 'attendance.team', 'attendance.approve', 'attendance.checkin', 'leave.self', 'leave.approve', 'time.self', 'time.team',
-      'projects.view_assigned', 'projects.manage', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'inventory.view', 'inventory.request', 'inventory.approve', 'inventory.receive_return', 'reports.cost',
+      'projects.view_assigned', 'projects.manage', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'inventory.view', 'inventory.request', 'inventory.approve', 'reports.cost',
     ],
   },
   {
@@ -45,9 +45,29 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     name: 'Production supervisor',
     description: 'Runs the shop floor: deliverables, labour logs, material requests.',
     permissions: [
-      'projects.view_all', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'labour.view', 'labour.log', 'inventory.view', 'inventory.request', 'inventory.receive_return', 'inventory.adjust', 'time.self',
+      'projects.view_all', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'labour.view', 'labour.log', 'inventory.view', 'inventory.request', 'inventory.adjust', 'time.self',
       'attendance.self', 'attendance.checkin', 'leave.self',
     ],
+  },
+  {
+    name: 'Site supervisor',
+    description: 'Runs a site: raises material requests, receives deliveries, lends to other sites, returns surplus.',
+    permissions: ['execution.request', 'projects.view_assigned', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self'],
+  },
+  {
+    name: 'Site project manager',
+    description: 'Decides what each site gets and from where; approves returns and purchases.',
+    permissions: ['execution.view_all', 'execution.allocate', 'execution.assign', 'execution.reports', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self'],
+  },
+  {
+    name: 'Execution store manager',
+    description: 'Runs the central store for site execution.',
+    permissions: ['execution.store', 'execution.view_all', 'execution.catalog', 'attendance.self', 'leave.self'],
+  },
+  {
+    name: 'Execution procurement manager',
+    description: 'Buys for the store, collects quotes, handles vendor returns and invoices.',
+    permissions: ['execution.procure', 'execution.view_all', 'execution.catalog', 'execution.reports', 'attendance.self', 'leave.self'],
   },
   {
     name: 'Accountant',

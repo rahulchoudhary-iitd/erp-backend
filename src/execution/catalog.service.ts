@@ -1,0 +1,170 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
+import { AuthUser } from '../common/decorators';
+import { oid } from '../common/db/objectid';
+import { TxService } from '../common/tx.service';
+import { escapeRegex } from '../common/utils/pagination';
+import { r4 } from '../common/utils/num';
+import { AuditService } from '../audit/audit.service';
+import { UsersService } from '../org/users.service';
+import { Project } from '../projects/projects.schemas';
+import { ExecItem, ExecSite, ExecSiteStock, ExecVendor } from './execution.schemas';
+
+/** Items, vendors, sites and the two kinds of stock (central store, per-site). */
+@Injectable()
+export class ExecCatalogService {
+  constructor(
+    @InjectModel(ExecItem.name) readonly items: Model<ExecItem>,
+    @InjectModel(ExecVendor.name) readonly vendors: Model<ExecVendor>,
+    @InjectModel(ExecSite.name) readonly sites: Model<ExecSite>,
+    @InjectModel(ExecSiteStock.name) readonly siteStock: Model<ExecSiteStock>,
+    @InjectModel(Project.name) private readonly projects: Model<Project>,
+    private readonly users: UsersService,
+    private readonly tx: TxService,
+    private readonly audit: AuditService,
+  ) {}
+
+  // ---------------------------------------------------------------- stock primitives
+
+  /** Atomically changes the central store quantity; a decrease never takes it below zero. */
+  async addStoreStock(eid: string | Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession) {
+    const filter: any = { _id: itemId, enterpriseId: oid(eid) };
+    if (delta < 0) filter.storeQty = { $gte: -delta - 1e-9 };
+    const r = await this.items.findOneAndUpdate(filter, { $inc: { storeQty: r4(delta) } }, { new: true, session });
+    if (!r) {
+      const it = await this.items.findById(itemId).session(session ?? null);
+      if (!it) throw new NotFoundException('Item not found');
+      throw new BadRequestException(`Not enough in the store: ${it.storeQty} ${it.unit} of ${it.name} available`);
+    }
+    return r;
+  }
+
+  /** Atomically changes what a site holds; a decrease never takes it below zero. */
+  async addSiteStock(eid: string | Types.ObjectId, projectId: Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession) {
+    if (delta < 0) {
+      const r = await this.siteStock.findOneAndUpdate({ enterpriseId: oid(eid), projectId, itemId, qty: { $gte: -delta - 1e-9 } }, { $inc: { qty: r4(delta) } }, { new: true, session });
+      if (!r) throw new BadRequestException('The site does not hold that much of this item');
+      return r;
+    }
+    return this.siteStock.findOneAndUpdate({ enterpriseId: oid(eid), projectId, itemId }, { $inc: { qty: r4(delta) } }, { upsert: true, new: true, session });
+  }
+
+  async siteHolds(eid: string, projectId: Types.ObjectId | string, itemId: Types.ObjectId | string): Promise<number> {
+    return (await this.siteStock.findOne({ enterpriseId: oid(eid), projectId: oid(projectId), itemId: oid(itemId) }).lean())?.qty ?? 0;
+  }
+
+  // ---------------------------------------------------------------- items
+
+  async listItems(eid: string, q: { q?: string; lowOnly?: boolean; includeInactive?: boolean }) {
+    const filter: any = { enterpriseId: oid(eid) };
+    if (!q.includeInactive) filter.active = true;
+    if (q.q) filter.name = new RegExp(escapeRegex(q.q), 'i');
+    const list = await this.items.find(filter).sort({ group: 1, name: 1 }).limit(2000).lean();
+    const out = list.map((i: any) => ({ ...i, id: String(i._id), _id: undefined, low: i.reorderLevel != null && i.storeQty <= i.reorderLevel }));
+    return q.lowOnly ? out.filter((i) => i.low) : out;
+  }
+
+  async createItem(eid: string, actor: AuthUser, dto: { name: string; unit: string; group?: string; storeQty?: number; reorderLevel?: number }) {
+    try {
+      const it = await this.items.create({ enterpriseId: oid(eid), name: dto.name, unit: dto.unit, group: dto.group, storeQty: dto.storeQty ?? 0, reorderLevel: dto.reorderLevel ?? null });
+      this.audit.record(actor, 'execution.item_created', 'exec_item', it._id, { name: it.name });
+      return it;
+    } catch (e: any) {
+      if (e.code === 11000) throw new ConflictException('An item with this name already exists');
+      throw e;
+    }
+  }
+
+  async updateItem(eid: string, actor: AuthUser, id: string, dto: { name?: string; unit?: string; group?: string; reorderLevel?: number | null; active?: boolean }) {
+    const patch = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined));
+    const it = await this.items.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, patch, { new: true });
+    if (!it) throw new NotFoundException('Item not found');
+    this.audit.record(actor, 'execution.item_updated', 'exec_item', it._id);
+    return it;
+  }
+
+  /** Bulk create from a spreadsheet; existing names are skipped. */
+  async importItems(eid: string, actor: AuthUser, rows: Array<{ name: string; unit: string; group?: string; qty?: number }>) {
+    let created = 0;
+    let skipped = 0;
+    for (const r of rows) {
+      const exists = await this.items.exists({ enterpriseId: oid(eid), name: r.name.trim() });
+      if (exists || !r.name.trim() || !r.unit?.trim()) { skipped++; continue; }
+      await this.items.create({ enterpriseId: oid(eid), name: r.name.trim(), unit: r.unit.trim(), group: r.group?.trim(), storeQty: Math.max(0, r.qty ?? 0) });
+      created++;
+    }
+    this.audit.record(actor, 'execution.items_imported', 'exec_item', undefined, { created, skipped });
+    return { created, skipped };
+  }
+
+  /** Counting the store: add or remove stock with a reason (damage, found, correction). */
+  async adjustStore(eid: string, actor: AuthUser, id: string, delta: number, reason: string) {
+    if (!delta) throw new BadRequestException('Enter a non-zero quantity');
+    const it = await this.addStoreStock(eid, oid(id), delta);
+    this.audit.record(actor, 'execution.store_adjusted', 'exec_item', it._id, { delta, reason });
+    return it;
+  }
+
+  // ---------------------------------------------------------------- vendors
+
+  listVendors(eid: string) {
+    return this.vendors.find({ enterpriseId: oid(eid) }).sort({ name: 1 });
+  }
+  async createVendor(eid: string, dto: { name: string; phone?: string }) {
+    try {
+      return await this.vendors.create({ enterpriseId: oid(eid), name: dto.name, phone: dto.phone });
+    } catch (e: any) {
+      if (e.code === 11000) throw new ConflictException('A vendor with this name already exists');
+      throw e;
+    }
+  }
+  async updateVendor(eid: string, id: string, dto: { name?: string; phone?: string; active?: boolean }) {
+    const v = await this.vendors.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, Object.fromEntries(Object.entries(dto).filter(([, x]) => x !== undefined)), { new: true });
+    if (!v) throw new NotFoundException('Vendor not found');
+    return v;
+  }
+
+  // ---------------------------------------------------------------- sites
+
+  /** Every project with its (optional) site assignment and a stock summary. */
+  async listSites(eid: string, actor: AuthUser, mineOnly: boolean) {
+    const sites = await this.sites.find({ enterpriseId: oid(eid) }).lean();
+    const byProject = new Map(sites.map((s) => [String(s.projectId), s]));
+    const projects = await this.projects.find({ enterpriseId: oid(eid), status: { $ne: 'cancelled' } }).select('name code').sort({ name: 1 }).lean();
+    const stock = await this.siteStock.aggregate([{ $match: { enterpriseId: oid(eid), qty: { $gt: 0 } } }, { $group: { _id: '$projectId', items: { $sum: 1 } } }]);
+    const items = new Map(stock.map((s) => [String(s._id), s.items]));
+    const people = await this.users.refs(sites.flatMap((s) => [s.supervisorId, s.managerId]));
+    let rows = projects.map((p: any) => {
+      const s = byProject.get(String(p._id));
+      return { projectId: String(p._id), name: p.name, code: p.code, supervisor: s?.supervisorId ? people.get(String(s.supervisorId)) ?? null : null, manager: s?.managerId ? people.get(String(s.managerId)) ?? null : null, supervisorId: s?.supervisorId ? String(s.supervisorId) : null, managerId: s?.managerId ? String(s.managerId) : null, stockedItems: items.get(String(p._id)) ?? 0 };
+    });
+    if (mineOnly) rows = rows.filter((r) => r.supervisorId === actor.sub || r.managerId === actor.sub);
+    return rows;
+  }
+
+  async assignSite(eid: string, actor: AuthUser, projectId: string, supervisorId: string | null, managerId: string | null) {
+    if (!(await this.projects.exists({ _id: oid(projectId), enterpriseId: oid(eid) }))) throw new NotFoundException('Project not found');
+    const s = await this.sites.findOneAndUpdate({ enterpriseId: oid(eid), projectId: oid(projectId) }, { supervisorId: supervisorId ? oid(supervisorId) : null, managerId: managerId ? oid(managerId) : null }, { upsert: true, new: true });
+    this.audit.record(actor, 'execution.site_assigned', 'exec_site', s._id, { projectId, supervisorId, managerId });
+    return s;
+  }
+
+  async siteFor(eid: string, projectId: string | Types.ObjectId) {
+    return this.sites.findOne({ enterpriseId: oid(eid), projectId: oid(projectId) });
+  }
+
+  /** What a site holds right now. */
+  async stockAtSite(eid: string, projectId: string) {
+    const rows = await this.siteStock.find({ enterpriseId: oid(eid), projectId: oid(projectId), qty: { $gt: 0 } }).lean();
+    const items = new Map((await this.items.find({ _id: { $in: rows.map((r) => r.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
+    return rows.map((r: any) => ({ itemId: String(r.itemId), name: items.get(String(r.itemId))?.name, unit: items.get(String(r.itemId))?.unit, qty: r.qty })).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
+  /** Sites that hold an item, for choosing where to borrow from. */
+  async whoHolds(eid: string, itemId: string, exceptProjectId?: string) {
+    const rows = await this.siteStock.find({ enterpriseId: oid(eid), itemId: oid(itemId), qty: { $gt: 0 }, ...(exceptProjectId ? { projectId: { $ne: oid(exceptProjectId) } } : {}) }).lean();
+    const ps = new Map((await this.projects.find({ _id: { $in: rows.map((r) => r.projectId) } }).select('name').lean()).map((p) => [String(p._id), p.name]));
+    return rows.map((r: any) => ({ siteId: String(r.projectId), name: ps.get(String(r.projectId)), qty: r.qty }));
+  }
+}
