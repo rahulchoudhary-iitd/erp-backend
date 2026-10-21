@@ -8,14 +8,13 @@ describe('projects, inventory and procurement (e2e)', () => {
   afterAll(async () => h.close());
 
   it('material flows end-to-end with weighted-average costing', async () => {
-    const { adminToken } = await h.createEnterprise('Woodworks', ['inventory', 'procurement'], 'admin@wood.test');
+    const { adminToken, adminId } = await h.createEnterprise('Woodworks', ['inventory', 'procurement'], 'admin@wood.test');
     const a = h.api(adminToken);
 
     // catalog
     const g = (await a.post('/inventory/groups', { name: 'Raw material' }).expect(201)).body;
     const c = (await a.post('/inventory/categories', { groupId: g.id, name: 'Boards' }).expect(201)).body;
-    const stockLoc = (await a.get('/inventory/locations').expect(200)).body[0];
-    expect(stockLoc.isDefault).toBe(true);
+    await a.get('/inventory/locations').expect(404); // furniture has one central store - no location management
     const item = (await a.post('/inventory/items', { categoryId: c.id, name: 'Plywood 18mm', unit: 'sheet', reorderLevel: 2, openingQty: 10, openingUnitCost: 1000 }).expect(201)).body;
     await a.post('/inventory/items', { categoryId: c.id, name: 'Plywood 18mm', unit: 'sheet' }).expect(409);
 
@@ -24,6 +23,11 @@ describe('projects, inventory and procurement (e2e)', () => {
     const dl = (await a.post(`/projects/${project._id ?? project.id}/deliverables`, { name: '3-seater sofa' }).expect(201)).body;
     const dlId = dl._id ?? dl.id;
     const projectId = project._id ?? project.id;
+
+    // furniture rule: only the deliverable's owner may request material for it
+    await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: item.id, qty: 15 }] }).expect(403);
+    await a.patch(`/deliverables/${dlId}`, { ownerId: adminId }).expect(200);
+    await a.post('/inventory/requests', { lines: [{ itemId: item.id, qty: 1 }] }).expect(400); // a deliverable is mandatory
 
     // request 15, approve 15, store only has 10
     const req = (await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: item.id, qty: 15 }] }).expect(201)).body;
@@ -38,6 +42,8 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(d.materialCost).toBe(10000);
     const pending = (await a.get('/inventory/movements/pending').expect(200)).body;
     expect(pending).toHaveLength(1);
+    const value = (await a.get('/inventory/value').expect(200)).body;
+    expect(value).toMatchObject({ storeValue: 0, dispatchedNotReceivedValue: 10000, dispatchedNotReceivedCount: 1 });
     await a.post(`/inventory/movements/${pending[0].id}/receive`).expect(201);
     let stock = (await a.get('/inventory/stock').expect(200)).body;
     expect(stock.items.find((i: any) => i.name === 'Plywood 18mm').qty).toBe(0);
@@ -57,7 +63,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     const allocs = (await a.get('/procurement/allocations').expect(200)).body;
     expect(allocs).toHaveLength(1);
     const po = (await a.post('/procurement/orders', { vendorId: vendor.id ?? vendor._id, allocations: [{ prId, lineId: prLineId, quoteId: quote._id ?? quote.id }] }).expect(201)).body;
-    expect(po.status).toBe('pending_approval');
+    expect(po.status).toBe('pending_approval'); // always, whatever the amount
     expect(po.totalAmount).toBe(6000);
     const poId = po._id ?? po.id;
     const poLineId = po.lines[0]._id ?? po.lines[0].id;
@@ -110,54 +116,5 @@ describe('projects, inventory and procurement (e2e)', () => {
     const net = led.items.reduce((s: number, r: any) => s + r.qtyDelta, 0);
     expect(Math.round(net * 10000) / 10000).toBe(3);
     void projectId;
-  });
-
-  it('site-style flow: location destination, store->site transfer, local purchase and consumption', async () => {
-    const { adminToken } = await h.createEnterprise('BuildCo', ['inventory'], 'admin@build.test');
-    const a = h.api(adminToken);
-    const g = (await a.post('/inventory/groups', { name: 'Civil' }).expect(201)).body;
-    const c = (await a.post('/inventory/categories', { groupId: g.id, name: 'Cement' }).expect(201)).body;
-    const cement = (await a.post('/inventory/items', { categoryId: c.id, name: 'Cement 50kg', unit: 'bag', openingQty: 100, openingUnitCost: 400 }).expect(201)).body;
-    const project = (await a.post('/projects', { name: 'Tower B' }).expect(201)).body;
-    const pid = project._id ?? project.id;
-    const site = (await a.post('/inventory/locations', { name: 'Tower B site', kind: 'site', projectId: pid }).expect(201)).body;
-
-    const req = (await a.post('/inventory/requests', { projectId: pid, destination: { kind: 'location', locationId: site._id ?? site.id }, lines: [{ itemId: cement.id, qty: 80 }] }).expect(201)).body;
-    const rid = req._id ?? req.id;
-    const lineId = req.lines[0]._id ?? req.lines[0].id;
-    await a.post(`/inventory/requests/${rid}/approve`, { lines: [{ lineId, approvedQty: 80 }] }).expect(201);
-    await a.post(`/inventory/requests/${rid}/lines/${lineId}/provide`, { qty: 50 }).expect(201);
-    await a.post(`/inventory/requests/${rid}/lines/${lineId}/local-purchase`, { qty: 30, unitCost: 450, vendorName: 'Local dealer', billNo: 'B-77' }).expect(201);
-
-    // in transit: store already lost 50, site has only the 30 locally bought
-    let stock = (await a.get(`/inventory/stock?locationId=${site._id ?? site.id}`).expect(200)).body;
-    expect(stock.items.find((i: any) => i.name === 'Cement 50kg').qty).toBe(30);
-    const pending = (await a.get('/inventory/movements/pending').expect(200)).body;
-    expect(pending).toHaveLength(1);
-    expect(pending[0].toName).toBe('Tower B site');
-    await a.post(`/inventory/movements/${pending[0].id}/receive`).expect(201);
-
-    stock = (await a.get(`/inventory/stock?locationId=${site._id ?? site.id}`).expect(200)).body;
-    const onSite = stock.items.find((i: any) => i.name === 'Cement 50kg');
-    expect(onSite.qty).toBe(80);
-    expect(onSite.avgCost).toBeCloseTo((50 * 400 + 30 * 450) / 80, 3);
-
-    // consumption books cost to the project
-    await a.post('/inventory/consume', { locationId: site._id ?? site.id, itemId: cement.id, qty: 20, projectId: pid }).expect(201);
-    await a.post('/inventory/consume', { locationId: site._id ?? site.id, itemId: cement.id, qty: 100, projectId: pid }).expect(400);
-    const p = (await a.get(`/projects/${pid}`).expect(200)).body;
-    expect(p.directMaterialCost).toBeCloseTo(20 * ((50 * 400 + 30 * 450) / 80), 2);
-
-    // site -> site style transfer + return from site back to store
-    const other = (await a.post('/inventory/locations', { name: 'Tower C site', kind: 'site' }).expect(201)).body;
-    const t = (await a.post('/inventory/transfers', { fromLocationId: site._id ?? site.id, toLocationId: other._id ?? other.id, itemId: cement.id, qty: 10 }).expect(201)).body;
-    await a.post(`/inventory/movements/${t._id ?? t.id}/receive`).expect(201);
-    const ret = (await a.post('/inventory/returns', { itemId: cement.id, fromLocationId: other._id ?? other.id, qty: 4, returnTo: 'store' }).expect(201)).body;
-    const rtid = ret._id ?? ret.id;
-    await a.post(`/inventory/returns/${rtid}/approve`).expect(201);
-    await a.post(`/inventory/returns/${rtid}/dispatch`).expect(201);
-    await a.post(`/inventory/returns/${rtid}/receive`).expect(201);
-    const all = (await a.get('/inventory/stock').expect(200)).body.items.find((i: any) => i.name === 'Cement 50kg');
-    expect(all.qty).toBe(110); // 100 opening + 30 bought locally - 20 consumed (transfers and returns only move stock)
   });
 });

@@ -42,27 +42,21 @@ export class ReturnsService {
     return r4(rows[0]?.q ?? 0);
   }
 
-  async create(eid: string, actor: AuthUser, dto: { itemId: string; qty: number; deliverableId?: string; projectId?: string; fromLocationId?: string; returnTo?: 'store' | 'vendor'; toLocationId?: string; vendorId?: string; reason?: string }) {
+  /** Furniture rule: material comes back from a deliverable to the central store. Cost is reversed when the store confirms receipt. */
+  async create(eid: string, actor: AuthUser, dto: { itemId: string; qty: number; deliverableId?: string; reason?: string }) {
     const item = await this.items.findOne({ _id: oid(dto.itemId), enterpriseId: oid(eid) }).lean();
     if (!item) throw new NotFoundException('Item not found');
-    if (!dto.deliverableId && !dto.fromLocationId) throw new BadRequestException('Say where the material is coming back from (a deliverable or a location)');
-    const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, dto.projectId);
-    if (dto.deliverableId) {
-      const held = await this.heldByDeliverable(eid, dto.deliverableId, dto.itemId);
-      const pending = (await this.returns.aggregate([{ $match: { enterpriseId: oid(eid), deliverableId: oid(dto.deliverableId), itemId: oid(dto.itemId), status: { $in: ['pending', 'approved', 'dispatched'] } } }, { $group: { _id: null, q: { $sum: '$qty' } } }]))[0]?.q ?? 0;
-      if (dto.qty > held - pending + 1e-9) throw new BadRequestException(`Only ${r4(held - pending)} ${item.unit} of ${item.name} can still be returned from this deliverable`);
-    } else {
-      const avail = await this.engine.available(dto.itemId, dto.fromLocationId!);
-      if (dto.qty > avail + 1e-9) throw new BadRequestException(`Only ${avail} ${item.unit} available at that location`);
-    }
-    const toLoc = (dto.returnTo ?? 'store') === 'store' ? (dto.toLocationId ? await this.locations.findOne({ _id: oid(dto.toLocationId), enterpriseId: oid(eid) }) : await this.catalog.defaultLocation(eid)) : null;
-    if ((dto.returnTo ?? 'store') === 'store' && !toLoc) throw new BadRequestException('Unknown destination store');
-    if (toLoc && dto.fromLocationId && eq(toLoc._id, dto.fromLocationId)) throw new BadRequestException('Source and destination are the same');
+    if (!dto.deliverableId) throw new BadRequestException('Choose the deliverable the material is coming back from');
+    const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
+    if (!t.deliverable) throw new NotFoundException('Deliverable not found');
+    const held = await this.heldByDeliverable(eid, dto.deliverableId, dto.itemId);
+    const pending = (await this.returns.aggregate([{ $match: { enterpriseId: oid(eid), deliverableId: oid(dto.deliverableId), itemId: oid(dto.itemId), status: { $in: ['pending', 'approved', 'dispatched'] } } }, { $group: { _id: null, q: { $sum: '$qty' } } }]))[0]?.q ?? 0;
+    if (dto.qty > held - pending + 1e-9) throw new BadRequestException(`Only ${r4(held - pending)} ${item.unit} of ${item.name} can still be returned from this deliverable`);
+    const store = await this.catalog.defaultLocation(eid);
     const number = await this.counters.next(oid(eid), 'STOCK_RETURN');
     const r = await this.returns.create({
       enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, deliverableId: t.deliverableId, projectId: t.projectId,
-      fromLocationId: dto.fromLocationId ? oid(dto.fromLocationId) : null, returnTo: dto.returnTo ?? 'store', toLocationId: toLoc?._id ?? null, vendorId: dto.vendorId ? oid(dto.vendorId) : null,
-      reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending',
+      fromLocationId: null, returnTo: 'store', toLocationId: store._id, reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending',
     });
     await this.notifications.notifyPermission(eid, 'inventory.approve', { type: 'inventory.return_requested', title: `Return #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: dto.reason, link: '/inventory/requests?tab=returns' }, actor.sub);
     return r;
@@ -103,23 +97,16 @@ export class ReturnsService {
     return r;
   }
 
-  /** The sender confirms the material is on its way. Location-origin returns leave their location here. */
+  /** The requester confirms the material is on its way back to the store. */
   async dispatch(eid: string, actor: AuthUser, id: string) {
-    return this.tx.run(async (session) => {
-      const r = await this.returns.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
-      if (!r) throw new NotFoundException('Return not found');
-      if (r.status !== 'approved') throw new BadRequestException('Approve the return first');
-      if (!eq(r.requestedBy, actor.sub) && !actor.permissions.has('inventory.issue')) throw new ForbiddenException('Only the person who raised the return can dispatch it');
-      if (r.fromLocationId) {
-        const { unitCost } = await this.engine.decrease(eid, { itemId: r.itemId, locationId: r.fromLocationId, qty: r.qty, type: 'return_out', refType: 'return', refId: r._id, projectId: r.projectId, userId: actor.sub, note: `Return #${r.number}` }, session);
-        r.unitCost = unitCost;
-      }
-      r.status = 'dispatched';
-      r.dispatchedAt = new Date();
-      await r.save({ session: session ?? undefined });
-      await this.notifications.notifyPermission(eid, 'inventory.issue', { type: 'inventory.return_dispatched', title: `Return #${r.number} on its way`, body: `${r.qty} ${r.unit} ${r.itemName}`, link: '/inventory/requests?tab=returns' }, actor.sub);
-      return r;
-    });
+    const r = await this.load(eid, id);
+    if (r.status !== 'approved') throw new BadRequestException('This return must be approved before it can be dispatched');
+    if (!eq(r.requestedBy, actor.sub)) throw new ForbiddenException('Only the person who requested this return can dispatch it');
+    r.status = 'dispatched';
+    r.dispatchedAt = new Date();
+    await r.save();
+    await this.notifications.notifyPermission(eid, 'inventory.receive_return', { type: 'inventory.return_dispatched', title: `Return #${r.number} on its way`, body: `${r.qty} ${r.unit} ${r.itemName}`, link: '/inventory/requests?tab=returns' }, actor.sub);
+    return r;
   }
 
   /** Receiving end confirms. For work-origin returns this reverses the deliverable's cost at ITS OWN average issue cost. */
@@ -128,20 +115,18 @@ export class ReturnsService {
       const r = await this.returns.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!r) throw new NotFoundException('Return not found');
       if (r.status !== 'dispatched') throw new BadRequestException('The return has not been dispatched yet');
-      let unitCost = r.unitCost ?? 0;
-      if (r.deliverableId) {
-        unitCost = await this.engine.deliverableAvgIssueCost(oid(eid), r.deliverableId, r.itemId, session);
-        await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId }, { material: -r.qty * unitCost }, session);
-      }
-      if (r.returnTo === 'store' && r.toLocationId) {
-        await this.engine.increase(eid, { itemId: r.itemId, locationId: r.toLocationId, qty: r.qty, type: 'return_in', refType: 'return', refId: r._id, projectId: r.projectId, deliverableId: r.deliverableId, userId: actor.sub, note: `Return #${r.number}` }, unitCost, session);
+      // the deliverable gets back exactly what it paid on average, and the store regains the stock at that same rate
+      const unitCost = await this.engine.deliverableAvgIssueCost(oid(eid), r.deliverableId!, r.itemId, session);
+      await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId }, { material: -r.qty * unitCost }, session);
+      {
+        await this.engine.increase(eid, { itemId: r.itemId, locationId: r.toLocationId!, qty: r.qty, type: 'return_in', refType: 'return', refId: r._id, projectId: r.projectId, deliverableId: r.deliverableId, userId: actor.sub, note: `Return #${r.number}` }, unitCost, session);
       }
       r.status = 'received';
       r.receivedBy = oid(actor.sub);
       r.receivedAt = new Date();
       r.unitCost = unitCost;
       await r.save({ session: session ?? undefined });
-      await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_received', title: `Return #${r.number} received`, body: r.returnTo === 'store' ? 'Credited back to stock' : 'Accepted by the vendor', link: '/inventory/requests?tab=returns' });
+      await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_received', title: `Return #${r.number} received`, body: 'Credited back to stock', link: '/inventory/requests?tab=returns' });
       this.audit.record(actor, 'inventory.return_received', 'stock_return', r._id, { number: r.number });
       return r;
     });
@@ -151,7 +136,7 @@ export class ReturnsService {
     const filter: any = { enterpriseId: oid(eid) };
     if (q.status) filter.status = q.status;
     if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
-    if (q.mine || (!actor.permissions.has('inventory.approve') && !actor.permissions.has('inventory.issue'))) filter.requestedBy = oid(actor.sub);
+    if (q.mine || (!actor.permissions.has('inventory.approve') && !actor.permissions.has('inventory.issue') && !actor.permissions.has('inventory.receive_return'))) filter.requestedBy = oid(actor.sub);
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.returns.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.returns.countDocuments(filter)]);
@@ -169,6 +154,7 @@ export class AdjustmentsService {
     @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
     @InjectModel(StockBalance.name) private readonly balances: Model<StockBalance>,
     private readonly engine: StockEngine,
+    private readonly catalog: CatalogService,
     private readonly projectsSvc: ProjectsService,
     private readonly returnsSvc: ReturnsService,
     private readonly counters: CounterService,
@@ -178,25 +164,20 @@ export class AdjustmentsService {
     private readonly audit: AuditService,
   ) {}
 
-  async create(eid: string, actor: AuthUser, dto: { itemId: string; locationId?: string; kind: 'increase' | 'decrease' | 'wastage'; qty: number; unitCost?: number; reason: string; deliverableId?: string }) {
+  async create(eid: string, actor: AuthUser, dto: { itemId: string; kind: 'increase' | 'decrease' | 'wastage'; qty: number; reason: string; deliverableId?: string }) {
     const item = await this.items.findOne({ _id: oid(dto.itemId), enterpriseId: oid(eid) }).lean();
     if (!item) throw new NotFoundException('Item not found');
-    let locationId = dto.locationId;
-    if (!locationId) {
-      const def = await this.locations.findOne({ enterpriseId: oid(eid), isDefault: true }).lean();
-      locationId = def ? String(def._id) : undefined;
-    }
-    if (!locationId || !(await this.locations.exists({ _id: oid(locationId), enterpriseId: oid(eid) }))) throw new BadRequestException('Choose a location');
+    const locationId = String((await this.catalog.defaultLocation(eid))._id);
     if (dto.kind === 'wastage' && dto.deliverableId) {
       const held = await this.returnsSvc.heldByDeliverable(eid, dto.deliverableId, dto.itemId);
       if (dto.qty > held + 1e-9) throw new BadRequestException(`That deliverable only holds ${held} ${item.unit} of ${item.name}`);
     } else if (dto.kind !== 'increase') {
       const avail = await this.engine.available(dto.itemId, locationId);
-      if (dto.qty > avail + 1e-9) throw new BadRequestException(`Only ${avail} ${item.unit} in stock at that location`);
+      if (dto.qty > avail + 1e-9) throw new BadRequestException(`Only ${avail} ${item.unit} in stock`);
     }
     await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
     const number = await this.counters.next(oid(eid), 'STOCK_ADJUSTMENT');
-    const a = await this.adj.create({ enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, locationId: oid(locationId), kind: dto.kind, qty: dto.qty, unitCost: dto.unitCost ?? null, reason: dto.reason, deliverableId: dto.deliverableId ? oid(dto.deliverableId) : null, requestedBy: oid(actor.sub), status: 'pending' });
+    const a = await this.adj.create({ enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, locationId: oid(locationId), kind: dto.kind, qty: dto.qty, unitCost: null, reason: dto.reason, deliverableId: dto.deliverableId ? oid(dto.deliverableId) : null, requestedBy: oid(actor.sub), status: 'pending' });
     await this.notifications.notifyPermission(eid, 'inventory.adjust_approve', { type: 'inventory.adjustment_requested', title: `${dto.kind === 'wastage' ? 'Wastage' : 'Stock adjustment'} #${number} needs approval`, body: `${dto.qty} ${item.unit} ${item.name} · ${dto.reason}`, link: '/inventory/requests?tab=adjustments' }, actor.sub);
     return a;
   }
@@ -215,7 +196,7 @@ export class AdjustmentsService {
         a.status = 'approved';
         if (a.kind === 'increase') {
           const bal = await this.balances.findOne({ itemId: a.itemId, locationId: a.locationId }).lean();
-          const cost = a.unitCost ?? bal?.avgCost ?? 0;
+          const cost = bal?.avgCost ?? 0;
           await this.engine.increase(eid, { itemId: a.itemId, locationId: a.locationId, qty: a.qty, type: 'adjustment', refType: 'adjustment', refId: a._id, userId: actor.sub, note: a.reason }, cost, session);
           a.valueImpact = r2(a.qty * cost);
         } else if (a.kind === 'wastage' && a.deliverableId) {
@@ -252,7 +233,6 @@ export class AdjustmentsService {
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.adj.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.adj.countDocuments(filter)]);
     const people = await this.users.refs(items.map((i) => i.requestedBy));
-    const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
-    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null, locationName: locs.get(String(r.locationId)) })), total, page, limit };
+    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null })), total, page, limit };
   }
 }

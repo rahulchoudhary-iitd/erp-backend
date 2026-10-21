@@ -3,7 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
 import { CatalogService } from './catalog.service';
 import {
-  ApproveRequestDto, BomDto, CategoryDto, ConsumeDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, LocalPurchaseDto, LocationDto, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, TransferDto, UpdateItemDto,
+  ApproveRequestDto, BomDto, CategoryDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto,
 } from './inventory.dto';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
@@ -28,6 +28,11 @@ export class InventoryController {
   @Get('items/:id') @Perm('inventory.view', 'inventory.catalog')
   item(@Eid() eid: string, @Param('id') id: string) {
     return this.catalog.itemDetail(eid, id);
+  }
+
+  @Get('value') @Perm('inventory.view')
+  value(@Eid() eid: string) {
+    return this.catalog.valueSummary(eid);
   }
 
   @Get('ledger') @Perm('inventory.view')
@@ -78,19 +83,6 @@ export class InventoryController {
     return this.catalog.importRows(eid, u, b.rows as any);
   }
 
-  @Get('locations') @Perm('inventory.view', 'inventory.catalog', 'inventory.request', 'inventory.issue', 'inventory.receive', 'inventory.adjust')
-  locations(@Eid() eid: string, @Query('all') all?: string) {
-    return this.catalog.listLocations(eid, all === 'true');
-  }
-  @Post('locations') @Perm('inventory.catalog')
-  locationCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: LocationDto) {
-    return this.catalog.saveLocation(eid, null, b as any, u);
-  }
-  @Put('locations/:id') @Perm('inventory.catalog')
-  locationUpdate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: LocationDto) {
-    return this.catalog.saveLocation(eid, id, b as any, u);
-  }
-
   @Get('boms') @Perm('inventory.view', 'inventory.catalog', 'deliverables.manage', 'inventory.request')
   boms(@Eid() eid: string) {
     return this.catalog.listBoms(eid);
@@ -105,7 +97,7 @@ export class InventoryController {
   }
 
   // ---------------------------------------------------------------- material requests
-  @Get('requests') @Perm('inventory.request', 'inventory.approve', 'inventory.issue', 'inventory.receive')
+  @Get('requests') @Perm('inventory.request', 'inventory.approve', 'inventory.issue')
   requestList(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: RequestQuery) {
     return this.requests.list(eid, u, { ...q, mine: q.mine === 'true', actionable: q.actionable === 'true' });
   }
@@ -115,9 +107,9 @@ export class InventoryController {
   }
   @Post('requests/from-bom') @Perm('inventory.request')
   requestFromBom(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: FromBomDto) {
-    return this.requests.createFromBom(eid, u, b.deliverableId, b.destination);
+    return this.requests.createFromBom(eid, u, b.deliverableId);
   }
-  @Get('requests/:id') @Perm('inventory.request', 'inventory.approve', 'inventory.issue', 'inventory.receive')
+  @Get('requests/:id') @Perm('inventory.request', 'inventory.approve', 'inventory.issue')
   requestOne(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.requests.detail(eid, u, id);
   }
@@ -137,27 +129,15 @@ export class InventoryController {
   provide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ProvideDto) {
     return this.requests.provide(eid, u, id, lineId, b);
   }
-  @Post('requests/:id/lines/:lineId/local-purchase') @Perm('inventory.receive', 'inventory.request')
-  localPurchase(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: LocalPurchaseDto) {
-    return this.requests.localPurchase(eid, u, id, lineId, b);
-  }
 
   // ---------------------------------------------------------------- movements
-  @Get('movements/pending') @Perm('inventory.request', 'inventory.receive', 'inventory.issue')
-  pending(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('mine') mine?: string) {
-    return this.requests.pendingReceipts(eid, u, mine === 'true');
+  @Get('movements/pending') @Perm('inventory.request')
+  pending(@Eid() eid: string, @CurrentUser() u: AuthUser) {
+    return this.requests.pendingReceipts(eid, u);
   }
-  @Post('movements/:id/receive') @Perm('inventory.request', 'inventory.receive')
+  @Post('movements/:id/receive') @Perm('inventory.request')
   receive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.requests.receive(eid, u, id);
-  }
-  @Post('transfers') @Perm('inventory.transfer')
-  transfer(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: TransferDto) {
-    return this.requests.transfer(eid, u, b);
-  }
-  @Post('consume') @Perm('inventory.consume')
-  consume(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ConsumeDto) {
-    return this.requests.consume(eid, u, b);
   }
 
   // ---------------------------------------------------------------- returns
@@ -189,7 +169,7 @@ export class InventoryController {
   returnDispatch(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.returns.dispatch(eid, u, id);
   }
-  @Post('returns/:id/receive') @Perm('inventory.receive', 'inventory.issue')
+  @Post('returns/:id/receive') @Perm('inventory.receive_return')
   returnReceive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.returns.receive(eid, u, id);
   }

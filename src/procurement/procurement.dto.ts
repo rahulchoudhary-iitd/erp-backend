@@ -21,7 +21,6 @@ export class VendorDto {
 export class PrLineDto {
   @IsMongoId() itemId: string;
   @IsNumber() @Min(0.0001) qty: number;
-  @IsOptional() @IsMongoId() deliverToLocationId?: string;
 }
 export class StandalonePrDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PrLineDto) lines: PrLineDto[];
@@ -31,7 +30,6 @@ export class FromRequestDto {
   @IsMongoId() requestId: string;
   @IsMongoId() lineId: string;
   @IsNumber() @Min(0.0001) qty: number;
-  @IsOptional() @IsMongoId() deliverToLocationId?: string;
 }
 
 export class QuoteDto {
@@ -61,7 +59,6 @@ export class PoAllocationDto {
 export class CreatePoDto {
   @IsMongoId() vendorId: string;
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PoAllocationDto) allocations: PoAllocationDto[];
-  @IsOptional() @IsMongoId() deliverToLocationId?: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) expectedDate?: string;
   @IsOptional() @IsString() notes?: string;
 }

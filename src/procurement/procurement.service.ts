@@ -97,7 +97,7 @@ export class ProcurementService {
     pr.status = prHeaderStatus(pr.lines.map((l) => l.status));
   }
 
-  async createStandalone(eid: string, actor: AuthUser, dto: { lines: Array<{ itemId: string; qty: number; deliverToLocationId?: string }>; notes?: string }) {
+  async createStandalone(eid: string, actor: AuthUser, dto: { lines: Array<{ itemId: string; qty: number }>; notes?: string }) {
     const ids = dto.lines.map((l) => l.itemId);
     const items = await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid) }).lean();
     if (new Set(ids).size !== ids.length || items.length !== ids.length) throw new BadRequestException('Check the items: each must exist and appear once');
@@ -106,17 +106,17 @@ export class ProcurementService {
     const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST');
     const pr = await this.prs.create({
       enterpriseId: oid(eid), number, initiation: 'standalone', createdBy: oid(actor.sub), notes: dto.notes,
-      lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: by.get(l.itemId)!.name, unit: by.get(l.itemId)!.unit, quantity: l.qty, deliverToLocationId: l.deliverToLocationId ? oid(l.deliverToLocationId) : def._id, quotes: [], status: 'open' })),
+      lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: by.get(l.itemId)!.name, unit: by.get(l.itemId)!.unit, quantity: l.qty, deliverToLocationId: def._id, quotes: [], status: 'open' })),
     });
     this.audit.record(actor, 'procurement.pr_created', 'purchase_request', pr._id, { number });
     return pr;
   }
 
   /** Raise a purchase request for the unfulfilled part of a material-request line. */
-  async createFromRequestLine(eid: string, actor: AuthUser, dto: { requestId: string; lineId: string; qty: number; deliverToLocationId?: string }) {
+  async createFromRequestLine(eid: string, actor: AuthUser, dto: { requestId: string; lineId: string; qty: number }) {
     return this.tx.run(async (session) => {
       const { request, line } = await this.requestsSvc.markPurchaseRequested(eid, dto.requestId, dto.lineId, dto.qty, session);
-      const deliverTo = dto.deliverToLocationId ? oid(dto.deliverToLocationId) : request.destination.kind === 'location' && request.destination.locationId ? request.destination.locationId : (await this.catalog.defaultLocation(eid))._id;
+      const deliverTo = (await this.catalog.defaultLocation(eid))._id;
       const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST', session);
       const [pr] = await this.prs.create(
         [{ enterpriseId: oid(eid), number, initiation: 'material_request', createdBy: oid(actor.sub), lines: [{ itemId: line.itemId, itemName: line.itemName, unit: line.unit, quantity: dto.qty, deliverToLocationId: deliverTo, originRequestId: request._id, originLineId: line._id, originNumber: request.number, quotes: [], status: 'open' }] }],
@@ -252,17 +252,15 @@ export class ProcurementService {
 
   // ---------------------------------------------------------------- purchase orders
 
-  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; deliverToLocationId?: string; expectedDate?: string; notes?: string }) {
+  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; expectedDate?: string; notes?: string }) {
     const vendor = await this.vendors.findOne({ _id: oid(dto.vendorId), enterpriseId: oid(eid) }).lean();
     if (!vendor) throw new NotFoundException('Vendor not found');
     const ent = await this.enterprises.findById(oid(eid)).lean();
     if (!ent) throw new NotFoundException();
-    const deliverTo = dto.deliverToLocationId ? await this.locations.findOne({ _id: oid(dto.deliverToLocationId), enterpriseId: oid(eid) }) : null;
 
     return this.tx.run(async (session) => {
       const cache = new Map<string, any>();
       const lines: any[] = [];
-      let firstDeliver: Types.ObjectId | null = null;
       for (const a of dto.allocations) {
         const pr = cache.get(a.prId) ?? (await this.loadPr(eid, a.prId, session));
         cache.set(a.prId, pr);
@@ -270,22 +268,21 @@ export class ProcurementService {
         const q = line?.quotes.find((x: Quote) => String(x._id) === a.quoteId);
         if (!line || !q || q.cancelled || q.allocation?.status !== 'approved') throw new BadRequestException('Every allocation must currently be approved and not yet ordered');
         if (!eq(q.vendorId, vendor._id)) throw new BadRequestException('All lines on a purchase order must be for the same vendor');
-        firstDeliver = firstDeliver ?? line.deliverToLocationId ?? null;
         lines.push({ pr, line, q });
       }
-      const target = deliverTo?._id ?? firstDeliver ?? (await this.catalog.defaultLocation(eid))._id;
-      const targetLoc = deliverTo ?? (await this.locations.findById(target));
+      const targetLoc = await this.catalog.defaultLocation(eid);
+      const target = targetLoc._id;
       const total = r2(lines.reduce((s, x) => s + x.q.allocation.qty * x.q.unitPrice, 0));
       const number = await this.counters.next(oid(eid), 'PURCHASE_ORDER', session);
       const prefix = ent.settings?.poPrefix || 'PO';
-      const approvedAuto = (ent.settings?.poApprovalThreshold ?? 0) > 0 && total <= ent.settings.poApprovalThreshold;
+      // furniture rule: every purchase order waits for an approver
       const [po] = await this.pos.create(
         [{
           enterpriseId: oid(eid), number, poNumber: `${prefix}-${String(number).padStart(5, '0')}`, vendorId: vendor._id,
           vendorSnapshot: { name: vendor.name, gstNumber: vendor.gstNumber, address: vendor.address, contactName: vendor.contactName, contactPhone: vendor.contactPhone, contactEmail: vendor.contactEmail, bankAccountName: vendor.bankAccountName, bankAccountNumber: vendor.bankAccountNumber, bankIfsc: vendor.bankIfsc, paymentTerms: vendor.paymentTerms },
           enterpriseSnapshot: { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, country: ent.country, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone },
-          status: approvedAuto ? 'approved' : 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total,
-          createdBy: oid(actor.sub), ...(approvedAuto ? { approvedBy: oid(actor.sub), approvedAt: new Date() } : {}),
+          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total,
+          createdBy: oid(actor.sub),
           lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
         }],
         { session },
@@ -298,7 +295,7 @@ export class ProcurementService {
         this.recompute(pr);
         await pr.save({ session: session ?? undefined });
       }
-      if (!approvedAuto) await this.notifications.notifyPermission(eid, 'procurement.approve', { type: 'procurement.po_pending', title: `${po.poNumber} needs approval`, body: `${vendor.name} · ${total}`, link: `/procurement/orders/${po._id}` }, actor.sub);
+      await this.notifications.notifyPermission(eid, 'procurement.approve', { type: 'procurement.po_pending', title: `${po.poNumber} needs approval`, body: `${vendor.name} · ${total}`, link: `/procurement/orders/${po._id}` }, actor.sub);
       this.audit.record(actor, 'procurement.po_created', 'purchase_order', po._id, { poNumber: po.poNumber, total });
       return po;
     });
@@ -383,7 +380,7 @@ export class ProcurementService {
         const prl = pr.lines.find((l: PrLine) => eq(l._id, line.prLineId));
         if (prl) prl.receivedQty = r4(prl.receivedQty + r.qty);
         if (line.originRequestId && line.originLineId) {
-          await this.requestsSvc.onPurchaseReceived(eid, line.originRequestId, line.originLineId, r.qty, po.deliverToLocationId, line.unitPrice, actor, session);
+          await this.requestsSvc.onPurchaseReceived(eid, line.originRequestId, line.originLineId, r.qty, actor, session);
         }
       }
       po.status = po.lines.every((l) => l.status === 'fully_received') ? 'fully_received' : 'partially_received';

@@ -169,7 +169,7 @@ export class ProjectsService {
     const p = await this.projects.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!p) throw new NotFoundException('Project not found');
     const { ownerId, memberIds, departmentId, workflowId, ...rest } = dto;
-    Object.assign(p, rest);
+    Object.assign(p, Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)));
     if (ownerId !== undefined) p.ownerId = oidOrNull(ownerId);
     if (memberIds) p.memberIds = oids(memberIds);
     if (departmentId !== undefined) p.departmentId = oidOrNull(departmentId);
@@ -281,7 +281,7 @@ export class ProjectsService {
       await this.assertDependenciesValid(eid, d.projectId, d._id, deps);
       d.dependsOn = deps;
     }
-    Object.assign(d, rest);
+    Object.assign(d, Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)));
     if (bomId !== undefined) d.bomId = oidOrNull(bomId);
     const prevOwner = d.ownerId;
     if (ownerId !== undefined) d.ownerId = oidOrNull(ownerId);

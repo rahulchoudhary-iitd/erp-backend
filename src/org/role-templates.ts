@@ -13,14 +13,14 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     name: 'Employee',
     description: 'Everyday self-service access.',
-    permissions: ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self', 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view', 'inventory.request', 'inventory.receive', 'inventory.view'],
+    permissions: ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self', 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view', 'inventory.request', 'inventory.receive_return', 'inventory.view'],
   },
   {
     name: 'Manager',
     description: 'Approves leave & regularisation, sees the team.',
     permissions: [
       'users.view', 'attendance.self', 'attendance.team', 'attendance.approve', 'attendance.checkin', 'leave.self', 'leave.approve', 'time.self', 'time.team',
-      'projects.view_assigned', 'projects.manage', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'inventory.view', 'inventory.request', 'inventory.approve', 'inventory.receive', 'inventory.consume', 'reports.cost',
+      'projects.view_assigned', 'projects.manage', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'inventory.view', 'inventory.request', 'inventory.approve', 'inventory.receive_return', 'reports.cost',
     ],
   },
   {
@@ -34,7 +34,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     name: 'Store keeper',
     description: 'Issues stock, receives goods, raises adjustments.',
-    permissions: ['inventory.view', 'inventory.issue', 'inventory.receive', 'inventory.adjust', 'inventory.transfer', 'inventory.request', 'procurement.view', 'procurement.receive', 'procurement.request'],
+    permissions: ['inventory.view', 'inventory.issue', 'inventory.receive_return', 'inventory.adjust', 'inventory.request', 'procurement.view', 'procurement.receive', 'procurement.request'],
   },
   {
     name: 'Purchase manager',
@@ -45,7 +45,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     name: 'Production supervisor',
     description: 'Runs the shop floor: deliverables, labour logs, material requests.',
     permissions: [
-      'projects.view_all', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'labour.view', 'labour.log', 'inventory.view', 'inventory.request', 'inventory.receive', 'inventory.adjust', 'time.self',
+      'projects.view_all', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'labour.view', 'labour.log', 'inventory.view', 'inventory.request', 'inventory.receive_return', 'inventory.adjust', 'time.self',
       'attendance.self', 'attendance.checkin', 'leave.self',
     ],
   },

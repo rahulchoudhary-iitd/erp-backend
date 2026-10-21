@@ -33,14 +33,6 @@ export class UpdateItemDto {
   @IsOptional() @IsBoolean() active?: boolean;
 }
 
-export class LocationDto {
-  @IsString() @IsNotEmpty() name: string;
-  @IsOptional() @IsString() code?: string;
-  @IsOptional() @IsIn(['store', 'site', 'floor', 'other']) kind?: 'store' | 'site' | 'floor' | 'other';
-  @IsOptional() @IsMongoId() projectId?: string | null;
-  @IsOptional() @IsBoolean() isDefault?: boolean;
-  @IsOptional() @IsBoolean() active?: boolean;
-}
 
 export class StockQuery extends PageQuery {
   @IsOptional() @IsMongoId() categoryId?: string;
@@ -84,10 +76,6 @@ export class BomDto {
   @IsOptional() @IsBoolean() active?: boolean;
 }
 
-export class DestinationDto {
-  @IsIn(['work', 'location']) kind: 'work' | 'location';
-  @IsOptional() @IsMongoId() locationId?: string;
-}
 export class RequestLineDto {
   @IsMongoId() itemId: string;
   @IsNumber() @pos() qty: number;
@@ -96,14 +84,12 @@ export class RequestLineDto {
 export class CreateRequestDto {
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
-  @IsOptional() @ValidateNested() @Type(() => DestinationDto) destination?: DestinationDto;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => RequestLineDto) lines: RequestLineDto[];
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) neededBy?: string;
 }
 export class FromBomDto {
   @IsMongoId() deliverableId: string;
-  @IsOptional() @ValidateNested() @Type(() => DestinationDto) destination?: DestinationDto;
 }
 export class ApproveLineDto {
   @IsMongoId() lineId: string;
@@ -117,28 +103,6 @@ export class ReasonDto {
 }
 export class ProvideDto {
   @IsNumber() @pos() qty: number;
-  @IsOptional() @IsMongoId() fromLocationId?: string;
-}
-export class LocalPurchaseDto {
-  @IsNumber() @pos() qty: number;
-  @IsNumber() @Min(0) unitCost: number;
-  @IsOptional() @IsString() vendorName?: string;
-  @IsOptional() @IsString() billNo?: string;
-}
-export class TransferDto {
-  @IsMongoId() fromLocationId: string;
-  @IsMongoId() toLocationId: string;
-  @IsMongoId() itemId: string;
-  @IsNumber() @pos() qty: number;
-  @IsOptional() @IsString() note?: string;
-}
-export class ConsumeDto {
-  @IsMongoId() locationId: string;
-  @IsMongoId() itemId: string;
-  @IsNumber() @pos() qty: number;
-  @IsOptional() @IsMongoId() projectId?: string;
-  @IsOptional() @IsMongoId() deliverableId?: string;
-  @IsOptional() @IsString() note?: string;
 }
 
 export class RequestQuery extends PageQuery {
@@ -154,19 +118,13 @@ export class CreateReturnDto {
   @IsNumber() @pos() qty: number;
   @IsOptional() @IsMongoId() deliverableId?: string;
   @IsOptional() @IsMongoId() projectId?: string;
-  @IsOptional() @IsMongoId() fromLocationId?: string;
-  @IsOptional() @IsIn(['store', 'vendor']) returnTo?: 'store' | 'vendor';
-  @IsOptional() @IsMongoId() toLocationId?: string;
-  @IsOptional() @IsMongoId() vendorId?: string;
   @IsOptional() @IsString() reason?: string;
 }
 
 export class CreateAdjustmentDto {
   @IsMongoId() itemId: string;
-  @IsOptional() @IsMongoId() locationId?: string;
   @IsIn(['increase', 'decrease', 'wastage']) kind: 'increase' | 'decrease' | 'wastage';
   @IsNumber() @pos() qty: number;
-  @IsOptional() @IsNumber() @Min(0) unitCost?: number;
   @IsString() @IsNotEmpty() reason: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
 }

@@ -7,7 +7,7 @@ import { TxService } from '../common/tx.service';
 import { escapeRegex } from '../common/utils/pagination';
 import { r2, r4 } from '../common/utils/num';
 import { AuditService } from '../audit/audit.service';
-import { Bom, InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, StockBalance, StockLocation } from './inventory.schemas';
+import { Bom, InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, StockBalance, StockLocation, Movement } from './inventory.schemas';
 import { StockEngine } from './stock.engine';
 
 @Injectable()
@@ -20,6 +20,7 @@ export class CatalogService {
     @InjectModel(StockBalance.name) private readonly balances: Model<StockBalance>,
     @InjectModel(LedgerEntry.name) private readonly ledger: Model<LedgerEntry>,
     @InjectModel(Bom.name) private readonly boms: Model<Bom>,
+    @InjectModel(Movement.name) private readonly movements: Model<Movement>,
     private readonly engine: StockEngine,
     private readonly tx: TxService,
     private readonly audit: AuditService,
@@ -130,6 +131,7 @@ export class CatalogService {
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).lean()).map((l) => [String(l._id), l.name]));
     const cats = new Map((await this.categories.find({ enterpriseId: oid(eid) }).lean()).map((c) => [String(c._id), c.name]));
     const grps = new Map((await this.groups.find({ enterpriseId: oid(eid) }).lean()).map((g) => [String(g._id), g.name]));
+    const transit = new Map<string, number>((await this.movements.aggregate([{ $match: { enterpriseId: oid(eid), type: 'issue', status: 'dispatched' } }, { $group: { _id: '$itemId', qty: { $sum: '$qty' } } }])).map((t) => [String(t._id), r4(t.qty)]));
     const by = new Map<string, typeof bal>();
     for (const b of bal) by.set(String(b.itemId), [...(by.get(String(b.itemId)) ?? []), b]);
 
@@ -140,7 +142,7 @@ export class CatalogService {
       return {
         id: String(i._id), name: i.name, sku: i.sku, unit: i.unit, active: i.active, reorderLevel: i.reorderLevel,
         categoryId: String(i.categoryId), category: cats.get(String(i.categoryId)), groupId: String(i.groupId), group: grps.get(String(i.groupId)),
-        qty, value, avgCost: qty > 0 ? r4(value / qty) : 0, low: i.reorderLevel !== null && i.reorderLevel !== undefined && qty <= i.reorderLevel,
+        qty, dispatchedNotReceived: transit.get(String(i._id)) ?? 0, value, avgCost: qty > 0 ? r4(value / qty) : 0, low: i.reorderLevel !== null && i.reorderLevel !== undefined && qty <= i.reorderLevel,
         locations: bs.map((b) => ({ locationId: String(b.locationId), name: locs.get(String(b.locationId)), qty: b.qty, avgCost: b.avgCost })),
       };
     });
@@ -149,6 +151,15 @@ export class CatalogService {
     const total = rows.length;
     const totals = { value: r2(rows.reduce((a, r) => a + r.value, 0)), lowCount: rows.filter((r) => r.low).length };
     return { items: rows.slice((page - 1) * limit, page * limit), total, page, limit, totals };
+  }
+
+  /** Furniture-style summary: what the store holds, what is on its way to requesters and what is running low. */
+  async valueSummary(eid: string) {
+    const bal = await this.balances.find({ enterpriseId: oid(eid), qty: { $ne: 0 } }).lean();
+    const storeValue = r2(bal.reduce((a, b) => a + b.qty * b.avgCost, 0));
+    const transit = await this.movements.aggregate([{ $match: { enterpriseId: oid(eid), type: 'issue', status: 'dispatched' } }, { $group: { _id: null, qty: { $sum: 1 }, value: { $sum: { $multiply: ['$qty', '$unitCost'] } } } }]);
+    const stock = await this.stock(eid, { limit: 1 });
+    return { storeValue, dispatchedNotReceivedValue: r2(transit[0]?.value ?? 0), dispatchedNotReceivedCount: transit[0]?.qty ?? 0, itemCount: stock.total, lowStockCount: stock.totals.lowCount };
   }
 
   async itemDetail(eid: string, id: string) {
