@@ -73,3 +73,20 @@ Fallbacks: manual punches, CSV/Excel import, mobile/browser check-in (optionally
 
 Any container host. Provide `MONGO_URI` (replica set), strong `JWT_*` secrets, `CORS_ORIGINS`, `APP_URL`, SMTP and (optionally)
 `REDIS_URL` / S3 settings. `GET /health` is the health check.
+
+### AWS Lambda
+
+`template.yaml` deploys the API as one Lambda (`src/lambda.ts`) behind a public Function URL, with an S3 bucket for files and an
+hourly EventBridge schedule for the content SLA checks. No Redis: the in-memory cache is per Lambda instance, so a role change can
+take up to ~60 s to reach every warm instance.
+
+```bash
+aws login    # or any credentials for the target account
+MONGO_URI='mongodb+srv://...' JWT_ACCESS_SECRET=$(openssl rand -hex 32) JWT_REFRESH_SECRET=$(openssl rand -hex 32) \
+  SETUP_TOKEN=$(openssl rand -hex 16) npm run deploy:lambda     # first deploy; prints the API URL
+npm run deploy:lambda                                         # later deploys keep the stored parameters
+```
+
+Then build the frontend with `VITE_API_URL=<API URL>`. Limits on Lambda: uploads of about 4.5 MB per request (the Function URL payload cap),
+requests time out after 30 s, and the Function URL is HTTPS only, so eSSL devices that push plain HTTP need an ALB in front.
+MongoDB Atlas must allow connections from Lambda (no fixed egress IP without a VPC + NAT, so usually `0.0.0.0/0` with a strong password).

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { track } from '../common/background';
 import { oid } from '../common/db/objectid';
 import { MailService } from '../common/mail.service';
 import { Notification } from './notification.schema';
@@ -34,7 +35,7 @@ export class NotificationsService {
     if (n.email) {
       const people = await this.users.find({ _id: { $in: ids.map(oid) }, status: 'active' }).select('email').lean();
       const emails = people.map((p: any) => p.email);
-      if (emails.length) void this.mail.send(emails, n.title, this.mail.layout(n.title, n.body ?? ''));
+      if (emails.length) void track(this.mail.send(emails, n.title, this.mail.layout(n.title, n.body ?? '')));
     }
   }
 

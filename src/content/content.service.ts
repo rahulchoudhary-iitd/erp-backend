@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundEx
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { AuthUser } from '../common/decorators';
+import { onLambda } from '../common/background';
 import { oid, oidOrNull } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { MailService } from '../common/mail.service';
@@ -174,7 +175,8 @@ export class ContentService implements OnApplicationBootstrap, OnApplicationShut
   // ---------------------------------------------------------------- background alerts
 
   onApplicationBootstrap() {
-    if (process.env.NODE_ENV === 'test') return;
+    // on Lambda an EventBridge schedule calls runChecks() instead (see lambda.ts)
+    if (process.env.NODE_ENV === 'test' || onLambda) return;
     const run = () => this.runChecks().catch((e) => this.log.warn(`scheduled checks failed: ${e.message}`));
     setTimeout(run, 30_000).unref();
     this.timer = setInterval(run, 60 * 60 * 1000);

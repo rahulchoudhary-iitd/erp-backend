@@ -59,6 +59,11 @@ export class SetModulesDto {
   @IsArray() @ArrayUnique() @IsString({ each: true }) modules: string[];
 }
 
+export class UpdateAdminDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @IsEmail() email?: string;
+}
+
 export class SetStatusDto {
   @IsIn(['active', 'suspended']) status: 'active' | 'suspended';
 }

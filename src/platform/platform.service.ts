@@ -13,7 +13,7 @@ import { AuthService } from '../auth/auth.service';
 import { ROLE_TEMPLATES } from '../org/role-templates';
 import { Role, User } from '../org/org.schemas';
 import { Enterprise, SuperAdmin } from './enterprise.schema';
-import { CreateEnterpriseDto, SetupSuperAdminDto, UpdateEnterpriseDto, UpdateOwnSettingsDto } from './platform.dto';
+import { CreateEnterpriseDto, SetupSuperAdminDto, UpdateAdminDto, UpdateEnterpriseDto, UpdateOwnSettingsDto } from './platform.dto';
 import { MODULES, permissionsOfModules, resolveModules } from './modules.catalog';
 
 const slugify = (s: string) =>
@@ -137,6 +137,31 @@ export class PlatformService {
     await this.ctx.invalidateEnterprise(id);
     this.audit.record(actor, 'enterprise.modules_changed', 'enterprise', ent._id, { enabled: next, added });
     return ent;
+  }
+
+  /**
+   * Correct an enterprise administrator's name / e-mail (e.g. a typo at creation). A changed e-mail voids any
+   * pending invitation link (it went to the old address) and, while they have not set a password yet, re-invites them.
+   */
+  async updateAdmin(enterpriseId: string, userId: string, dto: UpdateAdminDto, actor: AuthUser) {
+    const ent = await this.enterprises.findById(oid(enterpriseId));
+    const user = ent && (await this.users.findOne({ _id: oid(userId), enterpriseId: ent._id }));
+    if (!ent || !user) throw new NotFoundException('Administrator not found');
+    if (!(await this.roles.exists({ _id: user.roleId, enterpriseId: ent._id, isSystem: true }))) throw new BadRequestException('This person is not an administrator of the enterprise');
+    const email = dto.email?.trim().toLowerCase();
+    const emailChanged = !!email && email !== user.email;
+    if (emailChanged && (await this.users.exists({ email, _id: { $ne: user._id } }))) throw new ConflictException('A user with this e-mail already exists');
+    const before = { name: user.name, email: user.email };
+    if (dto.name?.trim()) user.name = dto.name.trim();
+    if (emailChanged) {
+      user.email = email!;
+      user.set({ setPasswordTokenHash: undefined, setPasswordTokenExpiresAt: undefined });
+    }
+    await user.save();
+    await this.ctx.invalidateUser(String(ent._id), String(user._id));
+    this.audit.record(actor, 'enterprise.admin_updated', 'user', user._id, { enterpriseId: String(ent._id), before, after: { name: user.name, email: user.email } });
+    const invite = emailChanged && user.status === 'invited' ? await this.auth.sendInvite({ _id: user._id, email: user.email, name: user.name }, ent.name) : null;
+    return { admin: { id: String(user._id), name: user.name, email: user.email, status: user.status }, inviteUrl: invite?.url ?? null };
   }
 
   async resendAdminInvite(enterpriseId: string, userId: string) {

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { track } from '../common/background';
 import { AuthUser } from '../common/decorators';
 import { oid } from '../common/db/objectid';
 import { AuditLog } from './audit.schema';
@@ -12,17 +13,19 @@ export class AuditService {
 
   /** Fire-and-forget: auditing must never fail the request. */
   record(actor: AuthUser | null, action: string, entityType: string, entityId?: string | Types.ObjectId, meta?: Record<string, unknown>) {
-    this.model
-      .create({
-        enterpriseId: actor?.eid ? oid(actor.eid) : undefined,
-        actorId: actor?.sub ? oid(actor.sub) : undefined,
-        actorName: actor?.name,
-        action,
-        entityType,
-        entityId: entityId ? String(entityId) : undefined,
-        meta,
-      })
-      .catch((e) => this.log.warn(`audit write failed: ${e.message}`));
+    track(
+      this.model
+        .create({
+          enterpriseId: actor?.eid ? oid(actor.eid) : undefined,
+          actorId: actor?.sub ? oid(actor.sub) : undefined,
+          actorName: actor?.name,
+          action,
+          entityType,
+          entityId: entityId ? String(entityId) : undefined,
+          meta,
+        })
+        .catch((e) => this.log.warn(`audit write failed: ${e.message}`)),
+    );
   }
 
   async list(eid: string, q: { entityType?: string; entityId?: string; actorId?: string; page?: number; limit?: number }) {

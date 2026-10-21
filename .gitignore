@@ -4,3 +4,6 @@ dist
 uploads
 coverage
 *.log
+.lambda/
+.lambda-packaged.yaml
+.env.lambda
