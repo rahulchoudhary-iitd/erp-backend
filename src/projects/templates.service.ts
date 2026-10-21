@@ -1,0 +1,157 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { randomUUID } from 'crypto';
+import { Model, Types } from 'mongoose';
+import { AuthUser } from '../common/decorators';
+import { oid } from '../common/db/objectid';
+import { addDays } from '../common/utils/dates';
+import { AuditService } from '../audit/audit.service';
+import { ProjectsService } from './projects.service';
+import { Deliverable, Project, ProjectTemplate, ProjectTracker, TrackerTemplate } from './projects.schemas';
+
+@Injectable()
+export class TemplatesService {
+  constructor(
+    @InjectModel(ProjectTemplate.name) private readonly templates: Model<ProjectTemplate>,
+    @InjectModel(TrackerTemplate.name) private readonly trackerTemplates: Model<TrackerTemplate>,
+    @InjectModel(ProjectTracker.name) private readonly trackers: Model<ProjectTracker>,
+    @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
+    @InjectModel(Project.name) private readonly projects: Model<Project>,
+    private readonly svc: ProjectsService,
+    private readonly audit: AuditService,
+  ) {}
+
+  list(eid: string) {
+    return this.templates.find({ enterpriseId: oid(eid) }).sort({ name: 1 });
+  }
+
+  private validateItems(items: Array<{ key: string; dependsOn?: string[] }>) {
+    const keys = new Set(items.map((i) => i.key));
+    if (keys.size !== items.length) throw new BadRequestException('Item keys must be unique');
+    const edges = new Map(items.map((i) => [i.key, i.dependsOn ?? []]));
+    for (const [k, deps] of edges) {
+      for (const d of deps) if (!keys.has(d)) throw new BadRequestException(`"${k}" depends on unknown item "${d}"`);
+    }
+    // cycle detection (Kahn)
+    const indeg = new Map([...edges.keys()].map((k) => [k, edges.get(k)!.length]));
+    const q = [...indeg].filter(([, n]) => n === 0).map(([k]) => k);
+    let seen = 0;
+    while (q.length) {
+      const k = q.pop()!;
+      seen++;
+      for (const [other, deps] of edges) if (deps.includes(k)) {
+        indeg.set(other, indeg.get(other)! - 1);
+        if (indeg.get(other) === 0) q.push(other);
+      }
+    }
+    if (seen !== items.length) throw new BadRequestException('Template dependencies form a loop');
+  }
+
+  async save(eid: string, id: string | null, dto: any, actor: AuthUser) {
+    this.validateItems(dto.items ?? []);
+    if (id) {
+      const t = await this.templates.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, dto, { new: true });
+      if (!t) throw new NotFoundException('Template not found');
+      this.audit.record(actor, 'project_template.updated', 'project_template', t._id);
+      return t;
+    }
+    const t = await this.templates.create({ ...dto, enterpriseId: oid(eid) });
+    this.audit.record(actor, 'project_template.created', 'project_template', t._id);
+    return t;
+  }
+
+  async remove(eid: string, id: string) {
+    await this.templates.deleteOne({ _id: oid(id), enterpriseId: oid(eid) });
+    return { ok: true };
+  }
+
+  /** Turns a template into a real project + deliverables, mapping template keys to the new ids. */
+  async instantiate(eid: string, actor: AuthUser, templateId: string, dto: any) {
+    const t = await this.templates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) });
+    if (!t) throw new NotFoundException('Template not found');
+    const project = await this.svc.create(eid, actor, { ...dto, workflowId: dto.workflowId ?? t.workflowId?.toString() });
+    const start = project.startDate;
+    const ids = new Map<string, any>();
+    t.items.forEach((i) => ids.set(i.key, new Types.ObjectId()));
+    const wf = await this.svc.workflowFor(eid, project.workflowId);
+    const initial = wf.statuses.find((s) => s.category === 'todo')!;
+    await this.deliverables.insertMany(
+      t.items.map((i, order) => ({
+        _id: ids.get(i.key),
+        enterpriseId: oid(eid),
+        projectId: project._id,
+        name: i.name,
+        description: i.description,
+        tags: i.tags,
+        status: initial.key,
+        statusCategory: initial.category,
+        order,
+        dependsOn: i.dependsOn.map((k) => ids.get(k)),
+        dueDate: start && i.offsetDays !== undefined && i.offsetDays !== null ? addDays(start, i.offsetDays) : undefined,
+        createdBy: oid(actor.sub),
+      })),
+    );
+    if (t.trackerTemplateId) await this.applyTrackerTemplate(eid, String(project._id), String(t.trackerTemplateId), actor).catch(() => undefined);
+    return project;
+  }
+
+  // ---------------------------------------------------------------- tracker
+
+  listTrackerTemplates(eid: string) {
+    return this.trackerTemplates.find({ enterpriseId: oid(eid) }).sort({ name: 1 });
+  }
+
+  private normaliseStages(stages: any[]): any[] {
+    if (!Array.isArray(stages) || stages.length > 100) throw new BadRequestException('Invalid tracker structure');
+    return stages.map((st) => ({
+      id: st.id || randomUUID(),
+      title: String(st.title ?? '').slice(0, 200),
+      subSections: (st.subSections ?? []).map((ss: any) => ({
+        id: ss.id || randomUUID(),
+        title: ss.title ? String(ss.title).slice(0, 200) : null,
+        items: (ss.items ?? []).map((it: any) => ({
+          id: it.id || randomUUID(),
+          name: String(it.name ?? '').slice(0, 300),
+          status: Array.isArray(it.status) ? it.status.map(String) : [],
+          remarks: String(it.remarks ?? '').slice(0, 2000),
+          dependencies: (it.dependencies ?? []).map((d: any) => ({ label: String(d.label ?? '').slice(0, 200), enabled: !!d.enabled })),
+        })),
+      })),
+    }));
+  }
+
+  async saveTrackerTemplate(eid: string, id: string | null, dto: { name: string; statusOptions: string[]; stages: any[] }) {
+    const data = { name: dto.name, statusOptions: dto.statusOptions, stages: this.normaliseStages(dto.stages) };
+    if (id) {
+      const t = await this.trackerTemplates.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, data, { new: true });
+      if (!t) throw new NotFoundException();
+      return t;
+    }
+    return this.trackerTemplates.create({ ...data, enterpriseId: oid(eid) });
+  }
+
+  async removeTrackerTemplate(eid: string, id: string) {
+    await this.trackerTemplates.deleteOne({ _id: oid(id), enterpriseId: oid(eid) });
+    return { ok: true };
+  }
+
+  async getTracker(eid: string, actor: AuthUser, projectId: string) {
+    const p = await this.svc.assertProjectAccess(eid, actor, projectId);
+    return (await this.trackers.findOne({ projectId: p._id })) ?? { projectId: String(p._id), statusOptions: [], stages: [] };
+  }
+
+  async saveTracker(eid: string, actor: AuthUser, projectId: string, dto: { statusOptions: string[]; stages: any[] }) {
+    const p = await this.svc.assertProjectAccess(eid, actor, projectId);
+    return this.trackers.findOneAndUpdate(
+      { projectId: p._id },
+      { enterpriseId: oid(eid), statusOptions: dto.statusOptions, stages: this.normaliseStages(dto.stages), updatedBy: oid(actor.sub) },
+      { upsert: true, new: true },
+    );
+  }
+
+  async applyTrackerTemplate(eid: string, projectId: string, templateId: string, actor: AuthUser) {
+    const t = await this.trackerTemplates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) });
+    if (!t) throw new NotFoundException('Tracker template not found');
+    return this.saveTracker(eid, actor, projectId, { statusOptions: t.statusOptions, stages: JSON.parse(JSON.stringify(t.stages)) });
+  }
+}

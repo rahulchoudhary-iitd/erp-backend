@@ -1,0 +1,131 @@
+import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { Types } from 'mongoose';
+import { baseOptions } from '../common/db/schema-utils';
+import { Attachment } from '../projects/projects.schemas';
+
+@Schema({ collection: 'vendors', ...baseOptions })
+export class Vendor {
+  @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true, trim: true }) name: string;
+  @Prop() gstNumber?: string;
+  @Prop() panNumber?: string;
+  @Prop() address?: string;
+  @Prop() contactName?: string;
+  @Prop() contactPhone?: string;
+  @Prop() contactEmail?: string;
+  @Prop() bankAccountName?: string;
+  @Prop() bankAccountNumber?: string;
+  @Prop() bankIfsc?: string;
+  @Prop() paymentTerms?: string;
+  @Prop({ type: [String], default: [] }) categories: string[];
+  @Prop({ default: true }) active: boolean;
+  @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
+}
+export const VendorSchema = SchemaFactory.createForClass(Vendor);
+VendorSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
+
+@Schema({ _id: false })
+export class Allocation {
+  @Prop({ required: true }) qty: number;
+  /** approved: chosen, can still be changed. locked: already on a purchase order. unapproved: withdrawn. */
+  @Prop({ enum: ['approved', 'locked', 'unapproved'], required: true }) status: 'approved' | 'locked' | 'unapproved';
+  @Prop({ type: Types.ObjectId }) approvedBy?: Types.ObjectId;
+  @Prop() approvedAt?: Date;
+  @Prop({ type: Types.ObjectId }) poId?: Types.ObjectId;
+}
+
+@Schema({ _id: true })
+export class Quote {
+  _id: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) vendorId: Types.ObjectId;
+  @Prop() vendorName: string;
+  @Prop({ required: true }) unitPrice: number;
+  @Prop({ required: true }) quantityOffered: number;
+  @Prop({ type: Types.ObjectId }) quotedBy?: Types.ObjectId;
+  @Prop({ default: () => new Date() }) quotedAt: Date;
+  @Prop() validUntil?: string;
+  @Prop() leadTimeDays?: number;
+  @Prop() notes?: string;
+  @Prop({ type: Allocation, default: null }) allocation?: Allocation | null;
+  @Prop({ default: false }) cancelled: boolean;
+}
+const QuoteSchema = SchemaFactory.createForClass(Quote);
+
+@Schema({ _id: true })
+export class PrLine {
+  _id: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
+  @Prop() itemName: string;
+  @Prop() unit: string;
+  @Prop({ required: true }) quantity: number;
+  /** where the goods should be delivered when ordered */
+  @Prop({ type: Types.ObjectId }) deliverToLocationId?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) originRequestId?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) originLineId?: Types.ObjectId;
+  @Prop() originNumber?: number;
+  @Prop({ type: [QuoteSchema], default: [] }) quotes: Quote[];
+  @Prop({ default: 'open' }) status: string;
+  @Prop({ default: 0 }) allocatedQty: number;
+  @Prop({ default: 0 }) receivedQty: number;
+}
+const PrLineSchema = SchemaFactory.createForClass(PrLine);
+
+@Schema({ collection: 'purchase_requests', ...baseOptions })
+export class PurchaseRequest {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ enum: ['material_request', 'standalone'], required: true }) initiation: 'material_request' | 'standalone';
+  @Prop({ type: Types.ObjectId, required: true }) createdBy: Types.ObjectId;
+  @Prop({ enum: ['open', 'partially_approved', 'fully_approved', 'closed', 'cancelled'], default: 'open' }) status: string;
+  @Prop() notes?: string;
+  @Prop({ type: [PrLineSchema], default: [] }) lines: PrLine[];
+}
+export const PurchaseRequestSchema = SchemaFactory.createForClass(PurchaseRequest);
+PurchaseRequestSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
+PurchaseRequestSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });
+
+@Schema({ _id: true })
+export class PoLine {
+  _id: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) prId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) prLineId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) quoteId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
+  @Prop() itemName: string;
+  @Prop() unit: string;
+  @Prop({ required: true }) qty: number;
+  @Prop({ required: true }) unitPrice: number;
+  @Prop({ required: true }) lineTotal: number;
+  @Prop({ default: 0 }) receivedQty: number;
+  @Prop({ default: 'pending' }) status: string;
+  @Prop({ type: Types.ObjectId }) originRequestId?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) originLineId?: Types.ObjectId;
+}
+const PoLineSchema = SchemaFactory.createForClass(PoLine);
+
+@Schema({ collection: 'purchase_orders', ...baseOptions })
+export class PurchaseOrder {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ required: true }) poNumber: string;
+  @Prop({ type: Types.ObjectId, required: true }) vendorId: Types.ObjectId;
+  @Prop({ type: Object }) vendorSnapshot: Record<string, any>;
+  @Prop({ type: Object }) enterpriseSnapshot: Record<string, any>;
+  @Prop({ enum: ['pending_approval', 'approved', 'partially_received', 'fully_received', 'cancelled'], default: 'pending_approval' }) status: string;
+  @Prop({ type: Types.ObjectId, required: true }) deliverToLocationId: Types.ObjectId;
+  @Prop() deliverToName?: string;
+  @Prop() expectedDate?: string;
+  @Prop() notes?: string;
+  @Prop({ required: true }) totalAmount: number;
+  @Prop({ type: [PoLineSchema], default: [] }) lines: PoLine[];
+  @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) approvedBy?: Types.ObjectId;
+  @Prop() approvedAt?: Date;
+  @Prop() cancelReason?: string;
+  @Prop({ type: [Attachment], default: [] }) attachments: Attachment[];
+}
+export const PurchaseOrderSchema = SchemaFactory.createForClass(PurchaseOrder);
+PurchaseOrderSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
+PurchaseOrderSchema.index({ enterpriseId: 1, poNumber: 1 }, { unique: true });
+PurchaseOrderSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });
+PurchaseOrderSchema.index({ enterpriseId: 1, vendorId: 1 });

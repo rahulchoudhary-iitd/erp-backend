@@ -1,4 +1,8 @@
 /** Feature modules are appended here as they are built; each one is switchable per enterprise via modules.catalog. */
 import { HrModule } from './hr/hr.module';
+import { ProjectsModule } from './projects/projects.module';
+import { FilesModule } from './files/files.module';
+import { InventoryModule } from './inventory/inventory.module';
+import { ProcurementModule } from './procurement/procurement.module';
 
-export const FEATURE_MODULES: any[] = [HrModule];
+export const FEATURE_MODULES: any[] = [HrModule, ProjectsModule, FilesModule, InventoryModule, ProcurementModule];

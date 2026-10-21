@@ -144,6 +144,14 @@ export class UsersService {
     return this.auth.sendInvite({ _id: user._id, email: user.email, name: user.name }, ent?.name ?? 'your workspace');
   }
 
+  /** id -> {id,name} for display; unknown ids are skipped. */
+  async refs(ids: Array<Types.ObjectId | string | null | undefined>): Promise<Map<string, { id: string; name: string }>> {
+    const uniq = [...new Set(ids.filter(Boolean).map(String))];
+    if (!uniq.length) return new Map();
+    const rows = await this.users.find({ _id: { $in: uniq.map(oid) } }).select('name').lean();
+    return new Map(rows.map((r) => [String(r._id), { id: String(r._id), name: r.name }]));
+  }
+
   /** Everyone below `userId` in the reporting tree (direct reports first). */
   async reportIds(eid: string, userId: string, indirect = true): Promise<string[]> {
     const everyone = await this.users.find({ enterpriseId: oid(eid), managerId: { $ne: null } }).select('managerId').lean();

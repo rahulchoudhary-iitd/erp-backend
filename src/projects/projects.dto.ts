@@ -1,0 +1,131 @@
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+export class CustomerDto {
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() @IsString() contact?: string;
+  @IsOptional() @IsEmail() email?: string;
+  @IsOptional() @IsString() address?: string;
+}
+
+export class ProjectDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @ValidateNested() @Type(() => CustomerDto) customer?: CustomerDto;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsIn(['planning', 'active', 'on_hold', 'completed', 'cancelled']) status?: string;
+  @IsOptional() @Matches(YMD) startDate?: string;
+  @IsOptional() @Matches(YMD) dueDate?: string;
+  @IsOptional() @IsMongoId() ownerId?: string;
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) memberIds?: string[];
+  @IsOptional() @IsMongoId() departmentId?: string;
+  @IsOptional() @IsMongoId() workflowId?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
+  @IsOptional() @IsNumber() @Min(0) budget?: number;
+}
+
+export class UpdateProjectDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @ValidateNested() @Type(() => CustomerDto) customer?: CustomerDto;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsIn(['planning', 'active', 'on_hold', 'completed', 'cancelled']) status?: string;
+  @IsOptional() @Matches(YMD) startDate?: string;
+  @IsOptional() @Matches(YMD) dueDate?: string;
+  @IsOptional() @IsMongoId() ownerId?: string | null;
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) memberIds?: string[];
+  @IsOptional() @IsMongoId() departmentId?: string | null;
+  @IsOptional() @IsMongoId() workflowId?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
+  @IsOptional() @IsNumber() @Min(0) budget?: number;
+  @IsOptional() @IsBoolean() isHidden?: boolean;
+}
+
+export class DeliverableDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsMongoId() ownerId?: string;
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) collaboratorIds?: string[];
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) dependsOn?: string[];
+  @IsOptional() @Matches(YMD) startDate?: string;
+  @IsOptional() @Matches(YMD) dueDate?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
+  @IsOptional() @IsMongoId() bomId?: string;
+  @IsOptional() @IsNumber() @Min(0) bomQuantity?: number;
+}
+
+export class UpdateDeliverableDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsMongoId() ownerId?: string | null;
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) collaboratorIds?: string[];
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) dependsOn?: string[];
+  @IsOptional() @Matches(YMD) startDate?: string;
+  @IsOptional() @Matches(YMD) dueDate?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
+  @IsOptional() @IsMongoId() bomId?: string | null;
+  @IsOptional() @IsNumber() @Min(0) bomQuantity?: number | null;
+}
+
+export class SetStatusDto {
+  @IsString() @IsNotEmpty() status: string;
+  @IsOptional() @IsBoolean() force?: boolean;
+}
+
+export class ReorderDto {
+  @IsArray() @IsMongoId({ each: true }) ids: string[];
+}
+
+export class AttachmentDto {
+  @IsString() key: string;
+  @IsString() name: string;
+  @IsOptional() @IsNumber() size?: number;
+  @IsOptional() @IsString() contentType?: string;
+}
+
+export class CommentDto {
+  @IsOptional() @IsString() body?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => AttachmentDto) attachments?: AttachmentDto[];
+}
+
+export class WorkflowStatusDto {
+  @IsString() @Matches(/^[a-z0-9_]{1,40}$/) key: string;
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @Matches(/^#[0-9a-fA-F]{6}$/) color?: string;
+  @IsIn(['todo', 'active', 'blocked', 'done', 'cancelled']) category: string;
+}
+
+export class WorkflowDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsArray() @ArrayMaxSize(30) @ValidateNested({ each: true }) @Type(() => WorkflowStatusDto) statuses: WorkflowStatusDto[];
+  @IsOptional() @IsBoolean() isDefault?: boolean;
+}
+
+export class TemplateItemDto {
+  @IsString() @Matches(/^[A-Za-z0-9_-]{1,40}$/) key: string;
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() description?: string;
+  @IsArray() @IsString({ each: true }) dependsOn: string[];
+  @IsOptional() @IsNumber() offsetDays?: number;
+  @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
+}
+
+export class TemplateDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsMongoId() workflowId?: string;
+  @IsOptional() @IsMongoId() trackerTemplateId?: string;
+  @IsArray() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => TemplateItemDto) items: TemplateItemDto[];
+}
+
+export class TrackerDto {
+  @IsArray() @IsString({ each: true }) statusOptions: string[];
+  @IsArray() @IsObject({ each: true }) stages: any[];
+}
+
+export class TrackerTemplateDto extends TrackerDto {
+  @IsString() @IsNotEmpty() name: string;
+}

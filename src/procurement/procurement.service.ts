@@ -1,0 +1,405 @@
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
+import { AuthUser } from '../common/decorators';
+import { eq, oid } from '../common/db/objectid';
+import { CounterService } from '../common/counter.service';
+import { TxService } from '../common/tx.service';
+import { escapeRegex } from '../common/utils/pagination';
+import { r2, r4 } from '../common/utils/num';
+import { AuditService } from '../audit/audit.service';
+import { CatalogService } from '../inventory/catalog.service';
+import { InventoryItem, Movement, StockLocation } from '../inventory/inventory.schemas';
+import { RequestsService } from '../inventory/requests.service';
+import { StockEngine } from '../inventory/stock.engine';
+import { NotificationsService } from '../notifications/notifications.service';
+import { UsersService } from '../org/users.service';
+import { Enterprise } from '../platform/enterprise.schema';
+import { PoLine, PrLine, PurchaseOrder, PurchaseRequest, Quote, Vendor } from './procurement.schemas';
+
+export function prLineStatus(quantity: number, allocated: number, received: number): string {
+  if (received >= quantity - 1e-9 && quantity > 0) return 'fully_received';
+  if (received > 0) return 'partially_received';
+  if (allocated >= quantity - 1e-9 && quantity > 0) return 'fully_allocated';
+  if (allocated > 0) return 'partially_allocated';
+  return 'open';
+}
+
+export function prHeaderStatus(lineStatuses: string[]): string {
+  if (lineStatuses.every((s) => s === 'cancelled')) return 'cancelled';
+  if (lineStatuses.every((s) => s === 'fully_received' || s === 'cancelled')) return 'closed';
+  if (lineStatuses.every((s) => ['fully_allocated', 'fully_received', 'partially_received', 'cancelled'].includes(s))) return 'fully_approved';
+  if (lineStatuses.some((s) => s !== 'open' && s !== 'cancelled')) return 'partially_approved';
+  return 'open';
+}
+
+@Injectable()
+export class ProcurementService {
+  constructor(
+    @InjectModel(Vendor.name) private readonly vendors: Model<Vendor>,
+    @InjectModel(PurchaseRequest.name) private readonly prs: Model<PurchaseRequest>,
+    @InjectModel(PurchaseOrder.name) private readonly pos: Model<PurchaseOrder>,
+    @InjectModel(InventoryItem.name) private readonly items: Model<InventoryItem>,
+    @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
+    @InjectModel(Movement.name) private readonly movements: Model<Movement>,
+    @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
+    private readonly engine: StockEngine,
+    private readonly catalog: CatalogService,
+    private readonly requestsSvc: RequestsService,
+    private readonly counters: CounterService,
+    private readonly tx: TxService,
+    private readonly notifications: NotificationsService,
+    private readonly users: UsersService,
+    private readonly audit: AuditService,
+  ) {}
+
+  // ---------------------------------------------------------------- vendors
+
+  async listVendors(eid: string, q?: string, includeInactive = false) {
+    const filter: any = { enterpriseId: oid(eid) };
+    if (!includeInactive) filter.active = true;
+    if (q) filter.name = new RegExp(escapeRegex(q), 'i');
+    return this.vendors.find(filter).sort({ name: 1 }).limit(500);
+  }
+
+  async saveVendor(eid: string, id: string | null, dto: Partial<Vendor>, actor: AuthUser) {
+    if (id) {
+      const v = await this.vendors.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, dto, { new: true });
+      if (!v) throw new NotFoundException('Vendor not found');
+      this.audit.record(actor, 'vendor.updated', 'vendor', v._id);
+      return v;
+    }
+    try {
+      const v = await this.vendors.create({ ...dto, enterpriseId: oid(eid), createdBy: oid(actor.sub) });
+      this.audit.record(actor, 'vendor.created', 'vendor', v._id, { name: v.name });
+      return v;
+    } catch (e: any) {
+      if (e.code === 11000) throw new ConflictException('A vendor with this name already exists');
+      throw e;
+    }
+  }
+
+  // ---------------------------------------------------------------- purchase requests
+
+  private async loadPr(eid: string, id: string, session?: ClientSession) {
+    const pr = await this.prs.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
+    if (!pr) throw new NotFoundException('Purchase request not found');
+    return pr;
+  }
+
+  /** Recomputes derived quantities/statuses of every line and the header. */
+  private recompute(pr: PurchaseRequest & { markModified?: any }) {
+    for (const l of pr.lines) {
+      if (l.status === 'cancelled') continue;
+      l.allocatedQty = r4(l.quotes.filter((q) => !q.cancelled && q.allocation && q.allocation.status !== 'unapproved').reduce((a, q) => a + (q.allocation?.qty ?? 0), 0));
+      l.status = prLineStatus(l.quantity, l.allocatedQty, l.receivedQty);
+    }
+    pr.status = prHeaderStatus(pr.lines.map((l) => l.status));
+  }
+
+  async createStandalone(eid: string, actor: AuthUser, dto: { lines: Array<{ itemId: string; qty: number; deliverToLocationId?: string }>; notes?: string }) {
+    const ids = dto.lines.map((l) => l.itemId);
+    const items = await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid) }).lean();
+    if (new Set(ids).size !== ids.length || items.length !== ids.length) throw new BadRequestException('Check the items: each must exist and appear once');
+    const by = new Map(items.map((i) => [String(i._id), i]));
+    const def = await this.catalog.defaultLocation(eid);
+    const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST');
+    const pr = await this.prs.create({
+      enterpriseId: oid(eid), number, initiation: 'standalone', createdBy: oid(actor.sub), notes: dto.notes,
+      lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: by.get(l.itemId)!.name, unit: by.get(l.itemId)!.unit, quantity: l.qty, deliverToLocationId: l.deliverToLocationId ? oid(l.deliverToLocationId) : def._id, quotes: [], status: 'open' })),
+    });
+    this.audit.record(actor, 'procurement.pr_created', 'purchase_request', pr._id, { number });
+    return pr;
+  }
+
+  /** Raise a purchase request for the unfulfilled part of a material-request line. */
+  async createFromRequestLine(eid: string, actor: AuthUser, dto: { requestId: string; lineId: string; qty: number; deliverToLocationId?: string }) {
+    return this.tx.run(async (session) => {
+      const { request, line } = await this.requestsSvc.markPurchaseRequested(eid, dto.requestId, dto.lineId, dto.qty, session);
+      const deliverTo = dto.deliverToLocationId ? oid(dto.deliverToLocationId) : request.destination.kind === 'location' && request.destination.locationId ? request.destination.locationId : (await this.catalog.defaultLocation(eid))._id;
+      const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST', session);
+      const [pr] = await this.prs.create(
+        [{ enterpriseId: oid(eid), number, initiation: 'material_request', createdBy: oid(actor.sub), lines: [{ itemId: line.itemId, itemName: line.itemName, unit: line.unit, quantity: dto.qty, deliverToLocationId: deliverTo, originRequestId: request._id, originLineId: line._id, originNumber: request.number, quotes: [], status: 'open' }] }],
+        { session },
+      );
+      this.audit.record(actor, 'procurement.pr_from_request', 'purchase_request', pr._id, { number, request: request.number });
+      return pr;
+    });
+  }
+
+  async listPrs(eid: string, q: { status?: string; page?: number; limit?: number }) {
+    const filter: any = { enterpriseId: oid(eid) };
+    if (q.status) filter.status = q.status;
+    const page = q.page ?? 1;
+    const limit = Math.min(q.limit ?? 30, 100);
+    const [items, total] = await Promise.all([this.prs.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.prs.countDocuments(filter)]);
+    const people = await this.users.refs(items.map((i) => i.createdBy));
+    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, createdByUser: people.get(String(p.createdBy)) ?? null, lines: p.lines.map(this.lineOut) })), total, page, limit };
+  }
+
+  private lineOut = (l: any) => ({ ...l, id: String(l._id), _id: undefined, quotes: (l.quotes ?? []).map((q: any) => ({ ...q, id: String(q._id), _id: undefined })) });
+
+  async getPr(eid: string, id: string) {
+    const pr = await this.loadPr(eid, id);
+    const people = await this.users.refs([pr.createdBy, ...pr.lines.flatMap((l) => l.quotes.map((q) => q.quotedBy))]);
+    const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
+    const o: any = pr.toJSON();
+    return { ...o, createdByName: people.get(String(pr.createdBy))?.name, lines: o.lines.map((l: any) => ({ ...l, deliverToName: l.deliverToLocationId ? locs.get(String(l.deliverToLocationId)) : null, quotes: l.quotes.map((q: any) => ({ ...q, quotedByName: people.get(String(q.quotedBy))?.name })) })) };
+  }
+
+  async cancelLine(eid: string, actor: AuthUser, prId: string, lineId: string) {
+    return this.tx.run(async (session) => {
+      const pr = await this.loadPr(eid, prId, session);
+      const line = pr.lines.find((l) => String(l._id) === lineId);
+      if (!line) throw new NotFoundException('Line not found');
+      if (line.quotes.some((q) => q.allocation?.status === 'locked')) throw new BadRequestException('This line is already on a purchase order');
+      line.status = 'cancelled';
+      pr.status = prHeaderStatus(pr.lines.map((l) => l.status));
+      await pr.save({ session: session ?? undefined });
+      if (line.originRequestId && line.originLineId) {
+        // give the shortfall back to the requester's line so it can be fulfilled another way
+        await this.requestsSvc.requests.updateOne({ _id: line.originRequestId, 'lines._id': line.originLineId }, { $inc: { 'lines.$.purchaseRequestedQty': -(line.quantity - line.receivedQty) } }, { session });
+        await this.requestsSvc.refreshLine(line.originRequestId, line.originLineId, session);
+      }
+      this.audit.record(actor, 'procurement.pr_line_cancelled', 'purchase_request', pr._id);
+      return pr;
+    });
+  }
+
+  // ---------------------------------------------------------------- quotes & allocations
+
+  async addQuote(eid: string, actor: AuthUser, prId: string, lineId: string, dto: { vendorId: string; unitPrice: number; quantityOffered: number; validUntil?: string; leadTimeDays?: number; notes?: string }) {
+    const vendor = await this.vendors.findOne({ _id: oid(dto.vendorId), enterpriseId: oid(eid), active: true });
+    if (!vendor) throw new BadRequestException('Unknown vendor');
+    await this.tx.run(async (session) => {
+      const pr = await this.loadPr(eid, prId, session);
+      const line = pr.lines.find((l) => String(l._id) === lineId);
+      if (!line || line.status === 'cancelled') throw new NotFoundException('Line not found');
+      if (line.quotes.some((q) => !q.cancelled && eq(q.vendorId, vendor._id))) throw new ConflictException('This vendor has already quoted for the line - edit that quote instead');
+      line.quotes.push({ vendorId: vendor._id, vendorName: vendor.name, unitPrice: dto.unitPrice, quantityOffered: dto.quantityOffered, quotedBy: oid(actor.sub), quotedAt: new Date(), validUntil: dto.validUntil, leadTimeDays: dto.leadTimeDays, notes: dto.notes, allocation: null, cancelled: false } as any);
+      await pr.save({ session: session ?? undefined });
+    });
+    return this.getPr(eid, prId);
+  }
+
+  async editQuote(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string, dto: { unitPrice?: number; quantityOffered?: number; validUntil?: string; leadTimeDays?: number; notes?: string }) {
+    const pr = await this.loadPr(eid, prId);
+    const q = pr.lines.find((l) => String(l._id) === lineId)?.quotes.find((x) => String(x._id) === quoteId);
+    if (!q) throw new NotFoundException('Quote not found');
+    if (q.allocation && q.allocation.status !== 'unapproved') throw new BadRequestException('Un-approve the allocation before changing this quote');
+    Object.assign(q, dto);
+    await pr.save();
+    return this.getPr(eid, prId);
+  }
+
+  async cancelQuote(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string) {
+    await this.tx.run(async (session) => {
+      const pr = await this.loadPr(eid, prId, session);
+      const line = pr.lines.find((l) => String(l._id) === lineId);
+      const q = line?.quotes.find((x) => String(x._id) === quoteId);
+      if (!line || !q) throw new NotFoundException('Quote not found');
+      if (q.allocation?.status === 'locked') throw new BadRequestException('This quote is already on a purchase order');
+      q.cancelled = true;
+      if (q.allocation) q.allocation.status = 'unapproved';
+      this.recompute(pr);
+      await pr.save({ session: session ?? undefined });
+    });
+    return this.getPr(eid, prId);
+  }
+
+  async allocate(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string, qty: number) {
+    await this.tx.run(async (session) => {
+      const pr = await this.loadPr(eid, prId, session);
+      const line = pr.lines.find((l) => String(l._id) === lineId);
+      const q = line?.quotes.find((x) => String(x._id) === quoteId);
+      if (!line || !q || q.cancelled) throw new NotFoundException('Quote not found');
+      if (q.allocation?.status === 'locked') throw new ForbiddenException('This allocation is already on a purchase order');
+      if (qty > q.quantityOffered + 1e-9) throw new BadRequestException(`The vendor only offered ${q.quantityOffered}`);
+      const others = line.quotes.filter((x) => String(x._id) !== quoteId && !x.cancelled && x.allocation && x.allocation.status !== 'unapproved').reduce((a, x) => a + (x.allocation?.qty ?? 0), 0);
+      if (qty > line.quantity - others + 1e-9) throw new BadRequestException(`Only ${r4(line.quantity - others)} is left to allocate`);
+      q.allocation = { qty, status: 'approved', approvedBy: oid(actor.sub), approvedAt: new Date() } as any;
+      this.recompute(pr);
+      await pr.save({ session: session ?? undefined });
+      this.audit.record(actor, 'procurement.allocated', 'purchase_request', pr._id, { vendor: q.vendorName, qty });
+    });
+    return this.getPr(eid, prId);
+  }
+
+  async unallocate(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string) {
+    await this.tx.run(async (session) => {
+      const pr = await this.loadPr(eid, prId, session);
+      const q = pr.lines.find((l) => String(l._id) === lineId)?.quotes.find((x) => String(x._id) === quoteId);
+      if (!q?.allocation) throw new NotFoundException('Nothing allocated');
+      if (q.allocation.status === 'locked') throw new ForbiddenException('Already on a purchase order');
+      q.allocation.status = 'unapproved';
+      this.recompute(pr);
+      await pr.save({ session: session ?? undefined });
+    });
+    return this.getPr(eid, prId);
+  }
+
+  /** Approved, not-yet-ordered allocations across all requests - what a PO can be assembled from. */
+  async openAllocations(eid: string, vendorId?: string) {
+    const prs = await this.prs.find({ enterpriseId: oid(eid), status: { $in: ['partially_approved', 'fully_approved'] } }).lean();
+    const out: any[] = [];
+    for (const p of prs) for (const l of p.lines) for (const q of l.quotes) {
+      if (q.cancelled || q.allocation?.status !== 'approved') continue;
+      if (vendorId && String(q.vendorId) !== vendorId) continue;
+      out.push({ prId: String(p._id), prNumber: p.number, lineId: String(l._id), quoteId: String(q._id), itemId: String(l.itemId), itemName: l.itemName, unit: l.unit, qty: q.allocation!.qty, unitPrice: q.unitPrice, vendorId: String(q.vendorId), vendorName: q.vendorName, deliverToLocationId: l.deliverToLocationId ? String(l.deliverToLocationId) : null, originNumber: l.originNumber });
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- purchase orders
+
+  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; deliverToLocationId?: string; expectedDate?: string; notes?: string }) {
+    const vendor = await this.vendors.findOne({ _id: oid(dto.vendorId), enterpriseId: oid(eid) }).lean();
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const ent = await this.enterprises.findById(oid(eid)).lean();
+    if (!ent) throw new NotFoundException();
+    const deliverTo = dto.deliverToLocationId ? await this.locations.findOne({ _id: oid(dto.deliverToLocationId), enterpriseId: oid(eid) }) : null;
+
+    return this.tx.run(async (session) => {
+      const cache = new Map<string, any>();
+      const lines: any[] = [];
+      let firstDeliver: Types.ObjectId | null = null;
+      for (const a of dto.allocations) {
+        const pr = cache.get(a.prId) ?? (await this.loadPr(eid, a.prId, session));
+        cache.set(a.prId, pr);
+        const line = pr.lines.find((l: PrLine) => String(l._id) === a.lineId);
+        const q = line?.quotes.find((x: Quote) => String(x._id) === a.quoteId);
+        if (!line || !q || q.cancelled || q.allocation?.status !== 'approved') throw new BadRequestException('Every allocation must currently be approved and not yet ordered');
+        if (!eq(q.vendorId, vendor._id)) throw new BadRequestException('All lines on a purchase order must be for the same vendor');
+        firstDeliver = firstDeliver ?? line.deliverToLocationId ?? null;
+        lines.push({ pr, line, q });
+      }
+      const target = deliverTo?._id ?? firstDeliver ?? (await this.catalog.defaultLocation(eid))._id;
+      const targetLoc = deliverTo ?? (await this.locations.findById(target));
+      const total = r2(lines.reduce((s, x) => s + x.q.allocation.qty * x.q.unitPrice, 0));
+      const number = await this.counters.next(oid(eid), 'PURCHASE_ORDER', session);
+      const prefix = ent.settings?.poPrefix || 'PO';
+      const approvedAuto = (ent.settings?.poApprovalThreshold ?? 0) > 0 && total <= ent.settings.poApprovalThreshold;
+      const [po] = await this.pos.create(
+        [{
+          enterpriseId: oid(eid), number, poNumber: `${prefix}-${String(number).padStart(5, '0')}`, vendorId: vendor._id,
+          vendorSnapshot: { name: vendor.name, gstNumber: vendor.gstNumber, address: vendor.address, contactName: vendor.contactName, contactPhone: vendor.contactPhone, contactEmail: vendor.contactEmail, bankAccountName: vendor.bankAccountName, bankAccountNumber: vendor.bankAccountNumber, bankIfsc: vendor.bankIfsc, paymentTerms: vendor.paymentTerms },
+          enterpriseSnapshot: { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, country: ent.country, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone },
+          status: approvedAuto ? 'approved' : 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total,
+          createdBy: oid(actor.sub), ...(approvedAuto ? { approvedBy: oid(actor.sub), approvedAt: new Date() } : {}),
+          lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
+        }],
+        { session },
+      );
+      for (const { q } of lines) {
+        q.allocation.status = 'locked';
+        q.allocation.poId = po._id;
+      }
+      for (const pr of cache.values()) {
+        this.recompute(pr);
+        await pr.save({ session: session ?? undefined });
+      }
+      if (!approvedAuto) await this.notifications.notifyPermission(eid, 'procurement.approve', { type: 'procurement.po_pending', title: `${po.poNumber} needs approval`, body: `${vendor.name} · ${total}`, link: `/procurement/orders/${po._id}` }, actor.sub);
+      this.audit.record(actor, 'procurement.po_created', 'purchase_order', po._id, { poNumber: po.poNumber, total });
+      return po;
+    });
+  }
+
+  async listPos(eid: string, q: { status?: string; vendorId?: string; open?: boolean; page?: number; limit?: number }) {
+    const filter: any = { enterpriseId: oid(eid) };
+    if (q.status) filter.status = q.status;
+    if (q.vendorId) filter.vendorId = oid(q.vendorId);
+    if (q.open) filter.status = { $in: ['approved', 'partially_received'] };
+    const page = q.page ?? 1;
+    const limit = Math.min(q.limit ?? 30, 100);
+    const [items, total] = await Promise.all([this.pos.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.pos.countDocuments(filter)]);
+    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, vendorName: p.vendorSnapshot?.name, lines: p.lines.map(this.lineOut) })), total, page, limit };
+  }
+
+  async getPo(eid: string, id: string) {
+    const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!po) throw new NotFoundException('Purchase order not found');
+    const people = await this.users.refs([po.createdBy, po.approvedBy]);
+    return { ...po.toJSON(), createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null };
+  }
+
+  async approvePo(eid: string, actor: AuthUser, id: string) {
+    const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!po) throw new NotFoundException();
+    if (po.status !== 'pending_approval') throw new BadRequestException('This purchase order is not awaiting approval');
+    po.status = 'approved';
+    po.approvedBy = oid(actor.sub);
+    po.approvedAt = new Date();
+    await po.save();
+    await this.notifications.notify(eid, [po.createdBy], { type: 'procurement.po_approved', title: `${po.poNumber} approved`, link: `/procurement/orders/${po._id}`, email: true });
+    this.audit.record(actor, 'procurement.po_approved', 'purchase_order', po._id, { poNumber: po.poNumber });
+    return po;
+  }
+
+  async cancelPo(eid: string, actor: AuthUser, id: string, reason?: string) {
+    return this.tx.run(async (session) => {
+      const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
+      if (!po) throw new NotFoundException();
+      if (po.status === 'cancelled') return po;
+      if (po.lines.some((l) => l.receivedQty > 0)) throw new BadRequestException('Goods have already been received against this order');
+      po.status = 'cancelled';
+      po.cancelReason = reason;
+      po.lines.forEach((l) => (l.status = 'cancelled'));
+      await po.save({ session: session ?? undefined });
+      // allocations return to the pool so the lines can be ordered again
+      for (const prId of new Set(po.lines.map((l) => String(l.prId)))) {
+        const pr = await this.loadPr(eid, prId, session);
+        for (const l of pr.lines) for (const q of l.quotes) if (q.allocation?.status === 'locked' && eq(q.allocation.poId, po._id)) {
+          q.allocation.status = 'approved';
+          q.allocation.poId = undefined;
+        }
+        this.recompute(pr);
+        await pr.save({ session: session ?? undefined });
+      }
+      this.audit.record(actor, 'procurement.po_cancelled', 'purchase_order', po._id, { poNumber: po.poNumber, reason });
+      return po;
+    });
+  }
+
+  async receivePo(eid: string, actor: AuthUser, id: string, dto: { lines: Array<{ lineId: string; qty: number }>; invoiceNo?: string; note?: string }) {
+    return this.tx.run(async (session) => {
+      const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
+      if (!po) throw new NotFoundException('Purchase order not found');
+      if (po.status === 'pending_approval') throw new BadRequestException('This purchase order has not been approved yet');
+      if (po.status === 'cancelled') throw new BadRequestException('This purchase order is cancelled');
+
+      const prCache = new Map<string, any>();
+      for (const r of dto.lines) {
+        const line = po.lines.find((l) => String(l._id) === r.lineId);
+        if (!line) throw new NotFoundException('Line not found on this order');
+        const remaining = line.qty - line.receivedQty;
+        if (r.qty > remaining + 1e-9) throw new BadRequestException(`Only ${r4(remaining)} ${line.unit} of ${line.itemName} is still due`);
+        await this.engine.increase(eid, { itemId: line.itemId, locationId: po.deliverToLocationId, qty: r.qty, type: 'purchase_receipt', refType: 'po_line', refId: line._id, userId: actor.sub, note: [po.poNumber, dto.invoiceNo, dto.note].filter(Boolean).join(' · ') }, line.unitPrice, session);
+        await this.movements.create([{ enterpriseId: oid(eid), type: 'receipt', itemId: line.itemId, qty: r.qty, unitCost: line.unitPrice, toLocationId: po.deliverToLocationId, sourceType: 'purchase_order', sourceId: po._id, requestId: line.originRequestId, lineId: line.originLineId, status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date(), dispatchedAt: new Date(), note: po.poNumber }], { session });
+        line.receivedQty = r4(line.receivedQty + r.qty);
+        line.status = line.receivedQty >= line.qty - 1e-9 ? 'fully_received' : 'partially_received';
+
+        const pr = prCache.get(String(line.prId)) ?? (await this.loadPr(eid, String(line.prId), session));
+        prCache.set(String(line.prId), pr);
+        const prl = pr.lines.find((l: PrLine) => eq(l._id, line.prLineId));
+        if (prl) prl.receivedQty = r4(prl.receivedQty + r.qty);
+        if (line.originRequestId && line.originLineId) {
+          await this.requestsSvc.onPurchaseReceived(eid, line.originRequestId, line.originLineId, r.qty, po.deliverToLocationId, line.unitPrice, actor, session);
+        }
+      }
+      po.status = po.lines.every((l) => l.status === 'fully_received') ? 'fully_received' : 'partially_received';
+      await po.save({ session: session ?? undefined });
+      for (const pr of prCache.values()) {
+        this.recompute(pr);
+        await pr.save({ session: session ?? undefined });
+      }
+      this.audit.record(actor, 'procurement.po_received', 'purchase_order', po._id, { poNumber: po.poNumber, lines: dto.lines.length });
+      return po;
+    });
+  }
+
+  async attach(eid: string, id: string, file: { key: string; name: string; size?: number; contentType?: string }) {
+    const po = await this.pos.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, { $push: { attachments: file } }, { new: true });
+    if (!po) throw new NotFoundException();
+    return po;
+  }
+}

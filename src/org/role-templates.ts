@@ -20,7 +20,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
     description: 'Approves leave & regularisation, sees the team.',
     permissions: [
       'users.view', 'attendance.self', 'attendance.team', 'attendance.approve', 'attendance.checkin', 'leave.self', 'leave.approve', 'time.self', 'time.team',
-      'projects.view_assigned', 'projects.manage', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'inventory.view', 'inventory.request', 'inventory.approve', 'inventory.receive', 'reports.cost',
+      'projects.view_assigned', 'projects.manage', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'inventory.view', 'inventory.request', 'inventory.approve', 'inventory.receive', 'inventory.consume', 'reports.cost',
     ],
   },
   {

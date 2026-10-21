@@ -1,0 +1,92 @@
+import { Type } from 'class-transformer';
+import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+import { PageQuery } from '../common/utils/pagination';
+
+export class VendorDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() gstNumber?: string;
+  @IsOptional() @IsString() panNumber?: string;
+  @IsOptional() @IsString() address?: string;
+  @IsOptional() @IsString() contactName?: string;
+  @IsOptional() @IsString() contactPhone?: string;
+  @IsOptional() @IsEmail() contactEmail?: string;
+  @IsOptional() @IsString() bankAccountName?: string;
+  @IsOptional() @IsString() bankAccountNumber?: string;
+  @IsOptional() @IsString() bankIfsc?: string;
+  @IsOptional() @IsString() paymentTerms?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) categories?: string[];
+  @IsOptional() @IsBoolean() active?: boolean;
+}
+
+export class PrLineDto {
+  @IsMongoId() itemId: string;
+  @IsNumber() @Min(0.0001) qty: number;
+  @IsOptional() @IsMongoId() deliverToLocationId?: string;
+}
+export class StandalonePrDto {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PrLineDto) lines: PrLineDto[];
+  @IsOptional() @IsString() notes?: string;
+}
+export class FromRequestDto {
+  @IsMongoId() requestId: string;
+  @IsMongoId() lineId: string;
+  @IsNumber() @Min(0.0001) qty: number;
+  @IsOptional() @IsMongoId() deliverToLocationId?: string;
+}
+
+export class QuoteDto {
+  @IsMongoId() vendorId: string;
+  @IsNumber() @Min(0) unitPrice: number;
+  @IsNumber() @Min(0.0001) quantityOffered: number;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) validUntil?: string;
+  @IsOptional() @IsNumber() @Min(0) leadTimeDays?: number;
+  @IsOptional() @IsString() notes?: string;
+}
+export class EditQuoteDto {
+  @IsOptional() @IsNumber() @Min(0) unitPrice?: number;
+  @IsOptional() @IsNumber() @Min(0.0001) quantityOffered?: number;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) validUntil?: string;
+  @IsOptional() @IsNumber() @Min(0) leadTimeDays?: number;
+  @IsOptional() @IsString() notes?: string;
+}
+export class AllocateDto {
+  @IsNumber() @Min(0.0001) qty: number;
+}
+
+export class PoAllocationDto {
+  @IsMongoId() prId: string;
+  @IsMongoId() lineId: string;
+  @IsMongoId() quoteId: string;
+}
+export class CreatePoDto {
+  @IsMongoId() vendorId: string;
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PoAllocationDto) allocations: PoAllocationDto[];
+  @IsOptional() @IsMongoId() deliverToLocationId?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) expectedDate?: string;
+  @IsOptional() @IsString() notes?: string;
+}
+export class ReceiveLineDto {
+  @IsMongoId() lineId: string;
+  @IsNumber() @Min(0.0001) qty: number;
+}
+export class ReceivePoDto {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ReceiveLineDto) lines: ReceiveLineDto[];
+  @IsOptional() @IsString() invoiceNo?: string;
+  @IsOptional() @IsString() note?: string;
+}
+export class CancelPoDto {
+  @IsOptional() @IsString() reason?: string;
+}
+export class AttachDto {
+  @IsString() key: string;
+  @IsString() name: string;
+  @IsOptional() @IsNumber() size?: number;
+  @IsOptional() @IsString() contentType?: string;
+}
+
+export class ProcQuery extends PageQuery {
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsMongoId() vendorId?: string;
+  @IsOptional() @IsString() open?: string;
+  @IsOptional() @IsString() includeInactive?: string;
+}
