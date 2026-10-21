@@ -129,10 +129,20 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const t = (await a.post('/project-setup/template-library/architecture-studio/install').expect(201)).body;
     await a.post('/project-setup/template-library/architecture-studio/install').expect(409);
     expect(t.items).toHaveLength(122);
+    // the studio template comes with the default status tracker, installed and linked automatically
+    const trackers = (await a.get('/project-setup/tracker-templates').expect(200)).body;
+    expect(trackers).toHaveLength(1);
+    expect(trackers[0].name).toBe('Studio status tracker');
+    expect(trackers[0].statusOptions).toEqual(['Design', 'Drawing', 'Selection', 'Procurement', 'Execution']);
+    expect(String(t.trackerTemplateId)).toBe(String(trackers[0]._id ?? trackers[0].id));
+    await a.post('/project-setup/tracker-library/studio-status-tracker/install').expect(409);
     const withDeps = t.items.filter((i: any) => i.dependsOn.length).length;
     expect(withDeps).toBeGreaterThan(100);
     const proj = (await a.post(`/projects/from-template/${t._id ?? t.id}`, { name: 'Villa 12' }).expect(201)).body;
     const pid = proj.project?._id ?? proj.project?.id ?? proj._id ?? proj.id;
+    const tr = (await a.get(`/projects/${pid}/tracker`).expect(200)).body;
+    expect(tr.stages.map((x: any) => x.title)).toEqual(['ARCHITECTURE', 'INTERIOR DESIGN']);
+    expect(tr.stages.flatMap((x: any) => x.subSections.flatMap((y: any) => y.items)).length).toBe(56);
     const ds = (await a.get(`/projects/${pid}/deliverables`).expect(200)).body;
     expect((ds.deliverables ?? ds).length).toBe(122);
 
@@ -141,11 +151,12 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const bid = blank._id ?? blank.id;
     const own = (await a.post(`/projects/${bid}/deliverables`, { name: 'life style questionaire - doc1' }).expect(201)).body;
     const applied = (await a.post(`/projects/${bid}/apply-template/${t._id ?? t.id}`).expect(201)).body;
-    expect(applied).toEqual({ added: 121, skipped: 1 });
+    expect(applied).toEqual({ added: 121, skipped: 1, tracker: true });
+    expect((await a.get(`/projects/${bid}/tracker`).expect(200)).body.stages).toHaveLength(2);
     const mine = (await a.get(`/projects/${bid}/deliverables`).expect(200)).body.deliverables;
     expect(mine).toHaveLength(122);
     const space = mine.find((d: any) => d.name.startsWith('Space Planning Layout & Presentation for'));
     expect(space.dependsOn.map(String)).toContain(String(own._id ?? own.id)); // depends on the item that was already there
-    expect(((await a.post(`/projects/${bid}/apply-template/${t._id ?? t.id}`).expect(201)).body)).toEqual({ added: 0, skipped: 122 });
+    expect(((await a.post(`/projects/${bid}/apply-template/${t._id ?? t.id}`).expect(201)).body)).toEqual({ added: 0, skipped: 122, tracker: false }); // the tracker is never overwritten
   });
 });

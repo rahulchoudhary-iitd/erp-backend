@@ -25,8 +25,8 @@ export class ProjectsController {
 
   @Post('projects/:id/apply-template/:templateId') @Perm('projects.manage')
   async applyTemplate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('templateId') t: string) {
-    const { added, skipped } = await this.tpl.applyToProject(eid, u, id, t);
-    return { added, skipped };
+    const { added, skipped, tracker } = await this.tpl.applyToProject(eid, u, id, t);
+    return { added, skipped, tracker };
   }
 
   @Post('projects/from-template/:templateId') @Perm('projects.manage')
@@ -154,6 +154,16 @@ export class ProjectsController {
   @Post('project-setup/template-library/:key/install') @Perm('projects.templates')
   templateInstall(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('key') key: string) {
     return this.tpl.installFromLibrary(eid, key, u);
+  }
+
+  @Get('project-setup/tracker-library') @Perm('projects.templates')
+  trackerLibrary() {
+    return this.tpl.trackerLibrary();
+  }
+
+  @Post('project-setup/tracker-library/:key/install') @Perm('projects.templates')
+  trackerInstall(@Eid() eid: string, @Param('key') key: string) {
+    return this.tpl.installTrackerFromLibrary(eid, key);
   }
 
   @Post('project-setup/templates') @Perm('projects.templates')

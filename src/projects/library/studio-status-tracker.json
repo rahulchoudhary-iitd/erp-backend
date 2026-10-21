@@ -1,0 +1,685 @@
+{
+ "key": "studio-status-tracker",
+ "name": "Studio status tracker",
+ "description": "Architecture and interior-design checklist: every item moves through Design, Drawing, Selection, Procurement and Execution, with the selections it needs.",
+ "statusOptions": [
+  "Design",
+  "Drawing",
+  "Selection",
+  "Procurement",
+  "Execution"
+ ],
+ "stages": [
+  {
+   "title": "ARCHITECTURE",
+   "subSections": [
+    {
+     "title": null,
+     "items": [
+      {
+       "name": "Concept",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "3D",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Architectural layout",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Opening Schedule",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Elevation and Section",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Boundary Wall External/Internal",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Porch/Lawn/Driveway",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Structural Drawing",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Electrical (Architecture level)",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Plumbing (Architecture level)",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Niche/Arch/Element based civil work",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "INTERIOR DESIGN",
+   "subSections": [
+    {
+     "title": null,
+     "items": [
+      {
+       "name": "Concept",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "3D",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      }
+     ]
+    },
+    {
+     "title": "PLUMBING",
+     "items": [
+      {
+       "name": "Plumbing (Interior level)",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Toilet Fitting/Fixture",
+         "enabled": false
+        },
+        {
+         "label": "Wellness",
+         "enabled": false
+        },
+        {
+         "label": "Kitchen Fixtures",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "ELECTRICAL/CEILING",
+     "items": [
+      {
+       "name": "Electrical (Interior level)",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Hot point Location",
+         "enabled": false
+        },
+        {
+         "label": "Switch Socket",
+         "enabled": false
+        },
+        {
+         "label": "Automation",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "False Ceiling",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "HVAC/Exhaust",
+         "enabled": false
+        },
+        {
+         "label": "Outdoor Location",
+         "enabled": false
+        },
+        {
+         "label": "Architectural Light/Fan",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "STONE/TILE",
+     "items": [
+      {
+       "name": "Internal Flooring",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Tile/Marble",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Toilet Wall/Cladding",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Tile/Marble",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Jambing",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Stone",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Balcony",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Tile/Granite",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Driveway",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Tile/Granite",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Terrace",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Tile/Granite",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Kitchen/Pantry/Utility",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Counter Top",
+         "enabled": false
+        },
+        {
+         "label": "Backsplash/Wall",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Internal Wall Cladding /Lift",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Tile/Marble",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "WOODEN FLOOR",
+     "items": [
+      {
+       "name": "Wooden Floor",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Deck",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      }
+     ]
+    },
+    {
+     "title": "WALL TREATMENT",
+     "items": [
+      {
+       "name": "Cladding/Molding/Panelling/Paint",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Specification",
+         "enabled": false
+        },
+        {
+         "label": "Finishes",
+         "enabled": false
+        },
+        {
+         "label": "Wallpaper/Leafing",
+         "enabled": false
+        },
+        {
+         "label": "Installation",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Partitions",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Specification",
+         "enabled": false
+        },
+        {
+         "label": "Finishes",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "FAÇADE",
+     "items": [
+      {
+       "name": "Cladding/Molding/Panelling/Paint",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Finishes",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Boundary Wall",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Finishes",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Façade Light/Landscape light",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Fixtures",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Glazing",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "UPVc/Aluminum",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Fabrication",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "External Railing",
+         "enabled": false
+        },
+        {
+         "label": "Gate",
+         "enabled": false
+        },
+        {
+         "label": "Metal Element/Pergola",
+         "enabled": false
+        },
+        {
+         "label": "Internal Railing",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "FIXED WOOD WORK",
+     "items": [
+      {
+       "name": "Wardrobe",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Client Requirement",
+         "enabled": false
+        },
+        {
+         "label": "Finishes",
+         "enabled": false
+        },
+        {
+         "label": "Hardware/Lock",
+         "enabled": false
+        },
+        {
+         "label": "Wardrobe Accessories",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Kitchen/Pantry/Utility",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Client Requirement",
+         "enabled": false
+        },
+        {
+         "label": "Kitchen Appliances",
+         "enabled": false
+        },
+        {
+         "label": "Kitchen Accessories",
+         "enabled": false
+        },
+        {
+         "label": "Finishes",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Units (TV/Study/Dressing/Display)",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Finishes",
+         "enabled": false
+        },
+        {
+         "label": "Hardware/Lock",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Vanity",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Finishes",
+         "enabled": false
+        },
+        {
+         "label": "Hardware/Lock",
+         "enabled": false
+        },
+        {
+         "label": "Counter Top",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "DOOR",
+     "items": [
+      {
+       "name": "Main Door",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Finishes",
+         "enabled": false
+        },
+        {
+         "label": "Hardware/Lock",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Internal Door",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Finishes",
+         "enabled": false
+        },
+        {
+         "label": "Hardware/Lock",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "GLASS AND MIRROR",
+     "items": [
+      {
+       "name": "Toilet Partitoin/Other Glass Partition",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Vanity/Dressing Mirror",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Mirror Cladding",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      }
+     ]
+    },
+    {
+     "title": "LOOSE FURNITURE",
+     "items": [
+      {
+       "name": "Internal Furniture",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Design",
+         "enabled": false
+        },
+        {
+         "label": "Finishes",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Outdoor Furniture",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Design",
+         "enabled": false
+        },
+        {
+         "label": "Finishes",
+         "enabled": false
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "PROCUREMENT",
+     "items": [
+      {
+       "name": "Wifi",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Security",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Audio-Video",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Decorative Light",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Wall light/Haning Light",
+         "enabled": false
+        },
+        {
+         "label": "Chandelier",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Artwork",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Decore",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Curtain/Blind",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Linen/Bedcovers",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Landscape",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Water Supply",
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Gyeser/Heat Pump",
+         "enabled": false
+        },
+        {
+         "label": "Pressrue Pump",
+         "enabled": false
+        },
+        {
+         "label": "Water Softner",
+         "enabled": false
+        }
+       ]
+      },
+      {
+       "name": "Fire Place/Special Element",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      },
+      {
+       "name": "Toilet Accessories",
+       "status": [],
+       "remarks": "",
+       "dependencies": []
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

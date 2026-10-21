@@ -7,7 +7,7 @@ import { oid } from '../common/db/objectid';
 import { addDays } from '../common/utils/dates';
 import { AuditService } from '../audit/audit.service';
 import { ProjectsService } from './projects.service';
-import { TEMPLATE_LIBRARY } from './library';
+import { TEMPLATE_LIBRARY, TRACKER_LIBRARY } from './library';
 import { Deliverable, Project, ProjectTemplate, ProjectTracker, TrackerTemplate } from './projects.schemas';
 
 @Injectable()
@@ -69,7 +69,31 @@ export class TemplatesService {
     const t = TEMPLATE_LIBRARY.find((x) => x.key === key);
     if (!t) throw new NotFoundException('Unknown library template');
     if (await this.templates.exists({ enterpriseId: oid(eid), name: t.name })) throw new ConflictException('This template is already installed');
-    return this.save(eid, null, { name: t.name, description: t.description, items: t.items.map((i) => ({ ...i })) }, actor);
+    // a project template can come with its own tracker; install that too (or reuse it) and link the two
+    const tracker = t.trackerKey ? await this.ensureLibraryTracker(eid, t.trackerKey) : null;
+    return this.save(eid, null, { name: t.name, description: t.description, items: t.items.map((i) => ({ ...i })), ...(tracker ? { trackerTemplateId: String(tracker._id) } : {}) }, actor);
+  }
+
+  trackerLibrary() {
+    return TRACKER_LIBRARY.map((t) => ({ key: t.key, name: t.name, description: t.description, itemCount: t.stages.reduce((n, st) => n + st.subSections.reduce((m: number, ss: any) => m + ss.items.length, 0), 0) }));
+  }
+
+  private async ensureLibraryTracker(eid: string, key: string) {
+    const t = TRACKER_LIBRARY.find((x) => x.key === key);
+    if (!t) throw new NotFoundException('Unknown library tracker');
+    const existing = await this.trackerTemplates.findOne({ enterpriseId: oid(eid), name: t.name });
+    return existing ?? (await this.trackerTemplates.create({ enterpriseId: oid(eid), name: t.name, statusOptions: t.statusOptions, stages: this.normaliseStages(JSON.parse(JSON.stringify(t.stages))) }));
+  }
+
+  async installTrackerFromLibrary(eid: string, key: string) {
+    const t = TRACKER_LIBRARY.find((x) => x.key === key);
+    if (!t) throw new NotFoundException('Unknown library tracker');
+    if (await this.trackerTemplates.exists({ enterpriseId: oid(eid), name: t.name })) throw new ConflictException('This tracker template is already installed');
+    const tracker = await this.ensureLibraryTracker(eid, key);
+    // library project templates that were installed earlier without a tracker get linked to it
+    const names = TEMPLATE_LIBRARY.filter((x) => x.trackerKey === key).map((x) => x.name);
+    await this.templates.updateMany({ enterpriseId: oid(eid), name: { $in: names }, trackerTemplateId: null }, { trackerTemplateId: tracker._id });
+    return tracker;
   }
 
   async remove(eid: string, id: string) {
@@ -95,8 +119,14 @@ export class TemplatesService {
     const [project, t] = await Promise.all([this.svc.assertProjectAccess(eid, actor, projectId), this.templates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) })]);
     if (!t) throw new NotFoundException('Template not found');
     const r = await this.addItems(eid, actor, project, t);
-    this.audit.record(actor, 'project_template.applied', 'project', project._id, { template: t.name, added: r.added, skipped: r.skipped });
-    return r;
+    let tracker = false;
+    if (t.trackerTemplateId) {
+      const current = await this.trackers.findOne({ projectId: project._id }).lean();
+      const empty = !current?.stages?.length;
+      if (empty) tracker = !!(await this.applyTrackerTemplate(eid, String(project._id), String(t.trackerTemplateId), actor).catch(() => null));
+    }
+    this.audit.record(actor, 'project_template.applied', 'project', project._id, { template: t.name, added: r.added, skipped: r.skipped, tracker });
+    return { ...r, tracker };
   }
 
   private async addItems(eid: string, actor: AuthUser, project: any, t: ProjectTemplate) {
