@@ -1,0 +1,65 @@
+import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { Types } from 'mongoose';
+import { baseOptions } from '../common/db/schema-utils';
+
+@Schema({ _id: true })
+export class InvoiceLine {
+  _id: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  @Prop({ required: true }) description: string;
+  @Prop() hsn?: string;
+  @Prop({ required: true }) qty: number;
+  @Prop({ required: true }) unitPrice: number;
+  /** overrides the invoice's tax rate for this line (e.g. 5% goods vs 18% services) */
+  @Prop({ type: Number, default: null }) taxPercent?: number | null;
+  @Prop({ required: true }) lineTotal: number;
+  @Prop({ default: 0 }) taxAmount: number;
+}
+const InvoiceLineSchema = SchemaFactory.createForClass(InvoiceLine);
+
+@Schema({ _id: true })
+export class Payment {
+  _id: Types.ObjectId;
+  @Prop({ required: true }) amount: number;
+  @Prop({ enum: ['cash', 'bank_transfer', 'upi', 'cheque', 'card', 'other'], required: true }) method: string;
+  @Prop() reference?: string;
+  @Prop() notes?: string;
+  @Prop({ required: true }) paidOn: string;
+  @Prop({ type: Types.ObjectId }) recordedBy?: Types.ObjectId;
+  @Prop({ default: () => new Date() }) recordedAt: Date;
+}
+const PaymentSchema = SchemaFactory.createForClass(Payment);
+
+@Schema({ collection: 'invoices', ...baseOptions })
+export class Invoice {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  @Prop() projectName?: string;
+  @Prop() invoiceNumber?: string;
+  @Prop({ enum: ['draft', 'issued', 'partially_paid', 'paid', 'cancelled'], default: 'draft' }) status: 'draft' | 'issued' | 'partially_paid' | 'paid' | 'cancelled';
+  @Prop({ required: true }) customerName: string;
+  @Prop() customerContact?: string;
+  @Prop() customerGstin?: string;
+  @Prop() customerAddress?: string;
+  @Prop({ enum: ['intra_state', 'inter_state'], default: 'intra_state' }) taxTreatment: 'intra_state' | 'inter_state';
+  @Prop({ default: 18 }) taxRatePercent: number;
+  @Prop({ type: [InvoiceLineSchema], default: [] }) lines: InvoiceLine[];
+  @Prop({ default: 0 }) subtotal: number;
+  @Prop({ default: 0 }) cgst: number;
+  @Prop({ default: 0 }) sgst: number;
+  @Prop({ default: 0 }) igst: number;
+  @Prop({ default: 0 }) totalTax: number;
+  @Prop({ default: 0 }) totalAmount: number;
+  @Prop({ default: 0 }) paidAmount: number;
+  @Prop({ type: [PaymentSchema], default: [] }) payments: Payment[];
+  @Prop() issueDate?: string;
+  @Prop() dueDate?: string;
+  @Prop() notes?: string;
+  @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
+  @Prop() issuedAt?: Date;
+  @Prop() cancelledAt?: Date;
+}
+export const InvoiceSchema = SchemaFactory.createForClass(Invoice);
+InvoiceSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });
+InvoiceSchema.index({ enterpriseId: 1, projectId: 1 });
+InvoiceSchema.index({ enterpriseId: 1, invoiceNumber: 1 }, { unique: true, partialFilterExpression: { invoiceNumber: { $type: 'string' } } });

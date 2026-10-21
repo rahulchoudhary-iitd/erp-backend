@@ -37,7 +37,7 @@ import { LeaveBalance, LeaveBalanceSchema, LeaveRequest, LeaveRequestSchema, Lea
   ],
   controllers: [AttendanceController, AdmsController, LeaveController],
   providers: [WorkCalendarService, AttendanceService, IngestService, RegularisationService, DevicesService, LeaveService],
-  exports: [WorkCalendarService, AttendanceService],
+  exports: [WorkCalendarService, AttendanceService, MongooseModule],
 })
 export class HrModule implements OnModuleInit {
   constructor(

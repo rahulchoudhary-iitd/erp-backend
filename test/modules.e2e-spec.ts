@@ -1,0 +1,123 @@
+import { addDays, toZoned } from '../src/common/utils/dates';
+import { Harness, startHarness } from './helpers/harness';
+
+describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
+  let h: Harness;
+  beforeAll(async () => {
+    h = await startHarness();
+  });
+  afterAll(async () => h.close());
+
+  it('everything lights up for an enterprise with all modules, and costs roll up to deliverables', async () => {
+    const mods = ['attendance', 'leave', 'projects', 'timetracking', 'inventory', 'procurement', 'labour', 'billing', 'costing', 'content'];
+    const { adminToken, adminId } = await h.createEnterprise('Everything Ltd', mods, 'admin@all.test');
+    const a = h.api(adminToken);
+    const boot = (await a.get('/me/bootstrap').expect(200)).body;
+    expect(boot.modules.map((m: any) => m.key).sort()).toEqual(['core', ...mods].sort());
+    expect(boot.nav.length).toBeGreaterThan(15);
+
+    // project + deliverable
+    const project = (await a.post('/projects', { name: 'Show flat', customer: { name: 'ACME Homes' }, budget: 100000 }).expect(201)).body;
+    const pid = project._id ?? project.id;
+    const dl = (await a.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe' }).expect(201)).body;
+    const dlId = dl._id ?? dl.id;
+    const dl2 = (await a.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe finishing', dependsOn: [dlId] }).expect(201)).body;
+    const dl2Id = dl2._id ?? dl2.id;
+
+    // dependencies: cannot start finishing before the wardrobe is done; loops are refused
+    await a.post(`/deliverables/${dl2Id}/status`, { status: 'in_progress' }).expect(409);
+    await a.patch(`/deliverables/${dlId}`, { dependsOn: [dl2Id] }).expect(400);
+    const list = (await a.get(`/projects/${pid}/deliverables`).expect(200)).body;
+    expect(list.deliverables.find((d: any) => d.id === dl2Id).isBlocked).toBe(true);
+    await a.post(`/deliverables/${dlId}/status`, { status: 'in_progress' }).expect(201);
+    await a.post(`/deliverables/${dlId}/status`, { status: 'done' }).expect(201);
+    await a.post(`/deliverables/${dl2Id}/status`, { status: 'in_progress' }).expect(201);
+    const th = (await a.get(`/deliverables/${dl2Id}/comments`).expect(200)).body;
+    expect(th.some((c: any) => c.system)).toBe(true);
+    await a.post(`/deliverables/${dl2Id}/comments`, { body: 'Doors arrive Monday' }).expect(201);
+    const unread = (await a.get(`/projects/${pid}/unread`).expect(200)).body;
+    expect(Object.keys(unread)).toBeDefined();
+
+    // template -> project
+    const tpl = (await a.post('/project-setup/templates', { name: 'Kitchen', items: [{ key: 'a', name: 'Measure', dependsOn: [], offsetDays: 0 }, { key: 'b', name: 'Fabricate', dependsOn: ['a'], offsetDays: 10 }] }).expect(201)).body;
+    await a.post('/project-setup/templates', { name: 'Loop', items: [{ key: 'a', name: 'A', dependsOn: ['b'] }, { key: 'b', name: 'B', dependsOn: ['a'] }] }).expect(400);
+    const fromTpl = (await a.post(`/projects/from-template/${tpl._id ?? tpl.id}`, { name: 'Kitchen 12B', startDate: '2026-01-05' }).expect(201)).body;
+    const gen = (await a.get(`/projects/${fromTpl._id ?? fromTpl.id}/deliverables`).expect(200)).body.deliverables;
+    expect(gen).toHaveLength(2);
+    expect(gen.find((d: any) => d.name === 'Fabricate').dueDate).toBe('2026-01-15');
+    expect(gen.find((d: any) => d.name === 'Fabricate').isBlocked).toBe(true);
+
+    // timer: one at a time, minutes booked to the deliverable
+    const t1 = (await a.post('/time/timers', { title: 'Cutting', deliverableId: dl2Id }).expect(201)).body;
+    const t2 = (await a.post('/time/timers', { title: 'Sanding' }).expect(201)).body;
+    const mine = (await a.get('/time/mine').expect(200)).body;
+    expect(mine.find((t: any) => t.id === t1.id).status).toBe('held');
+    await a.post(`/time/timers/${t1.id}/resume`).expect(409); // t2 is running
+    await a.post(`/time/timers/${t2.id}/complete`).expect(201);
+    await a.post(`/time/timers/${t1.id}/resume`).expect(201);
+    await a.post(`/time/timers/${t1.id}/complete`).expect(201);
+
+    // labour: hourly + piece-rate roll into the deliverable
+    const w = (await a.post('/labour/workers', { name: 'Ramesh', salaryType: 'hourly', rate: 200 }).expect(201)).body;
+    const wid = w._id ?? w.id;
+    const start = new Date(Date.now() - 4 * 3600_000).toISOString();
+    const end = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const log1 = (await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, endTime: end }).expect(201)).body;
+    expect(log1.cost).toBe(400);
+    await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, endTime: end, unitsCompleted: 5 }).expect(400); // piece rate must go with units
+    await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, unitsCompleted: 5, pieceRate: 90 }).expect(201);
+    let d2 = (await a.get(`/deliverables/${dl2Id}`).expect(200)).body;
+    expect(d2.laborCost).toBe(850);
+    await a.put(`/labour/logs/${log1._id ?? log1.id}`, { endTime: new Date(Date.now() - 3 * 3600_000).toISOString() }).expect(200);
+    d2 = (await a.get(`/deliverables/${dl2Id}`).expect(200)).body;
+    expect(d2.laborCost).toBe(650);
+    const prof = (await a.get(`/labour/workers/${wid}`).expect(200)).body;
+    expect(prof.totals.cost).toBe(650);
+
+    // reports
+    const cost = (await a.get(`/reports/projects/${pid}/cost`).expect(200)).body;
+    expect(cost.totals.laborCost).toBe(650);
+    expect(cost.budgetUsedPct).toBeCloseTo(0.65, 2);
+    const dcost = (await a.get(`/reports/deliverables/${dl2Id}/cost`).expect(200)).body;
+    expect(dcost.labourByStage.length).toBeGreaterThan(0);
+
+    // billing: GST split, numbering, payments
+    const inv = (await a.post('/billing/invoices', { projectId: pid, taxTreatment: 'intra_state', taxRatePercent: 18, lines: [{ description: 'Wardrobe', qty: 2, unitPrice: 5000, deliverableId: dlId }, { description: 'Transport', qty: 1, unitPrice: 1000, taxPercent: 5 }] }).expect(201)).body;
+    expect(inv).toMatchObject({ subtotal: 11000, totalTax: 1850, cgst: 925, sgst: 925, igst: 0, totalAmount: 12850, status: 'draft' });
+    await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 10, method: 'cash' }).expect(400); // not issued
+    const issued = (await a.post(`/billing/invoices/${inv._id ?? inv.id}/issue`).expect(201)).body;
+    expect(issued.invoiceNumber).toBe('INV-00001');
+    await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 5000, method: 'upi', reference: 'UTR1' }).expect(201);
+    await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 9000, method: 'upi' }).expect(400); // more than balance
+    const part = (await a.get(`/billing/invoices/${inv._id ?? inv.id}`).expect(200)).body;
+    expect(part.status).toBe('partially_paid');
+    expect((await a.get('/billing/receivables').expect(200)).body.total).toBe(7850);
+
+    // content calendar: approval rules
+    const day = addDays(toZoned(new Date(), 'Asia/Kolkata').date, 20);
+    const post = (await a.post('/content/posts', { scheduledAt: `${day}T10:00`, topic: 'Diwali offer', channels: ['Instagram'] }).expect(201)).body;
+    const pidc = post._id ?? post.id;
+    await a.patch(`/content/posts/${pidc}`, { stages: { published: true } }).expect(400); // copy not approved yet
+    await a.patch(`/content/posts/${pidc}`, { stages: { copy_ready: true, copy_approved: true } }).expect(200); // admin is an approver
+    await a.patch(`/content/posts/${pidc}`, { stages: { published: true } }).expect(200);
+    const reopened = (await a.patch(`/content/posts/${pidc}`, { stages: { copy_approved: false } }).expect(200)).body;
+    expect(reopened.stages.published.done).toBe(false); // cascade
+
+    // dashboard adapts to what the caller can do
+    const dash = (await a.get('/dashboard').expect(200)).body;
+    expect(dash.myWork).toBeDefined();
+    expect(dash.receivables.due).toBe(7850);
+    expect(dash.stock).toBeDefined();
+    void adminId;
+  });
+
+  it('a module that is switched off is genuinely unreachable', async () => {
+    const { adminToken } = await h.createEnterprise('Tiny Co', [], 'admin@tiny.test');
+    const a = h.api(adminToken);
+    await a.get('/inventory/stock').expect(403);
+    await a.get('/billing/invoices').expect(403);
+    await a.get('/projects').expect(403);
+    const dash = (await a.get('/dashboard').expect(200)).body;
+    expect(dash.stock).toBeUndefined();
+  });
+});

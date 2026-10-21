@@ -4,5 +4,10 @@ import { ProjectsModule } from './projects/projects.module';
 import { FilesModule } from './files/files.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { ProcurementModule } from './procurement/procurement.module';
+import { TimeModule } from './timetracking/time.module';
+import { BillingModule } from './billing/billing.module';
+import { ReportsModule } from './reports/reports.module';
+import { ContentModule } from './content/content.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 
-export const FEATURE_MODULES: any[] = [HrModule, ProjectsModule, FilesModule, InventoryModule, ProcurementModule];
+export const FEATURE_MODULES: any[] = [HrModule, ProjectsModule, FilesModule, InventoryModule, ProcurementModule, TimeModule, BillingModule, ReportsModule, ContentModule, DashboardModule];

@@ -1,0 +1,56 @@
+import { IsIn, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+
+export class StartTimerDto {
+  @IsString() @IsNotEmpty() title: string;
+  @IsOptional() @IsMongoId() deliverableId?: string;
+  @IsOptional() @IsMongoId() projectId?: string;
+}
+
+export class TimeMonthQuery {
+  @Type(() => Number) @IsNumber() @Min(2000) @Max(2100) year: number;
+  @Type(() => Number) @IsNumber() @Min(1) @Max(12) month: number;
+  @IsOptional() @IsMongoId() userId?: string;
+}
+
+export class WorkerDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @IsString() designation?: string;
+  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsMongoId() departmentId?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) joiningDate?: string;
+  @IsIn(['hourly', 'daily', 'monthly']) salaryType: 'hourly' | 'daily' | 'monthly';
+  @IsNumber() @Min(0) rate: number;
+  @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
+  @IsOptional() @IsMongoId() supervisorId?: string;
+}
+
+export class UpdateWorkerDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @IsString() designation?: string;
+  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsMongoId() departmentId?: string | null;
+  @IsOptional() @IsIn(['hourly', 'daily', 'monthly']) salaryType?: 'hourly' | 'daily' | 'monthly';
+  @IsOptional() @IsNumber() @Min(0) rate?: number;
+  @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
+  @IsOptional() @IsMongoId() supervisorId?: string | null;
+}
+
+export class LogDto {
+  @IsMongoId() workerId: string;
+  @IsMongoId() deliverableId: string;
+  @IsString() startTime: string;
+  @IsOptional() @IsString() endTime?: string;
+  @IsOptional() @IsNumber() @Min(0) unitsCompleted?: number;
+  @IsOptional() @IsNumber() @Min(0) pieceRate?: number;
+  @IsOptional() @IsString() note?: string;
+}
+
+export class UpdateLogDto {
+  @IsOptional() @IsString() startTime?: string;
+  @IsOptional() @IsString() endTime?: string;
+  @IsOptional() @IsNumber() @Min(0) unitsCompleted?: number;
+  @IsOptional() @IsNumber() @Min(0) pieceRate?: number;
+  @IsOptional() @IsString() note?: string;
+}
