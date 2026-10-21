@@ -141,7 +141,7 @@ export class InventoryController {
   }
 
   // ---------------------------------------------------------------- returns
-  @Get('returns') @Perm('inventory.request', 'inventory.approve', 'inventory.issue')
+  @Get('returns') @Perm('inventory.request', 'inventory.approve_return', 'inventory.issue', 'inventory.receive_return')
   returnList(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: RequestQuery) {
     return this.returns.list(eid, u, { ...q, mine: q.mine === 'true' });
   }
@@ -153,11 +153,11 @@ export class InventoryController {
   returnCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: CreateReturnDto) {
     return this.returns.create(eid, u, b);
   }
-  @Post('returns/:id/approve') @Perm('inventory.approve')
+  @Post('returns/:id/approve') @Perm('inventory.approve_return')
   returnApprove(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.returns.approve(eid, u, id);
   }
-  @Post('returns/:id/reject') @Perm('inventory.approve')
+  @Post('returns/:id/reject') @Perm('inventory.approve_return')
   returnReject(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReasonDto) {
     return this.returns.reject(eid, u, id, b.reason);
   }

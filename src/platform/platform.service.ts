@@ -10,7 +10,7 @@ import { escapeRegex } from '../common/utils/pagination';
 import { AuditService } from '../audit/audit.service';
 import { AuthContextService } from '../auth/auth-context.service';
 import { AuthService } from '../auth/auth.service';
-import { ROLE_TEMPLATES } from '../org/role-templates';
+import { starterRolePlan } from '../org/role-templates';
 import { Role, User } from '../org/org.schemas';
 import { Enterprise, SuperAdmin } from './enterprise.schema';
 import { CreateEnterpriseDto, SetupSuperAdminDto, UpdateAdminDto, UpdateEnterpriseDto, UpdateOwnSettingsDto } from './platform.dto';
@@ -73,10 +73,8 @@ export class PlatformService {
     try {
       // Built-in administrator role: holds every permission of whatever modules are enabled, now and later.
       const adminRole = await this.roles.create({ enterpriseId: ent._id, name: 'Administrator', description: 'Full access to every enabled module', permissions: [], isSystem: true });
-      const allowed = new Set(permissionsOfModules(modules).map((p) => p.key));
-      await this.roles.insertMany(
-        ROLE_TEMPLATES.map((t) => ({ enterpriseId: ent._id, name: t.name, description: t.description, permissions: t.permissions.filter((p) => allowed.has(p)), isSystem: false })),
-      );
+      const plan = starterRolePlan([], modules, { all: true });
+      await this.roles.insertMany(plan.create.map((t) => ({ enterpriseId: ent._id, name: t.name, description: t.description, permissions: t.permissions, isSystem: false })));
       const user = await this.users.create({ enterpriseId: ent._id, email: adminEmail, name: admin.name, phone: admin.phone, roleId: adminRole._id, designation: 'Administrator', status: 'invited' });
       await this.provisioning.provision(ent._id, modules);
       const invite = await this.auth.sendInvite({ _id: user._id, email: user.email, name: user.name }, ent.name);
@@ -124,6 +122,14 @@ export class PlatformService {
     return ent;
   }
 
+  /** Switching a module on gives the starter roles built for it their permissions (and brings back roles that are only useful with it). */
+  private async syncStarterRoles(enterpriseId: any, enabled: string[], justEnabled: string[]) {
+    const existing = await this.roles.find({ enterpriseId }).select('name').lean();
+    const plan = starterRolePlan(existing.map((r) => r.name), enabled, { justEnabled });
+    if (plan.create.length) await this.roles.insertMany(plan.create.map((t) => ({ enterpriseId, name: t.name, description: t.description, permissions: t.permissions, isSystem: false })));
+    for (const e of plan.extend) await this.roles.updateOne({ enterpriseId, name: e.name, isSystem: false }, { $addToSet: { permissions: { $each: e.add } } });
+  }
+
   async setModules(id: string, requested: string[], actor: AuthUser) {
     const unknown = requested.filter((k) => !MODULES.some((m) => m.key === k));
     if (unknown.length) throw new BadRequestException(`Unknown modules: ${unknown.join(', ')}`);
@@ -133,7 +139,10 @@ export class PlatformService {
     const added = next.filter((k) => !ent.enabledModules.includes(k));
     ent.enabledModules = next;
     await ent.save();
-    if (added.length) await this.provisioning.provision(ent._id, next, added);
+    if (added.length) {
+      await this.provisioning.provision(ent._id, next, added);
+      await this.syncStarterRoles(ent._id, next, added);
+    }
     await this.ctx.invalidateEnterprise(id);
     this.audit.record(actor, 'enterprise.modules_changed', 'enterprise', ent._id, { enabled: next, added });
     return ent;

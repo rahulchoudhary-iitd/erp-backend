@@ -1,82 +1,120 @@
+import { permissionsOfModules } from '../platform/modules.catalog';
+
 /**
- * Starter roles seeded for every new enterprise. They are ordinary, fully editable roles - just a convenient
- * starting point so an admin does not face a blank permission matrix. Permissions not belonging to an enabled
- * module are dropped at seeding time.
+ * Starter roles seeded for every enterprise: the roles the business has always worked with, as ordinary, fully
+ * editable roles. Permissions that belong to a module the enterprise has not enabled are left out, and are added
+ * automatically if the module is switched on later (see `starterRolePlan`).
  */
 export interface RoleTemplate {
   name: string;
   description: string;
   permissions: string[];
+  /** the module this role is built around: the role is only created (and kept up to date) when that module is enabled */
+  needs?: string;
+  /** general-purpose role that exists in every enterprise */
+  always?: boolean;
 }
 
+const SELF = ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self'];
+
 export const ROLE_TEMPLATES: RoleTemplate[] = [
+  // ------------------------------------------------------------------ everyone
+  { name: 'Employee', always: true, description: 'Everyday self-service access.', permissions: [...SELF, 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view'] },
+  { name: 'Manager', always: true, description: 'Approves leave & regularisation and sees the team.', permissions: ['users.view', ...SELF, 'attendance.team', 'attendance.approve', 'leave.approve', 'time.team', 'projects.view_assigned', 'projects.comment', 'deliverables.update'] },
   {
-    name: 'Employee',
-    description: 'Everyday self-service access.',
-    permissions: ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self', 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view', 'inventory.request', 'inventory.view'],
+    name: 'HR', always: true, description: 'People, attendance, leave and holidays.',
+    permissions: ['users.view', 'users.manage', 'departments.manage', 'attendance.self', 'attendance.view_all', 'attendance.adjust', 'attendance.approve', 'attendance.configure', 'attendance.export', 'holidays.manage', 'leave.self', 'leave.approve', 'leave.view_all', 'leave.configure', 'leave.adjust', 'time.view_all'],
+  },
+  { name: 'Accountant', needs: 'billing', description: 'Customer invoices, payments and costing.', permissions: ['billing.view', 'billing.manage', 'billing.payments', 'reports.cost', 'projects.view_all', 'attendance.self', 'leave.self'] },
+
+  // ------------------------------------------------------------------ studio
+  {
+    name: 'Studio head', needs: 'projects', description: 'Oversees every studio project and its tracker.',
+    permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'time.view_all', 'time.team', 'attendance.team', 'reports.cost', 'billing.view', 'users.view', ...SELF],
   },
   {
-    name: 'Manager',
-    description: 'Approves leave & regularisation, sees the team.',
-    permissions: [
-      'users.view', 'attendance.self', 'attendance.team', 'attendance.approve', 'attendance.checkin', 'leave.self', 'leave.approve', 'time.self', 'time.team',
-      'projects.view_assigned', 'projects.manage', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'inventory.view', 'inventory.request', 'inventory.approve', 'reports.cost',
-    ],
+    name: 'Studio lead', needs: 'projects', description: 'Leads the design team: plans projects, assigns deliverables, edits the tracker.',
+    permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'time.team', 'attendance.team', 'attendance.approve', 'leave.approve', 'users.view', ...SELF],
+  },
+  { name: 'Studio', needs: 'projects', description: 'Designer: works on the deliverables assigned to them.', permissions: ['projects.view_assigned', 'deliverables.update', 'projects.comment', ...SELF] },
+
+  // ------------------------------------------------------------------ furniture
+  {
+    name: 'Furniture head', needs: 'inventory', description: 'Oversees the furniture business: stock, purchasing, labour, costs and project trackers.',
+    permissions: ['inventory.view', 'procurement.view', 'labour.view', 'reports.cost', 'billing.view', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'time.view_all', 'users.view', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'HR',
-    description: 'People, attendance, leave and holidays.',
-    permissions: [
-      'users.view', 'users.manage', 'departments.manage', 'attendance.self', 'attendance.view_all', 'attendance.adjust', 'attendance.approve', 'attendance.configure', 'attendance.export', 'holidays.manage',
-      'leave.self', 'leave.approve', 'leave.view_all', 'leave.configure', 'leave.adjust', 'time.view_all',
-    ],
+    name: 'Furniture plant head', needs: 'inventory', description: 'Approves material requests, vendor quotes, purchase orders and wastage.',
+    permissions: ['inventory.view', 'inventory.approve', 'inventory.adjust_approve', 'procurement.view', 'procurement.allocate', 'procurement.approve', 'labour.view', 'reports.cost', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Store keeper',
-    description: 'Issues stock, receives goods, raises adjustments.',
-    permissions: ['inventory.view', 'inventory.issue', 'inventory.receive_return', 'inventory.adjust', 'inventory.request', 'procurement.view', 'procurement.receive', 'procurement.request'],
+    name: 'Furniture purchase manager', needs: 'procurement', description: 'Vendors, quotes and purchase orders.',
+    permissions: ['inventory.view', 'procurement.view', 'procurement.vendors', 'procurement.quote', 'procurement.order', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Purchase manager',
-    description: 'Vendors, quotes, purchase orders.',
-    permissions: ['inventory.view', 'procurement.view', 'procurement.vendors', 'procurement.request', 'procurement.quote', 'procurement.allocate', 'procurement.order', 'procurement.receive'],
+    name: 'Furniture store manager', needs: 'inventory', description: 'Runs the store: catalog, issuing, goods receipt, returns, wastage and labour logging.',
+    permissions: ['inventory.view', 'inventory.catalog', 'inventory.issue', 'inventory.approve_return', 'inventory.receive_return', 'inventory.adjust', 'procurement.view', 'procurement.request', 'procurement.receive', 'labour.view', 'labour.log', 'projects.view_assigned', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Production supervisor',
-    description: 'Runs the shop floor: deliverables, labour logs, material requests.',
-    permissions: [
-      'projects.view_all', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'labour.view', 'labour.log', 'inventory.view', 'inventory.request', 'inventory.adjust', 'time.self',
-      'attendance.self', 'attendance.checkin', 'leave.self',
-    ],
+    name: 'Furniture floor in-charge', needs: 'inventory', description: 'Runs the shop floor: owns deliverables, requests material, returns what is unused.',
+    permissions: ['inventory.view', 'inventory.request', 'projects.view_assigned', 'deliverables.update', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self', 'time.self'],
   },
   {
-    name: 'Site supervisor',
-    description: 'Runs a site: raises material requests, receives deliveries, lends to other sites, returns surplus.',
-    permissions: ['execution.request', 'projects.view_assigned', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self'],
+    name: 'Furniture accounts', needs: 'procurement', description: 'Vendor invoices on purchase orders, customer invoices and payments.',
+    permissions: ['procurement.view', 'procurement.attach', 'inventory.view', 'billing.view', 'billing.manage', 'billing.payments', 'reports.cost', 'attendance.self', 'leave.self'],
+  },
+
+  // ------------------------------------------------------------------ site execution
+  {
+    name: 'Execution head', needs: 'execution', description: 'Oversees every site: decides requests, assigns people, edits trackers, sees reports.',
+    permissions: ['execution.view_all', 'execution.allocate', 'execution.assign', 'execution.catalog', 'execution.reports', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'users.view', ...SELF],
   },
   {
-    name: 'Site project manager',
-    description: 'Decides what each site gets and from where; approves returns and purchases.',
-    permissions: ['execution.view_all', 'execution.allocate', 'execution.assign', 'execution.reports', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self'],
+    name: 'Execution site supervisor', needs: 'execution', description: 'Runs a site: raises material requests, receives deliveries, lends to other sites, returns surplus.',
+    permissions: ['execution.request', 'projects.view_assigned', 'deliverables.update', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self'],
   },
   {
-    name: 'Execution store manager',
-    description: 'Runs the central store for site execution.',
+    name: 'Execution project manager', needs: 'execution', description: 'Decides what each site gets and from where; approves returns and purchases.',
+    permissions: ['execution.view_all', 'execution.allocate', 'projects.view_all', 'deliverables.update', 'projects.comment', 'attendance.self', 'leave.self'],
+  },
+  {
+    name: 'Execution procurement manager', needs: 'execution', description: 'Buys for the store, collects quotes, handles vendor returns and invoices.',
+    permissions: ['execution.procure', 'execution.view_all', 'execution.catalog', 'execution.reports', 'projects.view_all', 'deliverables.update', 'attendance.self', 'leave.self'],
+  },
+  {
+    name: 'Execution store manager', needs: 'execution', description: 'Runs the central store for site execution.',
     permissions: ['execution.store', 'execution.view_all', 'execution.catalog', 'attendance.self', 'leave.self'],
   },
-  {
-    name: 'Execution procurement manager',
-    description: 'Buys for the store, collects quotes, handles vendor returns and invoices.',
-    permissions: ['execution.procure', 'execution.view_all', 'execution.catalog', 'execution.reports', 'attendance.self', 'leave.self'],
-  },
-  {
-    name: 'Accountant',
-    description: 'Invoices, payments, costing and PO approvals.',
-    permissions: ['billing.view', 'billing.manage', 'billing.payments', 'reports.cost', 'procurement.view', 'procurement.approve', 'inventory.view', 'inventory.adjust_approve', 'labour.view', 'projects.view_all'],
-  },
-  {
-    name: 'Content manager',
-    description: 'Plans and approves the content calendar.',
-    permissions: ['content.view', 'content.manage', 'content.approve', 'content.configure', 'attendance.self', 'leave.self'],
-  },
+
+  // ------------------------------------------------------------------ social media
+  { name: 'Social media team member', needs: 'content', description: 'Creates and edits posts and moves them through the pipeline.', permissions: ['content.view', 'content.manage', 'attendance.self', 'leave.self'] },
+  { name: 'Social media team lead', needs: 'content', description: 'Plans the calendar and approves stages that need an approver.', permissions: ['content.view', 'content.manage', 'content.approve', 'attendance.self', 'leave.self'] },
+  { name: 'Social media head', needs: 'content', description: 'Owns the content calendar, its pipeline and settings.', permissions: ['content.view', 'content.manage', 'content.approve', 'content.configure', 'attendance.self', 'leave.self'] },
 ];
+
+/**
+ * Which starter roles an enterprise still needs, given what already exists and what is enabled.
+ * - a template whose name is not taken becomes a new role (limited to enabled modules);
+ * - an existing role of that name gets the permissions of `justEnabled` modules added (never removed), so switching
+ *   a module on later does not leave the starter roles without it. Roles the admin renamed or deleted are not recreated
+ *   unless `all` is set (the explicit "add starter roles" action).
+ */
+export function starterRolePlan(existingNames: string[], enabledModules: string[], opts: { all?: boolean; justEnabled?: string[] } = {}) {
+  const allowed = new Set(permissionsOfModules(enabledModules).map((p) => p.key));
+  const fresh = new Set(permissionsOfModules(opts.justEnabled ?? []).map((p) => p.key));
+  const have = new Set(existingNames);
+  const create: RoleTemplate[] = [];
+  const extend: Array<{ name: string; add: string[] }> = [];
+  for (const t of ROLE_TEMPLATES) {
+    const perms = t.permissions.filter((p) => allowed.has(p));
+    // a role built around a module that is not enabled would be an empty shell - leave it out
+    if (t.needs && !enabledModules.includes(t.needs)) continue;
+    if (!have.has(t.name)) {
+      if (opts.all || (opts.justEnabled && perms.some((p) => fresh.has(p)))) create.push({ ...t, permissions: perms });
+    } else if (opts.justEnabled) {
+      const add = perms.filter((p) => fresh.has(p));
+      if (add.length) extend.push({ name: t.name, add });
+    }
+  }
+  return { create, extend };
+}

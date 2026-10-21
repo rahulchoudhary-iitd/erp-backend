@@ -147,7 +147,8 @@ export const MODULES: ModuleManifest[] = [
       P('inventory.view', 'View stock & ledger'),
       P('inventory.catalog', 'Manage item catalog & bills of material'),
       P('inventory.request', 'Raise material requests (for deliverables you own) & confirm receipt'),
-      P('inventory.approve', 'Approve material requests & returns'),
+      P('inventory.approve', 'Approve material request lines'),
+      P('inventory.approve_return', 'Approve or reject material returns'),
       P('inventory.issue', 'Issue / dispatch stock'),
       P('inventory.receive_return', 'Receive returned material at the store'),
       P('inventory.adjust', 'Raise stock adjustments & wastage'),
@@ -155,7 +156,7 @@ export const MODULES: ModuleManifest[] = [
     ],
     nav: [
       { key: 'stock', label: 'Stock', path: '/inventory', icon: 'Boxes', perms: ['inventory.view'], section: 'Operations' },
-      { key: 'requests', label: 'Material requests', path: '/inventory/requests', icon: 'ClipboardList', perms: ['inventory.request', 'inventory.approve', 'inventory.issue', 'inventory.receive_return'], section: 'Operations' },
+      { key: 'requests', label: 'Material requests', path: '/inventory/requests', icon: 'ClipboardList', perms: ['inventory.request', 'inventory.approve', 'inventory.approve_return', 'inventory.issue', 'inventory.receive_return'], section: 'Operations' },
       { key: 'catalog', label: 'Catalog', path: '/inventory/catalog', icon: 'Library', perms: ['inventory.catalog'], section: 'Operations' },
     ],
   },
@@ -174,6 +175,7 @@ export const MODULES: ModuleManifest[] = [
       P('procurement.order', 'Create purchase orders'),
       P('procurement.approve', 'Approve purchase orders'),
       P('procurement.receive', 'Receive purchase order lines'),
+      P('procurement.attach', 'Attach vendor invoices to purchase orders'),
     ],
     nav: [
       { key: 'purchase', label: 'Purchasing', path: '/procurement', icon: 'ShoppingCart', perms: ['procurement.view'], section: 'Operations' },

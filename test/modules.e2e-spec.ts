@@ -159,4 +159,37 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(space.dependsOn.map(String)).toContain(String(own._id ?? own.id)); // depends on the item that was already there
     expect(((await a.post(`/projects/${bid}/apply-template/${t._id ?? t.id}`).expect(201)).body)).toEqual({ added: 0, skipped: 122, tracker: false }); // the tracker is never overwritten
   });
+
+  it('seeds every legacy role, limited to enabled modules, and extends them when a module is switched on later', async () => {
+    const { adminToken, enterpriseId } = await h.createEnterprise('Roles Ltd', ['inventory', 'procurement'], 'admin@roles.test');
+    const a = h.api(adminToken);
+    const roles = async () => (await a.get('/roles').expect(200)).body as any[];
+    let names = (await roles()).map((r) => r.name);
+    for (const n of ['Administrator', 'Employee', 'HR', 'Furniture head', 'Furniture plant head', 'Furniture purchase manager', 'Furniture store manager', 'Furniture floor in-charge', 'Furniture accounts']) expect(names).toContain(n);
+    expect(names).not.toContain('Execution site supervisor'); // no execution module yet
+    expect(names).not.toContain('Social media head');
+    expect(names).not.toContain('Support');
+
+    const store = (await roles()).find((r) => r.name === 'Furniture store manager');
+    expect(store.permissions).toEqual(expect.arrayContaining(['inventory.issue', 'inventory.approve_return', 'inventory.receive_return', 'procurement.receive']));
+    expect(store.permissions).not.toContain('inventory.approve'); // approving request lines is the plant head's job
+    const plant = (await roles()).find((r) => r.name === 'Furniture plant head');
+    expect(plant.permissions).toEqual(expect.arrayContaining(['inventory.approve', 'procurement.approve', 'procurement.allocate', 'inventory.adjust_approve']));
+
+    // switching modules on later brings the matching roles in
+    await h.api(h.superToken).put(`/platform/enterprises/${enterpriseId}/modules`, { modules: ['inventory', 'procurement', 'execution', 'content', 'projects'] }).expect(200);
+    const after = await roles();
+    names = after.map((r) => r.name);
+    for (const n of ['Execution head', 'Execution site supervisor', 'Execution project manager', 'Execution procurement manager', 'Execution store manager', 'Social media team member', 'Social media team lead', 'Social media head', 'Studio head', 'Studio lead', 'Studio']) expect(names).toContain(n);
+    expect(after.find((r) => r.name === 'Execution site supervisor').permissions).toContain('execution.request');
+    expect(after.find((r) => r.name === 'Employee').permissions).toContain('projects.view_assigned'); // existing role extended
+
+    // the explicit action only adds what is missing
+    const gone = after.find((r) => r.name === 'Studio');
+    await a.del(`/roles/${gone.id}`).expect(200);
+    const added = (await a.post('/roles/starter').expect(201)).body;
+    expect(added.created).toEqual(['Studio']);
+    expect((await a.post('/roles/starter').expect(201)).body.created).toEqual([]);
+    expect((await roles()).length).toBe(after.length);
+  });
 });

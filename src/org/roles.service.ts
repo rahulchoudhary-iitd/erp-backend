@@ -5,6 +5,7 @@ import { AuthUser } from '../common/decorators';
 import { oid } from '../common/db/objectid';
 import { AuditService } from '../audit/audit.service';
 import { AuthContextService } from '../auth/auth-context.service';
+import { starterRolePlan } from './role-templates';
 import { ALL_PERMISSION_KEYS } from '../platform/modules.catalog';
 import { Department, Role, User } from './org.schemas';
 import { DepartmentDto, RoleDto } from './org.dto';
@@ -29,6 +30,15 @@ export class RolesService {
     const bad = perms.filter((p) => !ALL_PERMISSION_KEYS.has(p));
     if (bad.length) throw new BadRequestException(`Unknown permissions: ${bad.join(', ')}`);
     return [...new Set(perms)];
+  }
+
+  /** Adds every starter role this enterprise does not have yet (limited to its enabled modules). Existing roles are never touched. */
+  async addStarterRoles(eid: string, actor: AuthUser) {
+    const existing = await this.roles.find({ enterpriseId: oid(eid) }).select('name').lean();
+    const plan = starterRolePlan(existing.map((r) => r.name), [...actor.modules], { all: true });
+    if (plan.create.length) await this.roles.insertMany(plan.create.map((t) => ({ enterpriseId: oid(eid), name: t.name, description: t.description, permissions: t.permissions, isSystem: false })));
+    this.audit.record(actor, 'role.starter_added', 'role', undefined, { created: plan.create.map((t) => t.name) });
+    return { created: plan.create.map((t) => t.name) };
   }
 
   async create(eid: string, dto: RoleDto, actor: AuthUser) {

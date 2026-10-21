@@ -58,7 +58,7 @@ export class ReturnsService {
       enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, deliverableId: t.deliverableId, projectId: t.projectId, deliverableName: t.deliverable.name, projectName: t.project?.name,
       fromLocationId: null, returnTo: 'store', toLocationId: store._id, reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending',
     });
-    await this.notifications.notifyPermission(eid, 'inventory.approve', { type: 'inventory.return_requested', title: `Return #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: dto.reason, link: '/inventory/requests?tab=returns' }, actor.sub);
+    await this.notifications.notifyPermission(eid, 'inventory.approve_return', { type: 'inventory.return_requested', title: `Return #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: dto.reason, link: '/inventory/requests?tab=returns' }, actor.sub);
     return r;
   }
 
@@ -136,7 +136,7 @@ export class ReturnsService {
     const filter: any = { enterpriseId: oid(eid) };
     if (q.status) filter.status = q.status;
     if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
-    if (q.mine || (!actor.permissions.has('inventory.approve') && !actor.permissions.has('inventory.issue') && !actor.permissions.has('inventory.receive_return'))) filter.requestedBy = oid(actor.sub);
+    if (q.mine || (!actor.permissions.has('inventory.approve_return') && !actor.permissions.has('inventory.issue') && !actor.permissions.has('inventory.receive_return'))) filter.requestedBy = oid(actor.sub);
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.returns.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.returns.countDocuments(filter)]);

@@ -97,7 +97,7 @@ export class ProcurementController {
   poReceive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReceivePoDto) {
     return this.svc.receivePo(eid, u, id, b);
   }
-  @Post('orders/:id/attachments') @Perm('procurement.order', 'procurement.receive')
+  @Post('orders/:id/attachments') @Perm('procurement.attach', 'procurement.order', 'procurement.receive')
   poAttach(@Eid() eid: string, @Param('id') id: string, @Body() b: AttachDto) {
     return this.svc.attach(eid, id, b);
   }
