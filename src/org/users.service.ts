@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { track } from '../common/background';
 import { AuthUser } from '../common/decorators';
 import { eq, oid, oidOrNull } from '../common/db/objectid';
 import { escapeRegex, sortSpec } from '../common/utils/pagination';
@@ -97,7 +98,7 @@ export class UsersService {
     const ent = await this.enterprises.findById(oid(eid)).lean();
     if (sendInvite !== false) setPasswordUrl = (await this.auth.sendInvite({ _id: user._id, email, name: user.name }, ent?.name ?? 'your workspace')).url;
     this.audit.record(actor, 'user.created', 'user', user._id, { email });
-    if (user.biometricId) this.events.emit(USER_BIOMETRIC_CHANGED, { eid, userId: String(user._id), biometricId: user.biometricId });
+    if (user.biometricId) void track(this.events.emitAsync(USER_BIOMETRIC_CHANGED, { eid, userId: String(user._id), biometricId: user.biometricId }));
     return { user, setPasswordUrl };
   }
 
@@ -120,7 +121,7 @@ export class UsersService {
     await user.save();
     await this.ctx.invalidateUser(eid, id);
     this.audit.record(actor, 'user.updated', 'user', user._id, { fields: Object.keys(dto) });
-    if (biometricId !== undefined && biometricId !== prevBio) this.events.emit(USER_BIOMETRIC_CHANGED, { eid, userId: id, biometricId: user.biometricId });
+    if (biometricId !== undefined && biometricId !== prevBio) void track(this.events.emitAsync(USER_BIOMETRIC_CHANGED, { eid, userId: id, biometricId: user.biometricId }));
     return user;
   }
 

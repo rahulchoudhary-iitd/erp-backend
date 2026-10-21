@@ -5,3 +5,6 @@ uploads
 test
 coverage
 .env
+.lambda
+.lambda-packaged.yaml
+.env.lambda

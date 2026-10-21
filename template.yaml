@@ -1,0 +1,123 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: ERP API on AWS Lambda (Function URL + hourly schedule + S3 file storage). Deploy with scripts/deploy-lambda.sh.
+
+Parameters:
+  MongoUri:
+    Type: String
+    NoEcho: true
+    Description: MongoDB replica-set URI (e.g. Atlas mongodb+srv://...)
+  JwtAccessSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+  JwtRefreshSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+  SetupToken:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Required in the body of POST /api/v1/setup/superadmin (only works while no superadmin exists)
+  CorsOrigins:
+    Type: String
+    Default: https://classictechnocom-erp.web.app,https://classictechnocom-erp.firebaseapp.com
+  AppUrl:
+    Type: String
+    Default: https://classictechnocom-erp.web.app
+  SmtpHost:
+    Type: String
+    Default: ''
+  SmtpPort:
+    Type: String
+    Default: '587'
+  SmtpUser:
+    Type: String
+    Default: ''
+  SmtpPass:
+    Type: String
+    NoEcho: true
+    Default: ''
+  MailFrom:
+    Type: String
+    Default: 'ERP <no-reply@example.com>'
+
+Resources:
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      CodeUri: .lambda/
+      Handler: dist/lambda.handler
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      MemorySize: 1024
+      Timeout: 30
+      Environment:
+        Variables:
+          NODE_ENV: production
+          NODE_OPTIONS: --enable-source-maps
+          MONGO_URI: !Ref MongoUri
+          JWT_ACCESS_SECRET: !Ref JwtAccessSecret
+          JWT_REFRESH_SECRET: !Ref JwtRefreshSecret
+          SETUP_TOKEN: !Ref SetupToken
+          CORS_ORIGINS: !Ref CorsOrigins
+          APP_URL: !Ref AppUrl
+          SMTP_HOST: !Ref SmtpHost
+          SMTP_PORT: !Ref SmtpPort
+          SMTP_USER: !Ref SmtpUser
+          SMTP_PASS: !Ref SmtpPass
+          MAIL_FROM: !Ref MailFrom
+          STORAGE_DRIVER: s3
+          S3_BUCKET: !Ref FilesBucket
+          S3_REGION: !Ref AWS::Region
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref FilesBucket
+      # CORS is handled by the app itself (main.ts / create-app.ts), so it is not configured on the URL
+      FunctionUrlConfig:
+        AuthType: NONE
+      Events:
+        ContentChecks:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+            Input: '{"task":"content-checks"}'
+
+  # Public function URLs need lambda:InvokeFunction as well as lambda:InvokeFunctionUrl
+  ApiFunctionUrlInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}
+      RetentionInDays: 30
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the API (set the frontend's VITE_API_URL to this, without the trailing slash)
+    Value: !GetAtt ApiFunctionUrl.FunctionUrl
+  FilesBucketName:
+    Value: !Ref FilesBucket
