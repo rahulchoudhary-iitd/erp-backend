@@ -82,29 +82,44 @@ export class TemplatesService {
     const t = await this.templates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) });
     if (!t) throw new NotFoundException('Template not found');
     const project = await this.svc.create(eid, actor, { ...dto, workflowId: dto.workflowId ?? t.workflowId?.toString() });
-    const start = project.startDate;
-    const ids = new Map<string, any>();
-    t.items.forEach((i) => ids.set(i.key, new Types.ObjectId()));
-    const wf = await this.svc.workflowFor(eid, project.workflowId);
-    const initial = wf.statuses.find((s) => s.category === 'todo')!;
-    await this.deliverables.insertMany(
-      t.items.map((i, order) => ({
-        _id: ids.get(i.key),
-        enterpriseId: oid(eid),
-        projectId: project._id,
-        name: i.name,
-        description: i.description,
-        tags: i.tags,
-        status: initial.key,
-        statusCategory: initial.category,
-        order,
-        dependsOn: i.dependsOn.map((k) => ids.get(k)),
-        dueDate: start && i.offsetDays !== undefined && i.offsetDays !== null ? addDays(start, i.offsetDays) : undefined,
-        createdBy: oid(actor.sub),
-      })),
-    );
+    await this.addItems(eid, actor, project, t);
     if (t.trackerTemplateId) await this.applyTrackerTemplate(eid, String(project._id), String(t.trackerTemplateId), actor).catch(() => undefined);
     return project;
+  }
+
+  /**
+   * Adds a template's deliverables to a project that already exists. Items whose name the project already has are
+   * skipped (so applying twice is harmless) and anything that depended on a skipped item is wired to the existing one.
+   */
+  async applyToProject(eid: string, actor: AuthUser, projectId: string, templateId: string) {
+    const [project, t] = await Promise.all([this.svc.assertProjectAccess(eid, actor, projectId), this.templates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) })]);
+    if (!t) throw new NotFoundException('Template not found');
+    const r = await this.addItems(eid, actor, project, t);
+    this.audit.record(actor, 'project_template.applied', 'project', project._id, { template: t.name, added: r.added, skipped: r.skipped });
+    return r;
+  }
+
+  private async addItems(eid: string, actor: AuthUser, project: any, t: ProjectTemplate) {
+    const existing = await this.deliverables.find({ enterpriseId: oid(eid), projectId: project._id }).select('name order').lean();
+    const byName = new Map(existing.map((d) => [d.name.trim().toLowerCase(), d._id]));
+    const wf = await this.svc.workflowFor(eid, project.workflowId);
+    const initial = wf.statuses.find((s) => s.category === 'todo')!;
+    const start = project.startDate;
+    const ids = new Map<string, any>();
+    const fresh = t.items.filter((i) => !byName.has(i.name.trim().toLowerCase()));
+    t.items.forEach((i) => ids.set(i.key, byName.get(i.name.trim().toLowerCase()) ?? new Types.ObjectId()));
+    const base = existing.reduce((m, d) => Math.max(m, (d as any).order ?? 0), -1) + 1;
+    if (fresh.length) {
+      await this.deliverables.insertMany(
+        fresh.map((i, n) => ({
+          _id: ids.get(i.key), enterpriseId: oid(eid), projectId: project._id, name: i.name, description: i.description, tags: i.tags, status: initial.key, statusCategory: initial.category, order: base + n,
+          dependsOn: i.dependsOn.map((k) => ids.get(k)),
+          dueDate: start && i.offsetDays !== undefined && i.offsetDays !== null ? addDays(start, i.offsetDays) : undefined,
+          createdBy: oid(actor.sub),
+        })),
+      );
+    }
+    return { added: fresh.length, skipped: t.items.length - fresh.length, project };
   }
 
   // ---------------------------------------------------------------- tracker

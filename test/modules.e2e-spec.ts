@@ -135,5 +135,17 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const pid = proj.project?._id ?? proj.project?.id ?? proj._id ?? proj.id;
     const ds = (await a.get(`/projects/${pid}/deliverables`).expect(200)).body;
     expect((ds.deliverables ?? ds).length).toBe(122);
+
+    // apply to a project that already exists: matching names are skipped, dependencies point at the existing item
+    const blank = (await a.post('/projects', { name: 'Existing villa' }).expect(201)).body;
+    const bid = blank._id ?? blank.id;
+    const own = (await a.post(`/projects/${bid}/deliverables`, { name: 'life style questionaire - doc1' }).expect(201)).body;
+    const applied = (await a.post(`/projects/${bid}/apply-template/${t._id ?? t.id}`).expect(201)).body;
+    expect(applied).toEqual({ added: 121, skipped: 1 });
+    const mine = (await a.get(`/projects/${bid}/deliverables`).expect(200)).body.deliverables;
+    expect(mine).toHaveLength(122);
+    const space = mine.find((d: any) => d.name.startsWith('Space Planning Layout & Presentation for'));
+    expect(space.dependsOn.map(String)).toContain(String(own._id ?? own.id)); // depends on the item that was already there
+    expect(((await a.post(`/projects/${bid}/apply-template/${t._id ?? t.id}`).expect(201)).body)).toEqual({ added: 0, skipped: 122 });
   });
 });

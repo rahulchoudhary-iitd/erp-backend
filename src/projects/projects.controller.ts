@@ -23,6 +23,12 @@ export class ProjectsController {
     return this.svc.create(eid, u, b);
   }
 
+  @Post('projects/:id/apply-template/:templateId') @Perm('projects.manage')
+  async applyTemplate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('templateId') t: string) {
+    const { added, skipped } = await this.tpl.applyToProject(eid, u, id, t);
+    return { added, skipped };
+  }
+
   @Post('projects/from-template/:templateId') @Perm('projects.manage')
   fromTemplate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('templateId') t: string, @Body() b: ProjectDto) {
     return this.tpl.instantiate(eid, u, t, b);
