@@ -1,0 +1,266 @@
+/**
+ * Single source of truth for WHAT the platform can do.
+ *
+ * A module is a switchable feature bundle: the permissions it introduces and the navigation entries it
+ * contributes. Super admins enable modules per enterprise; enterprise admins compose roles from the permissions
+ * of the enabled modules; the web app builds its sidebar from `/me/bootstrap`, so nothing about roles, menus or
+ * features is hard-coded in either codebase.
+ */
+export interface PermissionDef {
+  key: string;
+  label: string;
+}
+
+export interface NavDef {
+  key: string;
+  label: string;
+  path: string;
+  icon: string;
+  /** visible if the user holds ANY of these (empty = any signed-in user) */
+  perms?: string[];
+  section?: string;
+}
+
+export interface ModuleManifest {
+  key: string;
+  name: string;
+  description: string;
+  group: 'Platform' | 'People' | 'Operations' | 'Finance' | 'Growth';
+  /** core modules cannot be disabled */
+  core?: boolean;
+  dependsOn?: string[];
+  permissions: PermissionDef[];
+  nav: NavDef[];
+}
+
+const P = (key: string, label: string): PermissionDef => ({ key, label });
+
+export const MODULES: ModuleManifest[] = [
+  {
+    key: 'core',
+    name: 'Core',
+    description: 'Users, roles, departments, notifications and settings.',
+    group: 'Platform',
+    core: true,
+    permissions: [
+      P('users.view', 'View users'),
+      P('users.manage', 'Create & edit users'),
+      P('roles.view', 'View roles'),
+      P('roles.manage', 'Create & edit roles'),
+      P('departments.manage', 'Manage departments'),
+      P('settings.manage', 'Manage enterprise settings'),
+      P('audit.view', 'View audit log'),
+    ],
+    nav: [
+      { key: 'home', label: 'Dashboard', path: '/', icon: 'LayoutDashboard' },
+      { key: 'users', label: 'People', path: '/people', icon: 'Users', perms: ['users.view', 'users.manage'], section: 'Administration' },
+      { key: 'roles', label: 'Roles & access', path: '/roles', icon: 'ShieldCheck', perms: ['roles.view', 'roles.manage'], section: 'Administration' },
+      { key: 'departments', label: 'Departments', path: '/departments', icon: 'Network', perms: ['departments.manage', 'users.view'], section: 'Administration' },
+      { key: 'settings', label: 'Settings', path: '/settings', icon: 'Settings', perms: ['settings.manage'], section: 'Administration' },
+      { key: 'audit', label: 'Audit log', path: '/audit', icon: 'ScrollText', perms: ['audit.view'], section: 'Administration' },
+    ],
+  },
+  {
+    key: 'attendance',
+    name: 'Attendance',
+    description: 'Shifts, biometric (eSSL) devices, mobile check-in, regularisation, deductions and monthly reports.',
+    group: 'People',
+    permissions: [
+      P('attendance.self', 'View own attendance & request regularisation'),
+      P('attendance.team', 'View attendance of direct & indirect reports'),
+      P('attendance.view_all', 'View everyone\'s attendance'),
+      P('attendance.approve', 'Approve regularisation requests'),
+      P('attendance.adjust', 'Add manual punches & deductions, import punches'),
+      P('attendance.checkin', 'Check in from mobile / browser with location'),
+      P('attendance.configure', 'Manage shifts, policies, geofences and devices'),
+      P('attendance.export', 'Export attendance reports'),
+      P('holidays.manage', 'Manage holidays'),
+    ],
+    nav: [
+      { key: 'attendance', label: 'My attendance', path: '/attendance', icon: 'CalendarCheck', perms: ['attendance.self'], section: 'People' },
+      { key: 'attendance-team', label: 'Team attendance', path: '/attendance/team', icon: 'CalendarRange', perms: ['attendance.team', 'attendance.view_all'], section: 'People' },
+      { key: 'regularisation', label: 'Regularisation', path: '/attendance/regularisation', icon: 'FileClock', perms: ['attendance.self', 'attendance.approve'], section: 'People' },
+      { key: 'attendance-setup', label: 'Attendance setup', path: '/attendance/setup', icon: 'Fingerprint', perms: ['attendance.configure'], section: 'People' },
+      { key: 'holidays', label: 'Holidays', path: '/holidays', icon: 'PartyPopper', perms: ['attendance.self', 'holidays.manage'], section: 'People' },
+    ],
+  },
+  {
+    key: 'leave',
+    name: 'Leave',
+    description: 'Configurable leave types, balances, requests and approvals.',
+    group: 'People',
+    dependsOn: ['attendance'],
+    permissions: [
+      P('leave.self', 'Request leave & view own balances'),
+      P('leave.approve', 'Approve leave requests'),
+      P('leave.view_all', 'View all leave requests'),
+      P('leave.configure', 'Manage leave types'),
+      P('leave.adjust', 'Adjust leave balances'),
+    ],
+    nav: [
+      { key: 'leave', label: 'Leave', path: '/leave', icon: 'Plane', perms: ['leave.self', 'leave.approve', 'leave.view_all'], section: 'People' },
+      { key: 'leave-setup', label: 'Leave setup', path: '/leave/setup', icon: 'SlidersHorizontal', perms: ['leave.configure'], section: 'People' },
+    ],
+  },
+  {
+    key: 'projects',
+    name: 'Projects & deliverables',
+    description: 'Projects, deliverables with dependencies, custom workflows, templates and discussion threads.',
+    group: 'Operations',
+    permissions: [
+      P('projects.view_all', 'View all projects'),
+      P('projects.view_assigned', 'View projects I own or am a member of'),
+      P('projects.manage', 'Create & edit projects'),
+      P('deliverables.manage', 'Create, edit, reorder & delete deliverables'),
+      P('deliverables.update', 'Update status of deliverables assigned to me'),
+      P('projects.comment', 'Comment on deliverables'),
+      P('projects.templates', 'Manage workflows and project templates'),
+    ],
+    nav: [
+      { key: 'projects', label: 'Projects', path: '/projects', icon: 'FolderKanban', perms: ['projects.view_all', 'projects.view_assigned'], section: 'Work' },
+      { key: 'project-setup', label: 'Workflows & templates', path: '/projects/setup', icon: 'Workflow', perms: ['projects.templates'], section: 'Work' },
+    ],
+  },
+  {
+    key: 'timetracking',
+    name: 'Time tracking',
+    description: 'Start / hold / resume timers on deliverables, calendars and team timesheets.',
+    group: 'Operations',
+    dependsOn: ['projects'],
+    permissions: [
+      P('time.self', 'Track my own time'),
+      P('time.team', 'View timesheets of my reports'),
+      P('time.view_all', 'View all timesheets'),
+    ],
+    nav: [
+      { key: 'time', label: 'Time tracker', path: '/time', icon: 'Timer', perms: ['time.self'], section: 'Work' },
+      { key: 'time-team', label: 'Team timesheets', path: '/time/team', icon: 'Users2', perms: ['time.team', 'time.view_all'], section: 'Work' },
+    ],
+  },
+  {
+    key: 'inventory',
+    name: 'Inventory',
+    description: 'Items, multiple stock locations (stores, sites, shop floors), requests, issues, returns, transfers and stock ledger.',
+    group: 'Operations',
+    dependsOn: ['projects'],
+    permissions: [
+      P('inventory.view', 'View stock & ledger'),
+      P('inventory.catalog', 'Manage item catalog & locations'),
+      P('inventory.request', 'Raise material requests'),
+      P('inventory.approve', 'Approve material requests & returns'),
+      P('inventory.issue', 'Issue / dispatch stock'),
+      P('inventory.receive', 'Confirm receipt of dispatched stock'),
+      P('inventory.adjust', 'Raise stock adjustments & wastage'),
+      P('inventory.adjust_approve', 'Approve stock adjustments & wastage'),
+      P('inventory.transfer', 'Transfer stock between locations'),
+    ],
+    nav: [
+      { key: 'stock', label: 'Stock', path: '/inventory', icon: 'Boxes', perms: ['inventory.view'], section: 'Operations' },
+      { key: 'requests', label: 'Material requests', path: '/inventory/requests', icon: 'ClipboardList', perms: ['inventory.request', 'inventory.approve', 'inventory.issue', 'inventory.receive'], section: 'Operations' },
+      { key: 'catalog', label: 'Catalog & locations', path: '/inventory/catalog', icon: 'Library', perms: ['inventory.catalog'], section: 'Operations' },
+    ],
+  },
+  {
+    key: 'procurement',
+    name: 'Procurement',
+    description: 'Vendors, purchase requests, competitive quotes, purchase orders and goods receipt.',
+    group: 'Operations',
+    dependsOn: ['inventory'],
+    permissions: [
+      P('procurement.view', 'View purchase requests & orders'),
+      P('procurement.vendors', 'Manage vendors'),
+      P('procurement.request', 'Create purchase requests'),
+      P('procurement.quote', 'Add vendor quotes'),
+      P('procurement.allocate', 'Review quotes & allocate to vendors'),
+      P('procurement.order', 'Create purchase orders'),
+      P('procurement.approve', 'Approve purchase orders'),
+      P('procurement.receive', 'Receive purchase order lines'),
+    ],
+    nav: [
+      { key: 'purchase', label: 'Purchasing', path: '/procurement', icon: 'ShoppingCart', perms: ['procurement.view'], section: 'Operations' },
+      { key: 'vendors', label: 'Vendors', path: '/procurement/vendors', icon: 'Store', perms: ['procurement.view', 'procurement.vendors'], section: 'Operations' },
+    ],
+  },
+  {
+    key: 'labour',
+    name: 'Production labour',
+    description: 'Workers without logins, hourly / daily / monthly / piece-rate time logs and labour costing.',
+    group: 'Operations',
+    dependsOn: ['projects'],
+    permissions: [
+      P('labour.view', 'View workers & labour logs'),
+      P('labour.manage', 'Manage workers'),
+      P('labour.log', 'Log worker hours on deliverables'),
+    ],
+    nav: [{ key: 'labour', label: 'Workers', path: '/labour', icon: 'HardHat', perms: ['labour.view', 'labour.log'], section: 'Operations' }],
+  },
+  {
+    key: 'billing',
+    name: 'Billing',
+    description: 'Customer invoices with GST treatment, payments and receivables.',
+    group: 'Finance',
+    dependsOn: ['projects'],
+    permissions: [
+      P('billing.view', 'View invoices & payments'),
+      P('billing.manage', 'Create & issue invoices'),
+      P('billing.payments', 'Record payments'),
+    ],
+    nav: [{ key: 'billing', label: 'Invoices', path: '/billing', icon: 'ReceiptIndianRupee', perms: ['billing.view'], section: 'Finance' }],
+  },
+  {
+    key: 'costing',
+    name: 'Cost reports',
+    description: 'Deliverable and project cost roll-ups (material + labour), pending receipts and wastage.',
+    group: 'Finance',
+    dependsOn: ['inventory'],
+    permissions: [P('reports.cost', 'View cost & operations reports')],
+    nav: [{ key: 'reports', label: 'Reports', path: '/reports', icon: 'BarChart3', perms: ['reports.cost'], section: 'Finance' }],
+  },
+  {
+    key: 'content',
+    name: 'Content calendar',
+    description: 'Plan posts on a monthly calendar with a configurable approval pipeline, SLA alerts and asset uploads.',
+    group: 'Growth',
+    permissions: [
+      P('content.view', 'View content calendar'),
+      P('content.manage', 'Create & edit posts'),
+      P('content.approve', 'Approve pipeline stages'),
+      P('content.configure', 'Configure pipeline & channels'),
+    ],
+    nav: [{ key: 'content', label: 'Content calendar', path: '/content', icon: 'Megaphone', perms: ['content.view'], section: 'Growth' }],
+  },
+];
+
+export const MODULE_MAP = new Map(MODULES.map((m) => [m.key, m]));
+export const ALL_MODULE_KEYS = MODULES.map((m) => m.key);
+export const CORE_MODULE_KEYS = MODULES.filter((m) => m.core).map((m) => m.key);
+
+/** Expands a requested module list with core modules and transitive dependencies. Unknown keys are dropped. */
+export function resolveModules(requested: string[]): string[] {
+  const out = new Set<string>();
+  const stack = [...CORE_MODULE_KEYS, ...requested];
+  while (stack.length) {
+    const k = stack.pop()!;
+    const m = MODULE_MAP.get(k);
+    if (!m || out.has(k)) continue;
+    out.add(k);
+    stack.push(...(m.dependsOn ?? []));
+  }
+  return [...out];
+}
+
+export function permissionsOfModules(moduleKeys: Iterable<string>): PermissionDef[] {
+  const seen = new Set<string>();
+  const out: Array<PermissionDef & { module: string }> = [];
+  for (const k of moduleKeys) {
+    for (const p of MODULE_MAP.get(k)?.permissions ?? []) {
+      if (!seen.has(p.key)) {
+        seen.add(p.key);
+        out.push({ ...p, module: k });
+      }
+    }
+  }
+  return out;
+}
+
+export const ALL_PERMISSION_KEYS = new Set(MODULES.flatMap((m) => m.permissions.map((p) => p.key)));
