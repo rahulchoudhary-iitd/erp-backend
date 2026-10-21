@@ -2,7 +2,7 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
 import { baseOptions } from '../common/db/schema-utils';
 
-@Schema({ _id: true })
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
 export class InvoiceLine {
   _id: Types.ObjectId;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
@@ -17,7 +17,7 @@ export class InvoiceLine {
 }
 const InvoiceLineSchema = SchemaFactory.createForClass(InvoiceLine);
 
-@Schema({ _id: true })
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
 export class Payment {
   _id: Types.ObjectId;
   @Prop({ required: true }) amount: number;

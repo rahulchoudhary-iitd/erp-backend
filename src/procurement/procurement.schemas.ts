@@ -34,7 +34,7 @@ export class Allocation {
   @Prop({ type: Types.ObjectId }) poId?: Types.ObjectId;
 }
 
-@Schema({ _id: true })
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
 export class Quote {
   _id: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) vendorId: Types.ObjectId;
@@ -51,7 +51,7 @@ export class Quote {
 }
 const QuoteSchema = SchemaFactory.createForClass(Quote);
 
-@Schema({ _id: true })
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
 export class PrLine {
   _id: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
@@ -84,7 +84,7 @@ export const PurchaseRequestSchema = SchemaFactory.createForClass(PurchaseReques
 PurchaseRequestSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
 PurchaseRequestSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });
 
-@Schema({ _id: true })
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
 export class PoLine {
   _id: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) prId: Types.ObjectId;

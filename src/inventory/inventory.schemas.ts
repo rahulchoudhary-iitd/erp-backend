@@ -124,7 +124,7 @@ MovementSchema.index({ enterpriseId: 1, status: 1, type: 1 });
 MovementSchema.index({ enterpriseId: 1, requestId: 1 });
 MovementSchema.index({ enterpriseId: 1, deliverableId: 1, itemId: 1 });
 
-@Schema({ _id: true })
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
 export class RequestLine {
   _id: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
