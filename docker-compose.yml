@@ -1,0 +1,36 @@
+# Local stack:  docker compose up --build
+#  - MongoDB as a single-node replica set (needed for multi-document transactions)
+#  - Redis (optional; delete the service and REDIS_URL to run without it)
+#  - the API on http://localhost:4000  (Swagger UI at /docs when NODE_ENV != production)
+services:
+  mongo:
+    image: mongo:7
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports: ["27017:27017"]
+    volumes: ["mongo-data:/data/db"]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }\""]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+  api:
+    build: .
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      MONGO_URI: mongodb://mongo:27017/erp?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: dev-access-secret
+      JWT_REFRESH_SECRET: dev-refresh-secret
+      CORS_ORIGINS: http://localhost:5173
+      APP_URL: http://localhost:5173
+    ports: ["4000:4000"]
+    volumes: ["uploads:/app/uploads"]
+volumes:
+  mongo-data:
+  uploads:

@@ -10,7 +10,8 @@
     "start:prod": "node dist/main",
     "lint": "tsc --noEmit -p tsconfig.json",
     "test": "jest --runInBand",
-    "seed:superadmin": "ts-node -r tsconfig-paths/register scripts/create-superadmin.ts"
+    "seed:superadmin": "ts-node -r tsconfig-paths/register scripts/create-superadmin.ts",
+    "seed:demo": "ts-node -r tsconfig-paths/register scripts/seed-demo.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {
