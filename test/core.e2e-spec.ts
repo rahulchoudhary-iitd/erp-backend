@@ -7,6 +7,36 @@ describe('platform, auth and people (e2e)', () => {
   });
   afterAll(async () => h.close());
 
+  it('super admin corrects an administrator e-mail: old invite link dies, a new one is issued, logins follow the new address', async () => {
+    const r = await h.api(h.superToken).post('/platform/enterprises', { name: 'Typo Ltd', modules: [], admin: { name: 'Tia', email: 'tia@typ.test' } }).expect(201);
+    const eid = r.body.enterprise.id;
+    const adminId = r.body.admin.id;
+    const oldToken = new URL(r.body.setPasswordUrl).searchParams.get('token')!;
+
+    const fixed = await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { email: 'Tia@Typo.test' }).expect(200);
+    expect(fixed.body.admin.email).toBe('tia@typo.test');
+    expect(fixed.body.inviteUrl).toBeTruthy();
+    await h.http().post('/api/v1/auth/set-password').send({ token: oldToken, password: 'password1234' }).expect(400);
+    const newToken = new URL(fixed.body.inviteUrl).searchParams.get('token')!;
+    await h.http().post('/api/v1/auth/set-password').send({ token: newToken, password: 'password1234' }).expect(200);
+    const adminToken = await h.login('tia@typo.test', 'password1234');
+
+    // once active, a change keeps the password and sends no invite
+    const again = await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { name: 'Tia K', email: 'tia.k@typo.test' }).expect(200);
+    expect(again.body).toMatchObject({ admin: { name: 'Tia K', email: 'tia.k@typo.test', status: 'active' }, inviteUrl: null });
+    await h.login('tia.k@typo.test', 'password1234');
+    await h.http().post('/api/v1/auth/login').send({ email: 'tia@typo.test', password: 'password1234' }).expect(401);
+
+    // e-mails stay unique, only admins can be edited here, and only by a super admin
+    const other = await h.createEnterprise('Other Co', [], 'boss@other.test');
+    await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { email: 'boss@other.test' }).expect(409);
+    await h.api(h.superToken).patch(`/platform/enterprises/${other.enterpriseId}/admins/${adminId}`, { email: 'x@typo.test' }).expect(404);
+    const roles = (await h.api(adminToken).get('/roles').expect(200)).body as any[];
+    const emp = await h.api(adminToken).post('/users', { name: 'Eli', email: 'eli@typo.test', roleId: roles.find((x) => x.name === 'Employee').id }).expect(201);
+    await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${emp.body.user.id}`, { email: 'eli2@typo.test' }).expect(400);
+    await h.api(adminToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { email: 'hijack@typo.test' }).expect(403);
+  });
+
   it('refuses a second setup and unauthenticated access', async () => {
     await h.http().post('/api/v1/setup/superadmin').send({ name: 'x', email: 'x@y.test', password: 'abcdefghijk' }).expect(403);
     await h.http().get('/api/v1/users').expect(401);

@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query } from 
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid, Perm, Public, SuperAdminOnly } from '../common/decorators';
 import { MODULES, permissionsOfModules, resolveModules } from './modules.catalog';
-import { CreateEnterpriseDto, SetModulesDto, SetStatusDto, SetupSuperAdminDto, UpdateEnterpriseDto, UpdateOwnSettingsDto } from './platform.dto';
+import { CreateEnterpriseDto, SetModulesDto, SetStatusDto, SetupSuperAdminDto, UpdateAdminDto, UpdateEnterpriseDto, UpdateOwnSettingsDto } from './platform.dto';
 import { PlatformService } from './platform.service';
 
 @ApiTags('platform')
@@ -56,6 +56,11 @@ export class PlatformController {
   @SuperAdminOnly() @Put('platform/enterprises/:id/modules')
   setModules(@Param('id') id: string, @Body() dto: SetModulesDto, @CurrentUser() u: AuthUser) {
     return this.svc.setModules(id, dto.modules, u);
+  }
+
+  @SuperAdminOnly() @Patch('platform/enterprises/:id/admins/:userId')
+  updateAdmin(@Param('id') id: string, @Param('userId') userId: string, @Body() dto: UpdateAdminDto, @CurrentUser() u: AuthUser) {
+    return this.svc.updateAdmin(id, userId, dto, u);
   }
 
   @SuperAdminOnly() @Post('platform/enterprises/:id/admins/:userId/invite')
