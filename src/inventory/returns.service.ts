@@ -55,7 +55,7 @@ export class ReturnsService {
     const store = await this.catalog.defaultLocation(eid);
     const number = await this.counters.next(oid(eid), 'STOCK_RETURN');
     const r = await this.returns.create({
-      enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, deliverableId: t.deliverableId, projectId: t.projectId,
+      enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, deliverableId: t.deliverableId, projectId: t.projectId, deliverableName: t.deliverable.name, projectName: t.project?.name,
       fromLocationId: null, returnTo: 'store', toLocationId: store._id, reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending',
     });
     await this.notifications.notifyPermission(eid, 'inventory.approve', { type: 'inventory.return_requested', title: `Return #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: dto.reason, link: '/inventory/requests?tab=returns' }, actor.sub);

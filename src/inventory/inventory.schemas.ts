@@ -184,6 +184,8 @@ export class StockReturn {
   @Prop() unit?: string;
   @Prop({ required: true }) qty: number;
   /** work-origin (consumed by a deliverable) or location-origin (stock sitting at a location) */
+  @Prop() deliverableName?: string;
+  @Prop() projectName?: string;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) fromLocationId?: Types.ObjectId | null;
