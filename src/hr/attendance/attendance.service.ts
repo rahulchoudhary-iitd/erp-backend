@@ -90,7 +90,7 @@ export class AttendanceService {
     const { byId, def } = await this.cal.shiftMap(eid);
 
     const [punchDocs, leaveDocs, dedDocs, regDocs] = await Promise.all([
-      this.punches.find({ enterpriseId: oid(eid), userId: { $in: ids }, date: { $gte: from, $lte: to } }).select('userId date minutes').lean(),
+      this.punches.find({ enterpriseId: oid(eid), userId: { $in: ids }, date: { $gte: from, $lte: to }, rejected: { $exists: false } }).select('userId date minutes').lean(),
       this.leaves.find({ enterpriseId: oid(eid), userId: { $in: ids }, status: { $in: ['pending', 'approved'] }, startDate: { $lte: to }, endDate: { $gte: from } }).lean(),
       this.deductions.find({ enterpriseId: oid(eid), userId: { $in: ids }, date: { $gte: from, $lte: to } }).lean(),
       this.regs.find({ enterpriseId: oid(eid), userId: { $in: ids }, status: 'approved', date: { $gte: from, $lte: to } }).lean(),

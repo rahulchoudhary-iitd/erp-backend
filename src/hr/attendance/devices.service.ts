@@ -72,7 +72,7 @@ export class DevicesService {
   async getSettings(eid: string) {
     return (await this.settings.findOne({ enterpriseId: oid(eid) })) ?? (await this.settings.create({ enterpriseId: oid(eid) }));
   }
-  async updateSettings(eid: string, dto: Partial<{ requireGeofence: boolean; requireLocation: boolean; lockAfterDays: number }>, actor: AuthUser) {
+  async updateSettings(eid: string, dto: Partial<{ lockAfterDays: number }>, actor: AuthUser) {
     const s = await this.settings.findOneAndUpdate({ enterpriseId: oid(eid) }, dto, { upsert: true, new: true });
     this.audit.record(actor, 'attendance.settings_updated', 'attendance', undefined, dto);
     return s;

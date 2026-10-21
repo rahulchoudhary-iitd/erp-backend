@@ -9,6 +9,7 @@ import { AuditService } from '../../audit/audit.service';
 import { User } from '../../org/org.schemas';
 import { USER_BIOMETRIC_CHANGED } from '../../org/users.service';
 import { AttendanceDevice, AttendanceSettings, AttendanceSite, DeviceUser, Punch, UnclaimedDevice } from './attendance.schemas';
+import { AttendancePolicyService } from './policy.service';
 import { WorkCalendarService } from './calendar.service';
 
 const haversine = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
@@ -39,6 +40,7 @@ export class IngestService {
     @InjectModel(AttendanceSite.name) private readonly sites: Model<AttendanceSite>,
     @InjectModel(AttendanceSettings.name) private readonly settings: Model<AttendanceSettings>,
     private readonly cal: WorkCalendarService,
+    private readonly policy: AttendancePolicyService,
     private readonly audit: AuditService,
   ) {}
 
@@ -125,12 +127,23 @@ export class IngestService {
     for (const p of people) byPin.set(p.biometricId!, p._id);
     const resolve = (pin: string) => byPin.get(pin) ?? byPin.get(String(Number(pin))) ?? null;
 
+    // a person whose policy does not allow the biometric machine (or this machine) still has the punch recorded, but it is not counted
+    const policies = await this.policy.policiesFor(String(eid), [...byPin.values()]);
+    const rejection = (userId: Types.ObjectId | null): string | undefined => {
+      if (!userId) return undefined;
+      const p = policies.get(String(userId));
+      if (!p) return undefined;
+      if (!p.biometric) return `"${p.name}" does not allow biometric attendance`;
+      if (p.deviceSerials.length && !p.deviceSerials.includes(serial)) return `"${p.name}" only allows biometric attendance on specific machines`;
+      return undefined;
+    };
     const docs = rows.map((r) => {
       const [d, t] = r.local.replace('T', ' ').split(' ');
       const [h, mi, s] = t.split(':').map(Number);
       return {
         enterpriseId: eid,
         userId: resolve(r.pin),
+        rejected: rejection(resolve(r.pin)),
         pin: r.pin,
         source: 'device' as const,
         deviceSerial: serial,
@@ -205,19 +218,26 @@ export class IngestService {
   // ---------------------------------------------------------------- mobile / browser check-in
 
   async checkIn(eid: string, userId: string, loc?: { lat?: number; lng?: number; accuracy?: number }) {
-    const settings = (await this.settings.findOne({ enterpriseId: oid(eid) }).lean()) ?? ({ requireGeofence: false, requireLocation: false } as any);
+    const policy = await this.policy.policyFor(eid, userId);
+    if (!policy.siteCheckIn && !policy.remoteCheckIn) throw new ForbiddenException(`Your attendance policy ("${policy.name}") does not allow checking in from the app. Mark attendance on the biometric machine.`);
     const hasLoc = loc?.lat !== undefined && loc?.lng !== undefined;
-    if (settings.requireLocation && !hasLoc) throw new BadRequestException('Location is required to check in. Allow location access and retry.');
+    if (policy.requireLocation && !hasLoc) throw new BadRequestException('Location is required to check in. Allow location access and retry.');
 
+    // anywhere-check-in is allowed -> the site only adds context; site-only people must be inside one of their approved sites
+    const mustBeOnSite = !policy.remoteCheckIn;
+    if (mustBeOnSite && !hasLoc) throw new BadRequestException('You can only check in at an approved site. Turn on location and retry.');
     let geo: any;
     if (hasLoc) {
       const point = { lat: loc!.lat!, lng: loc!.lng! };
-      const sites = await this.sites.find({ enterpriseId: oid(eid), active: true }).lean();
+      const all = await this.sites.find({ enterpriseId: oid(eid), active: true }).lean();
+      const sites = mustBeOnSite && policy.siteIds.length ? all.filter((s) => policy.siteIds.includes(String(s._id))) : all;
       const near = sites.map((s) => ({ s, d: haversine(point, s) })).sort((a, b) => a.d - b.d)[0];
       geo = { ...point, accuracy: loc!.accuracy };
-      if (near) Object.assign(geo, { siteId: near.s._id, siteName: near.s.name, distanceMeters: Math.round(near.d) });
-      if (settings.requireGeofence && sites.length && (!near || near.d > near.s.radiusMeters)) {
-        throw new BadRequestException(near ? `You are ${Math.round(near.d)} m from ${near.s.name}; check-in is allowed within ${near.s.radiusMeters} m.` : 'No site configured');
+      if (near && near.d <= near.s.radiusMeters) Object.assign(geo, { siteId: near.s._id, siteName: near.s.name, distanceMeters: Math.round(near.d) });
+      else if (near) Object.assign(geo, { siteName: near.s.name, distanceMeters: Math.round(near.d) });
+      if (mustBeOnSite) {
+        if (!sites.length) throw new BadRequestException('No approved site is set up for your policy. Ask an administrator.');
+        if (!near || near.d > near.s.radiusMeters) throw new BadRequestException(`You are ${Math.round(near!.d)} m from ${near!.s.name}; check-in is allowed within ${near!.s.radiusMeters} m.`);
       }
     }
 

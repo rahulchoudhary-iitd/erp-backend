@@ -103,13 +103,86 @@ describe('attendance, eSSL push, regularisation and leave (e2e)', () => {
     expect((await admin.get(`/attendance/punches?userId=${bob.body.user.id}&date=${mon}`).expect(200)).body).toHaveLength(1);
     await admin.post('/attendance/map-pin', { pin: '7', userId: bob.body.user.id }).expect(400);
 
-    // --- mobile check-in with a geofence
-    await admin.post('/attendance/sites', { name: 'HQ', lat: 12.9716, lng: 77.5946, radiusMeters: 150 }).expect(201);
-    await admin.put('/attendance/settings', { requireGeofence: true }).expect(200);
-    const emp2 = h.api(adminToken); // admin holds attendance.checkin
-    await emp2.post('/attendance/check-in', { lat: 13.5, lng: 78.5 }).expect(400);
-    const ok = await emp2.post('/attendance/check-in', { lat: 12.9717, lng: 77.5947, accuracy: 12 }).expect(201);
-    expect(ok.body.geo.siteName).toBe('HQ');
     void enterpriseId;
+  });
+
+  it('attendance policies decide how each person may mark attendance', async () => {
+    const { adminToken } = await h.createEnterprise('Policy Co', ['attendance'], 'admin@policy.test');
+    const admin = h.api(adminToken);
+    const emp = ((await admin.get('/roles').expect(200)).body as any[]).find((r) => r.name === 'Employee');
+    const person = async (name: string, pin: string) => {
+      const email = `${name.toLowerCase()}@policy.test`;
+      const c = await admin.post('/users', { name, email, roleId: emp.id, biometricId: pin, joiningDate: '2020-01-01' }).expect(201);
+      const token = new URL(c.body.setPasswordUrl).searchParams.get('token')!;
+      await h.http().post('/api/v1/auth/set-password').send({ token, password: 'password-12345' }).expect(200);
+      return { id: c.body.user.id as string, api: h.api(await h.login(email, 'password-12345')) };
+    };
+    const asha = await person('Asha', '7');   // biometric on one machine only
+    const ravi = await person('Ravi', '8');   // check-in only at HQ
+    const meera = await person('Meera', '9'); // check-in from anywhere, location required
+
+    const hq = (await admin.post('/attendance/sites', { name: 'HQ', lat: 12.9716, lng: 77.5946, radiusMeters: 150 }).expect(201)).body;
+    for (const [sn, name] of [['PSN-1', 'Front door'], ['PSN-2', 'Back gate']]) {
+      await h.http().get(`/iclock/cdata?SN=${sn}&options=all`).expect(200);
+      await admin.post('/attendance/devices', { serial: sn, name }).expect(201);
+    }
+
+    // everyone starts on the permissive default
+    let list = (await admin.get('/attendance/policies').expect(200)).body as any[];
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ name: 'Everyone', isDefault: true, biometric: true, siteCheckIn: true, remoteCheckIn: true });
+    expect((await ravi.api.get('/attendance/my-methods').expect(200)).body).toMatchObject({ canCheckInFromApp: true, remoteCheckIn: true });
+
+    const mk = async (b: any) => (await admin.post('/attendance/policies', b).expect(201)).body;
+    const floor = await mk({ name: 'Floor staff', biometric: true, deviceSerials: ['PSN-1'], siteCheckIn: false, remoteCheckIn: false });
+    const office = await mk({ name: 'Office staff', biometric: true, siteCheckIn: true, remoteCheckIn: false, siteIds: [hq.id ?? hq._id] });
+    const field = await mk({ name: 'Field staff', biometric: false, siteCheckIn: false, remoteCheckIn: true, requireLocation: true });
+    await admin.post('/attendance/policies', { name: 'Nothing', biometric: false, siteCheckIn: false, remoteCheckIn: false }).expect(400); // must allow something
+    await admin.post('/attendance/policies', { name: 'Floor staff' }).expect(409);
+    const pid = (p: any) => p.id ?? p._id;
+    await admin.put(`/attendance/policies/${pid(floor)}/people`, { userIds: [asha.id] }).expect(200);
+    await admin.put(`/attendance/policies/${pid(office)}/people`, { userIds: [ravi.id] }).expect(200);
+    await admin.put(`/attendance/policies/${pid(field)}/people`, { userIds: [meera.id] }).expect(200);
+    const def = (await admin.get('/attendance/policies').expect(200)).body.find((p: any) => p.isDefault);
+    await admin.put(`/attendance/policies/${def.id}/people`, { userIds: [asha.id] }).expect(400);
+
+    // biometric: only SN-1 counts for Asha, and Meera's biometric punches do not count at all
+    const mon = lastMonthMonday();
+    const [y, m] = [parseYmd(mon).y, parseYmd(mon).m];
+    const post = (sn: string, body: string) => h.http().post(`/iclock/cdata?SN=${sn}&table=ATTLOG&Stamp=1`).set('Content-Type', 'text/plain').send(body);
+    await post('PSN-2', `7\t${mon} 09:00:00\t0\t1\t0\t0\n`).expect(200);
+    await post('PSN-1', `7\t${mon} 10:00:00\t0\t1\t0\t0\n7\t${mon} 18:30:00\t1\t1\t0\t0\n9\t${mon} 09:10:00\t0\t1\t0\t0\n`).expect(200);
+    const raw = (await admin.get(`/attendance/punches?userId=${asha.id}&date=${mon}`).expect(200)).body as any[];
+    expect(raw).toHaveLength(3); // everything is kept for the record...
+    expect(raw.filter((p) => p.rejected)).toHaveLength(1);
+    expect(raw.find((p) => p.rejected).rejected).toContain('specific machines');
+    const day = ((await asha.api.get(`/attendance/me?year=${y}&month=${m}`).expect(200)).body.days as any[]).find((d) => d.date === mon);
+    expect(day).toMatchObject({ firstIn: '10:00', lastOut: '18:30' }); // ...but only accepted punches are counted
+    const mday = ((await admin.get(`/attendance/team?year=${y}&month=${m}`).expect(200)).body.rows as any[]).find((r) => r.name === 'Meera');
+    expect(JSON.stringify(mday)).not.toContain('09:10');
+
+    // app check-in: floor staff cannot, office staff only inside HQ, field staff from anywhere (with location)
+    const mine = (await asha.api.get('/attendance/my-methods').expect(200)).body;
+    expect(mine).toMatchObject({ canCheckInFromApp: false, policy: { name: 'Floor staff' } });
+    await asha.api.post('/attendance/check-in', { lat: 12.9717, lng: 77.5947 }).expect(403);
+    await ravi.api.post('/attendance/check-in', {}).expect(400); // no location
+    await ravi.api.post('/attendance/check-in', { lat: 13.5, lng: 78.5 }).expect(400); // too far from HQ
+    const ok = await ravi.api.post('/attendance/check-in', { lat: 12.9717, lng: 77.5947, accuracy: 10 }).expect(201);
+    expect(ok.body.geo.siteName).toBe('HQ');
+    await meera.api.post('/attendance/check-in', {}).expect(400); // location required
+    const far = await meera.api.post('/attendance/check-in', { lat: 19.07, lng: 72.87 }).expect(201); // Mumbai - fine for field staff
+    expect(far.body.geo.siteId).toBeUndefined();
+
+    // update the policy: office staff may now also work from anywhere; deleting a policy sends people back to the default
+    await admin.put(`/attendance/policies/${pid(office)}`, { name: 'Office staff', biometric: true, siteCheckIn: true, remoteCheckIn: true, siteIds: [hq.id ?? hq._id] }).expect(200);
+    expect((await ravi.api.get('/attendance/my-methods').expect(200)).body.remoteCheckIn).toBe(true);
+    const del = (await admin.del(`/attendance/policies/${pid(office)}`).expect(200)).body;
+    expect(del.movedToDefault).toBe(1);
+    expect((await ravi.api.get('/attendance/my-methods').expect(200)).body.policy.name).toBe('Everyone');
+    await admin.del(`/attendance/policies/${def.id}`).expect(400); // the default cannot go
+    await admin.post(`/attendance/policies/${pid(field)}/default`).expect(201);
+    list = (await admin.get('/attendance/policies').expect(200)).body;
+    expect(list.find((p: any) => p.isDefault).name).toBe('Field staff');
+    expect((await ravi.api.get('/attendance/my-methods').expect(200)).body.policy.name).toBe('Field staff');
   });
 });

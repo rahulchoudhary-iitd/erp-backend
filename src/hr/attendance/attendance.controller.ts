@@ -4,12 +4,13 @@ import type { Response } from 'express';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../../common/decorators';
 import { toZoned } from '../../common/utils/dates';
 import {
-  AttendanceSettingsDto, CheckInDto, DecisionDto, DeductionDto, DeviceDto, HolidaysDto, HolidayDto, ImportPunchesDto, ManualPunchDto, MapPinDto, MonthQuery, RegularisationDto, ShiftDto, SiteDto, UpdateDeviceDto,
+  AttendanceSettingsDto, CheckInDto, PolicyDto, PolicyPeopleDto, DecisionDto, DeductionDto, DeviceDto, HolidaysDto, HolidayDto, ImportPunchesDto, ManualPunchDto, MapPinDto, MonthQuery, RegularisationDto, ShiftDto, SiteDto, UpdateDeviceDto,
 } from '../hr.dto';
 import { AttendanceService } from './attendance.service';
 import { WorkCalendarService } from './calendar.service';
 import { DevicesService } from './devices.service';
 import { IngestService } from './ingest.service';
+import { AttendancePolicyService } from './policy.service';
 import { RegularisationService } from './regularisation.service';
 
 const ANY = ['attendance.self', 'attendance.team', 'attendance.view_all'];
@@ -24,6 +25,7 @@ export class AttendanceController {
     private readonly regs: RegularisationService,
     private readonly devices: DevicesService,
     private readonly cal: WorkCalendarService,
+    private readonly policies: AttendancePolicyService,
   ) {}
 
   // ---------------------------------------------------------------- views
@@ -209,6 +211,47 @@ export class AttendanceController {
   @Put('attendance/settings') @Perm('attendance.configure')
   settingsUpdate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: AttendanceSettingsDto) {
     return this.devices.updateSettings(eid, b, u);
+  }
+
+  // ---------------------------------------------------------------- how people may mark attendance
+  @Get('attendance/my-methods') @Perm('attendance.self', 'attendance.checkin')
+  myMethods(@Eid() eid: string, @CurrentUser() u: AuthUser) {
+    return this.policies.myMethods(eid, u.sub);
+  }
+
+  @Get('attendance/policies') @Perm('attendance.configure')
+  policyList(@Eid() eid: string) {
+    return this.policies.list(eid);
+  }
+
+  @Get('attendance/policies/machines') @Perm('attendance.configure')
+  policyMachines(@Eid() eid: string) {
+    return this.policies.machines(eid);
+  }
+
+  @Post('attendance/policies') @Perm('attendance.configure')
+  policyCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: PolicyDto) {
+    return this.policies.create(eid, b, u);
+  }
+
+  @Put('attendance/policies/:id') @Perm('attendance.configure')
+  policyUpdate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: PolicyDto) {
+    return this.policies.update(eid, id, b, u);
+  }
+
+  @Post('attendance/policies/:id/default') @Perm('attendance.configure')
+  policyDefault(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.policies.makeDefault(eid, id, u);
+  }
+
+  @Put('attendance/policies/:id/people') @Perm('attendance.configure')
+  policyPeople(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: PolicyPeopleDto) {
+    return this.policies.setPeople(eid, id, b.userIds, u);
+  }
+
+  @Delete('attendance/policies/:id') @Perm('attendance.configure')
+  policyDelete(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.policies.remove(eid, id, u);
   }
 
   // ---------------------------------------------------------------- holidays

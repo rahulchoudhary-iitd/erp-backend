@@ -132,6 +132,8 @@ export class Punch {
   @Prop({ default: 0 }) seconds: number;
   @Prop({ type: GeoPoint }) geo?: GeoPoint;
   @Prop() note?: string;
+  /** set when the person's attendance policy does not allow this method; the punch is kept for the record but not counted */
+  @Prop() rejected?: string;
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
 }
 export const PunchSchema = SchemaFactory.createForClass(Punch);
@@ -208,3 +210,37 @@ export class Holiday {
 }
 export const HolidaySchema = SchemaFactory.createForClass(Holiday);
 HolidaySchema.index({ enterpriseId: 1, date: 1, name: 1 }, { unique: true });
+
+/**
+ * Which ways a person may mark attendance. One policy is the enterprise default; admins can give individuals another.
+ *  - biometric:   punches from the biometric machines count (optionally only from certain machines)
+ *  - siteCheckIn: check in from the app while standing inside an approved site (geofence)
+ *  - remoteCheckIn: check in from the app from anywhere (work from home, field staff)
+ * Punches entered by HR (manual / imported corrections) are always accepted.
+ */
+@Schema({ collection: 'attendance_policies', ...baseOptions })
+export class AttendancePolicy {
+  @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true, trim: true }) name: string;
+  @Prop() description?: string;
+  @Prop({ default: true }) biometric: boolean;
+  @Prop({ type: [String], default: [] }) deviceSerials: string[];
+  @Prop({ default: true }) siteCheckIn: boolean;
+  /** empty = any active site */
+  @Prop({ type: [Types.ObjectId], default: [] }) siteIds: Types.ObjectId[];
+  @Prop({ default: true }) remoteCheckIn: boolean;
+  /** app check-ins must carry the phone's location */
+  @Prop({ default: false }) requireLocation: boolean;
+  @Prop({ default: false }) isDefault: boolean;
+}
+export const AttendancePolicySchema = SchemaFactory.createForClass(AttendancePolicy);
+AttendancePolicySchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
+
+@Schema({ collection: 'attendance_policy_assignments', ...baseOptions })
+export class AttendancePolicyAssignment {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) userId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true, index: true }) policyId: Types.ObjectId;
+}
+export const AttendancePolicyAssignmentSchema = SchemaFactory.createForClass(AttendancePolicyAssignment);
+AttendancePolicyAssignmentSchema.index({ enterpriseId: 1, userId: 1 }, { unique: true });

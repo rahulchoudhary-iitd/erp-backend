@@ -60,8 +60,6 @@ export class SiteDto {
 }
 
 export class AttendanceSettingsDto {
-  @IsOptional() @IsBoolean() requireGeofence?: boolean;
-  @IsOptional() @IsBoolean() requireLocation?: boolean;
   @IsOptional() @IsInt() @Min(0) lockAfterDays?: number;
 }
 
@@ -149,4 +147,19 @@ export class AdjustBalanceDto {
   @IsInt() year: number;
   @IsNumber() delta: number;
   @IsString() @IsNotEmpty() note: string;
+}
+
+export class PolicyDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsBoolean() biometric?: boolean;
+  @IsOptional() @IsArray() @IsString({ each: true }) deviceSerials?: string[];
+  @IsOptional() @IsBoolean() siteCheckIn?: boolean;
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) siteIds?: string[];
+  @IsOptional() @IsBoolean() remoteCheckIn?: boolean;
+  @IsOptional() @IsBoolean() requireLocation?: boolean;
+}
+
+export class PolicyPeopleDto {
+  @IsArray() @IsMongoId({ each: true }) userIds: string[];
 }
