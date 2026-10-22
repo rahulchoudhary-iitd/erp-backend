@@ -119,6 +119,7 @@ export const MODULES: ModuleManifest[] = [
     ],
     nav: [
       { key: 'projects', label: 'Projects', path: '/projects', icon: 'FolderKanban', perms: ['projects.view_all', 'projects.view_assigned'], section: 'Work' },
+      { key: 'all-deliverables', label: 'All deliverables', path: '/deliverables', icon: 'ListChecks', perms: ['projects.view_all', 'projects.view_assigned'], section: 'Work' },
       { key: 'project-setup', label: 'Workflows & templates', path: '/projects/setup', icon: 'Workflow', perms: ['projects.templates'], section: 'Work' },
     ],
   },
