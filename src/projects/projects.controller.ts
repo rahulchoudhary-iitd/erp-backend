@@ -148,8 +148,8 @@ export class ProjectsController {
   }
 
   @Get('project-setup/templates') @Perm(...VIEW, 'projects.templates', 'projects.manage')
-  templates(@Eid() eid: string, @Query('kind') kind?: string) {
-    return this.tpl.list(eid, LINE_KEYS.includes(kind as LineKey) ? kind : undefined);
+  templates(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('kind') kind?: string) {
+    return this.tpl.list(eid, u, LINE_KEYS.includes(kind as LineKey) ? kind : undefined);
   }
 
   @Get('project-setup/template-library') @Perm('projects.templates')
@@ -188,8 +188,8 @@ export class ProjectsController {
   }
 
   @Get('project-setup/tracker-templates') @Perm(...VIEW, 'projects.templates')
-  trackerTemplates(@Eid() eid: string, @Query('kind') kind?: string) {
-    return this.tpl.listTrackerTemplates(eid, LINE_KEYS.includes(kind as LineKey) ? kind : undefined);
+  trackerTemplates(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('kind') kind?: string) {
+    return this.tpl.listTrackerTemplates(eid, u, LINE_KEYS.includes(kind as LineKey) ? kind : undefined);
   }
 
   @Post('project-setup/tracker-templates') @Perm('projects.templates')

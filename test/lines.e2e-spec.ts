@@ -52,7 +52,21 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     const execOnly = (await admin.get(`/projects/${pid}/deliverables?kind=execution`).expect(200)).body;
     expect(execOnly.deliverables.map((d: any) => d.name).sort()).toEqual(['Foundation', 'Handover']);
     expect(execOnly.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }, { key: 'furniture', label: 'Furniture', canManage: true }, { key: 'execution', label: 'Execution', canManage: true }]);
-    expect((await studio.get(`/projects/${pid}/deliverables`).expect(200)).body.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }, { key: 'furniture', label: 'Furniture', canManage: false }, { key: 'execution', label: 'Execution', canManage: false }]);
+    // each person sees only their own line (managing a line implies viewing it)
+    const sv = (await studio.get(`/projects/${pid}/deliverables`).expect(200)).body;
+    expect(sv.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }]);
+    expect(sv.deliverables.map((d: any) => d.kind)).toEqual(['studio']);
+    expect((await exec.get(`/projects/${pid}/deliverables`).expect(200)).body.deliverables.map((d: any) => d.name).sort()).toEqual(['Foundation', 'Handover']);
+    expect((await furn.get(`/projects/${pid}/deliverables`).expect(200)).body.deliverables.map((d: any) => d.name)).toEqual(['Wardrobe']);
+    expect((await nobody.get(`/projects/${pid}/deliverables`).expect(200)).body.deliverables).toEqual([]);
+    await studio.get(`/deliverables/${id(e1)}`).expect(403);
+    await studio.get(`/deliverables/${id(e1)}/comments`).expect(403);
+    await studio.get(`/deliverables/${id(s1)}`).expect(200);
+    const sAll = (await studio.get('/deliverables').expect(200)).body;
+    expect(sAll.counts).toEqual({ studio: 1, furniture: 0, execution: 0 });
+    expect(sAll.items.map((d: any) => d.kind)).toEqual(['studio']);
+    await studio.get(`/projects/${pid}/tracker?kind=furniture`).expect(403);
+    expect((await studio.get('/dashboard').expect(200)).body.lines.map((l: any) => l.key)).toEqual(['studio']);
     const all = (await admin.get('/deliverables').expect(200)).body;
     expect(all.counts).toEqual({ studio: 1, furniture: 1, execution: 2 });
     expect(all.total).toBe(4);

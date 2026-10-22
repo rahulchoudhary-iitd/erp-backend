@@ -17,7 +17,7 @@ export interface RoleTemplate {
 
 const SELF = ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self'];
 
-export const ROLE_TEMPLATES: RoleTemplate[] = [
+const RAW_TEMPLATES: RoleTemplate[] = [
   // ------------------------------------------------------------------ everyone
   { name: 'Employee', always: true, description: 'Everyday self-service access.', permissions: [...SELF, 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view'] },
   {
@@ -98,6 +98,17 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
  *   a module on later does not leave the starter roles without it. Roles the admin renamed or deleted are not recreated
  *   unless `all` is set (the explicit "add starter roles" action).
  */
+/**
+ * Each starter role also gets the right "see this line's deliverables" permission: studio roles see studio, furniture roles
+ * furniture, execution roles execution, and roles that look across the business (accountant) see every line. A plain employee
+ * keeps seeing only what is assigned to them.
+ */
+export const ROLE_TEMPLATES: RoleTemplate[] = RAW_TEMPLATES.map((t) => {
+  if (!t.permissions.some((p) => p === 'projects.view_all' || p === 'projects.view_assigned') || t.name === 'Employee') return t;
+  const view = t.name.startsWith('Studio') ? 'deliverables.view_studio' : t.name.startsWith('Furniture') ? 'deliverables.view_furniture' : t.name.startsWith('Execution') ? 'deliverables.view_execution' : 'deliverables.view_all_lines';
+  return { ...t, permissions: t.permissions.includes(view) ? t.permissions : [...t.permissions, view] };
+});
+
 export function starterRolePlan(existingNames: string[], enabledModules: string[], opts: { all?: boolean; justEnabled?: string[] } = {}) {
   const allowed = new Set(permissionsOfModules(enabledModules).map((p) => p.key));
   const fresh = new Set(permissionsOfModules(opts.justEnabled ?? []).map((p) => p.key));

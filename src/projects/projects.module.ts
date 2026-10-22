@@ -45,6 +45,21 @@ export class ProjectsModule implements OnModuleInit {
     await this.trackerTemplates.collection.dropIndex('enterpriseId_1_name_1').catch(() => undefined);
     await this.projectTrackers.collection.dropIndex('projectId_1').catch(() => undefined);
     await Promise.all([this.trackerTemplates.syncIndexes(), this.projectTrackers.syncIndexes()]).catch(() => undefined);
+    // roles made before per-line visibility existed: once, give them the view permission that matches what they used to see
+    // (studio / furniture / execution roles their own line; other broad viewers every line). Admins can narrow them afterwards.
+    const db = this.deliverables.db;
+    if (!(await db.collection('_migrations').findOne({ key: 'line-view-v1' }).catch(() => ({ skip: true })))) try {
+      const roles = db.collection('roles');
+      const broad = { isSystem: { $ne: true }, permissions: 'projects.view_all' };
+      await roles.updateMany({ ...broad, name: /^studio/i }, { $addToSet: { permissions: 'deliverables.view_studio' } });
+      await roles.updateMany({ ...broad, name: /^furniture/i }, { $addToSet: { permissions: 'deliverables.view_furniture' } });
+      await roles.updateMany({ ...broad, name: /^execution/i }, { $addToSet: { permissions: 'deliverables.view_execution' } });
+      await roles.updateMany({ ...broad, name: { $not: /^(studio|furniture|execution)/i } }, { $addToSet: { permissions: 'deliverables.view_all_lines' } });
+      await roles.updateMany({ isSystem: { $ne: true }, permissions: 'projects.view_assigned', name: /^studio/i }, { $addToSet: { permissions: 'deliverables.view_studio' } });
+      await roles.updateMany({ isSystem: { $ne: true }, permissions: 'projects.view_assigned', name: /^furniture/i }, { $addToSet: { permissions: 'deliverables.view_furniture' } });
+      await roles.updateMany({ isSystem: { $ne: true }, permissions: 'projects.view_assigned', name: /^execution/i }, { $addToSet: { permissions: 'deliverables.view_execution' } });
+      await db.collection('_migrations').insertOne({ key: 'line-view-v1', at: new Date() });
+    } catch { /* retried on the next start */ }
     this.provisioning.register('projects', async (eid: Types.ObjectId) => {
       if (await this.workflows.exists({ enterpriseId: eid })) return;
       await this.workflows.create({ enterpriseId: eid, name: 'Standard', isDefault: true, statuses: DEFAULT_STATUSES as any });

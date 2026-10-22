@@ -7,7 +7,7 @@ import { AuthUser } from '../common/decorators';
 import { oid } from '../common/db/objectid';
 import { addDays } from '../common/utils/dates';
 import { AuditService } from '../audit/audit.service';
-import { LineKey, canManageLine, lineEnabled, lineLabel } from './lines';
+import { LineKey, canManageLine, canViewLine, lineEnabled, lineLabel, viewableLines } from './lines';
 import { ProjectsService } from './projects.service';
 import { TEMPLATE_LIBRARY, TRACKER_LIBRARY } from './library';
 import { Deliverable, Project, ProjectTemplate, ProjectTracker, TrackerTemplate } from './projects.schemas';
@@ -24,8 +24,8 @@ export class TemplatesService {
     private readonly audit: AuditService,
   ) {}
 
-  list(eid: string, kind?: string) {
-    return this.templates.find({ enterpriseId: oid(eid), ...(kind ? { kind } : {}) }).sort({ name: 1 });
+  list(eid: string, actor: AuthUser, kind?: string) {
+    return this.templates.find({ enterpriseId: oid(eid), kind: kind ? (viewableLines(actor).includes(kind as LineKey) ? kind : { $in: [] }) : { $in: viewableLines(actor) } }).sort({ name: 1 });
   }
 
   private validateItems(items: Array<{ key: string; dependsOn?: string[] }>) {
@@ -167,8 +167,8 @@ export class TemplatesService {
 
   // ---------------------------------------------------------------- tracker
 
-  listTrackerTemplates(eid: string, kind?: string) {
-    return this.trackerTemplates.find({ enterpriseId: oid(eid), ...(kind ? { kind } : {}) }).sort({ name: 1 });
+  listTrackerTemplates(eid: string, actor: AuthUser, kind?: string) {
+    return this.trackerTemplates.find({ enterpriseId: oid(eid), kind: kind ? (viewableLines(actor).includes(kind as LineKey) ? kind : { $in: [] }) : { $in: viewableLines(actor) } }).sort({ name: 1 });
   }
 
   private normaliseStages(stages: any[]): any[] {
@@ -208,6 +208,7 @@ export class TemplatesService {
   /** a project keeps one tracker per business line; people see and edit only the lines they work in */
   private trackerLine(actor: AuthUser, kind: LineKey = 'studio', edit = false) {
     if (!lineEnabled(actor, kind)) throw new BadRequestException(`${lineLabel(kind)} is not switched on for this enterprise`);
+    if (!canViewLine(actor, kind)) throw new ForbiddenException(`You do not have access to the ${lineLabel(kind)} tracker`);
     if (edit && !canManageLine(actor, kind) && !actor.permissions.has('projects.manage') && !actor.permissions.has('deliverables.update')) throw new ForbiddenException(`You can't change the ${lineLabel(kind)} tracker`);
     return kind;
   }

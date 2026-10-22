@@ -1,4 +1,4 @@
-import { ANY_MANAGE, LINE_KEYS, LineKey, canManageLine, lineEnabled, lineLabel, manageableLines } from './lines';
+import { canViewLine, viewableLines, ANY_MANAGE, LINE_KEYS, LineKey, canManageLine, lineEnabled, lineLabel, manageableLines } from './lines';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
@@ -213,22 +213,45 @@ export class ProjectsService {
   async listDeliverables(eid: string, actor: AuthUser, projectId: string, kind?: string) {
     const p = await this.assertProjectAccess(eid, actor, projectId);
     const wf = await this.workflowFor(eid, p.workflowId);
-    const list = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true }, ...(kind ? { kind } : {}) }).sort({ order: 1, createdAt: 1 }).lean();
-    return { workflow: wf, deliverables: await this.decorate(eid, list, wf), lines: this.linesFor(actor) };
+    const mineKinds = await this.assignedKinds(actor, p._id);
+    const visible = this.visibleFilter(actor);
+    const list = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true }, ...(kind ? { kind } : {}), ...visible }).sort({ order: 1, createdAt: 1 }).lean();
+    return { workflow: wf, deliverables: await this.decorate(eid, list, wf), lines: this.linesFor(actor, mineKinds) };
+  }
+
+  /** Lines in which this person owns or collaborates on something - those stay visible to them even without line access. */
+  private async assignedKinds(actor: AuthUser, projectId?: Types.ObjectId): Promise<LineKey[]> {
+    const me = oid(actor.sub);
+    const kinds = await this.deliverables.distinct('kind', { ...(projectId ? { projectId } : {}), isHidden: { $ne: true }, $or: [{ ownerId: me }, { collaboratorIds: me }] });
+    return kinds.filter((k: string) => LINE_KEYS.includes(k as LineKey)) as LineKey[];
+  }
+
+  /** Mongo filter for "deliverables this person may see": lines they can view, plus anything they own or collaborate on. */
+  visibleFilter(actor: AuthUser) {
+    const me = oid(actor.sub);
+    return { $or: [{ kind: { $in: viewableLines(actor) } }, { ownerId: me }, { collaboratorIds: me }] };
+  }
+
+  /** Throws unless this person may open that deliverable (its line is visible to them, or it is theirs). */
+  assertCanViewDeliverable(actor: AuthUser, d: { kind?: string; ownerId?: any; collaboratorIds?: any[] }) {
+    const k = (d.kind ?? 'studio') as LineKey;
+    if (canViewLine(actor, k)) return;
+    if (eq(d.ownerId, actor.sub) || (d.collaboratorIds ?? []).some((c) => eq(c, actor.sub))) return;
+    throw new ForbiddenException(`You do not have access to ${lineLabel(k)} deliverables`);
   }
 
   /** The business lines this person sees in this enterprise, and which of them they may manage. */
-  linesFor(actor: AuthUser) {
-    return LINE_KEYS.filter((k) => lineEnabled(actor, k)).map((k) => ({ key: k, label: lineLabel(k), canManage: canManageLine(actor, k) }));
+  linesFor(actor: AuthUser, alsoSeen: LineKey[] = []) {
+    return LINE_KEYS.filter((k) => lineEnabled(actor, k) && (canViewLine(actor, k) || alsoSeen.includes(k))).map((k) => ({ key: k, label: lineLabel(k), canManage: canManageLine(actor, k) }));
   }
 
   /** Every deliverable across projects, filtered by line, project, owner, status... with per-line counts for the tabs. */
   async allDeliverables(eid: string, actor: AuthUser, q: { kind?: string; projectId?: string; ownerId?: string; statusCategory?: string; overdue?: string; blocked?: string; mine?: string; q?: string; page?: number; limit?: number }) {
-    const base: any = { enterpriseId: oid(eid), isHidden: { $ne: true }, kind: { $in: LINE_KEYS.filter((k) => lineEnabled(actor, k)) } };
+    const base: any = { enterpriseId: oid(eid), isHidden: { $ne: true }, kind: { $in: LINE_KEYS.filter((k) => lineEnabled(actor, k)) }, $and: [this.visibleFilter(actor)] };
     if (!this.canSeeAll(actor)) base.projectId = { $in: await this.assignedProjectIds(eid, actor.sub) };
     if (q.projectId) base.projectId = oid(q.projectId);
     if (q.ownerId) base.ownerId = oid(q.ownerId);
-    if (q.mine === 'true') base.$or = [{ ownerId: oid(actor.sub) }, { collaboratorIds: oid(actor.sub) }];
+    if (q.mine === 'true') base.$and.push({ $or: [{ ownerId: oid(actor.sub) }, { collaboratorIds: oid(actor.sub) }] });
     if (q.q) base.name = new RegExp(escapeRegex(q.q), 'i');
     const open = ['todo', 'active', 'blocked'];
     if (q.statusCategory) base.statusCategory = q.statusCategory === 'open' ? { $in: open } : q.statusCategory;
@@ -258,12 +281,13 @@ export class ProjectsService {
     }
     const order = new Map(rows.map((r: any, i: number) => [String(r._id), i]));
     out.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-    return { items: out.map((d) => ({ ...d, project: { id: String(d.projectId), name: pm.get(String(d.projectId))?.name, code: pm.get(String(d.projectId))?.code } })), total, page, limit, counts: Object.fromEntries(LINE_KEYS.map((k) => [k, counts.find((c) => c._id === k)?.n ?? 0])), lines: this.linesFor(actor) };
+    return { items: out.map((d) => ({ ...d, project: { id: String(d.projectId), name: pm.get(String(d.projectId))?.name, code: pm.get(String(d.projectId))?.code } })), total, page, limit, counts: Object.fromEntries(LINE_KEYS.map((k) => [k, counts.find((c) => c._id === k)?.n ?? 0])), lines: this.linesFor(actor, await this.assignedKinds(actor)) };
   }
 
   async getDeliverable(eid: string, actor: AuthUser, id: string) {
     const d = await this.deliverables.findOne({ _id: oid(id), enterpriseId: oid(eid) }).lean();
     if (!d) throw new NotFoundException('Deliverable not found');
+    this.assertCanViewDeliverable(actor, d as any);
     const p = await this.assertProjectAccess(eid, actor, String(d.projectId));
     const wf = await this.workflowFor(eid, p.workflowId);
     const siblings = await this.deliverables.find({ projectId: d.projectId, _id: { $in: d.dependsOn ?? [] } }).lean();
@@ -443,8 +467,9 @@ export class ProjectsService {
   }
 
   async listComments(eid: string, actor: AuthUser, deliverableId: string, after?: string) {
-    const d = await this.deliverables.findOne({ _id: oid(deliverableId), enterpriseId: oid(eid) }).select('projectId').lean();
+    const d = await this.deliverables.findOne({ _id: oid(deliverableId), enterpriseId: oid(eid) }).select('projectId kind ownerId collaboratorIds').lean();
     if (!d) throw new NotFoundException();
+    this.assertCanViewDeliverable(actor, d as any);
     await this.assertProjectAccess(eid, actor, String(d.projectId));
     const filter: any = { enterpriseId: oid(eid), entityType: 'deliverable', entityId: d._id };
     if (after) filter.createdAt = { $gt: new Date(after) };
@@ -454,6 +479,7 @@ export class ProjectsService {
   async addComment(eid: string, actor: AuthUser, deliverableId: string, body: string, attachments: any[] = []) {
     const d = await this.deliverables.findOne({ _id: oid(deliverableId), enterpriseId: oid(eid) });
     if (!d) throw new NotFoundException();
+    this.assertCanViewDeliverable(actor, d as any);
     const p = await this.assertProjectAccess(eid, actor, String(d.projectId));
     if (!body?.trim() && !attachments.length) throw new BadRequestException('Write something or attach a file');
     const c = await this.comments.create({ enterpriseId: oid(eid), entityType: 'deliverable', entityId: d._id, authorId: oid(actor.sub), authorName: actor.name, body: body?.trim() ?? '', attachments, system: false });

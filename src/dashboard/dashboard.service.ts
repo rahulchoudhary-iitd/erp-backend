@@ -13,7 +13,7 @@ import { LeaveRequest } from '../hr/leave/leave.schemas';
 import { Regularisation } from '../hr/attendance/attendance.schemas';
 import { InventoryItem, MaterialRequest, StockAdjustment, StockBalance, StockReturn } from '../inventory/inventory.schemas';
 import { ExecRequest } from '../execution/execution.schemas';
-import { LINES, canManageLine, lineEnabled } from '../projects/lines';
+import { LINES, canManageLine, canViewLine } from '../projects/lines';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { TimeEntry } from '../timetracking/time.schemas';
@@ -128,7 +128,7 @@ export class DashboardService {
       ]);
       const result: any[] = [];
       for (const L of LINES) {
-        if (!lineEnabled(u, L.key)) continue;
+        if (!canViewLine(u, L.key)) continue;
         const mineRows = rows.filter((r) => (r._id.kind ?? 'studio') === L.key);
         const c = (cat: string) => mineRows.filter((r) => r._id.cat === cat).reduce((a, r) => a + r.n, 0);
         const total = mineRows.reduce((a, r) => a + r.n, 0);
