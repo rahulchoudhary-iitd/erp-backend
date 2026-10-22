@@ -23,3 +23,6 @@ export function sortSpec(sort: string | undefined, allowed: string[], fallback: 
 }
 
 export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Drops keys that were not sent (class-transformed DTOs carry them as `undefined`, which would otherwise wipe stored values). */
+export const defined = <T extends object>(o: T): Partial<T> => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;

@@ -1,3 +1,4 @@
+import { cleanBranding } from '../platform/branding.util';
 import { BadRequestException, HttpException, HttpStatus, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
@@ -232,7 +233,7 @@ export class AuthService {
         managerId: user.managerId ? String(user.managerId) : null,
         role: role ? { id: String(role._id), name: role.name, isSystem: role.isSystem } : null,
       },
-      enterprise: { id: String(ent._id), name: ent.name, slug: ent.slug, branding: ent.branding, settings: ent.settings },
+      enterprise: { id: String(ent._id), name: ent.name, slug: ent.slug, branding: cleanBranding(ent.branding), settings: ent.settings },
       permissions: [...perms],
       modules: modules.map((k) => ({ key: k, name: MODULE_MAP.get(k)?.name ?? k })),
       nav,

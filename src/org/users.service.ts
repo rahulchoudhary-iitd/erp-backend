@@ -5,7 +5,7 @@ import { Model, Types } from 'mongoose';
 import { track } from '../common/background';
 import { AuthUser } from '../common/decorators';
 import { eq, oid, oidOrNull } from '../common/db/objectid';
-import { escapeRegex, sortSpec } from '../common/utils/pagination';
+import { escapeRegex, sortSpec, defined } from '../common/utils/pagination';
 import { AuditService } from '../audit/audit.service';
 import { AuthContextService } from '../auth/auth-context.service';
 import { AuthService } from '../auth/auth.service';
@@ -110,7 +110,7 @@ export class UsersService {
 
     const prevBio = user.biometricId;
     const { roleId, departmentId, managerId, shiftId, biometricId, exitDate, status, ...flat } = dto;
-    Object.assign(user, flat);
+    Object.assign(user, defined(flat));
     if (roleId) user.roleId = oid(roleId);
     if (departmentId !== undefined) user.departmentId = oidOrNull(departmentId);
     if (managerId !== undefined) user.managerId = oidOrNull(managerId);

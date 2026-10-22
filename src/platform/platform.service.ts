@@ -6,10 +6,11 @@ import { Env, ENV } from '../config/env';
 import { AuthUser } from '../common/decorators';
 import { oid } from '../common/db/objectid';
 import { ProvisioningRegistry } from '../common/provisioning.registry';
-import { escapeRegex } from '../common/utils/pagination';
+import { escapeRegex, defined } from '../common/utils/pagination';
 import { AuditService } from '../audit/audit.service';
 import { AuthContextService } from '../auth/auth-context.service';
 import { AuthService } from '../auth/auth.service';
+import { cleanBranding } from './branding.util';
 import { starterRolePlan } from '../org/role-templates';
 import { Role, User } from '../org/org.schemas';
 import { Enterprise, SuperAdmin } from './enterprise.schema';
@@ -185,18 +186,23 @@ export class PlatformService {
   async getOwn(eid: string) {
     const ent = await this.enterprises.findById(oid(eid));
     if (!ent) throw new NotFoundException();
-    return ent;
+    return this.withCleanBranding(ent);
+  }
+
+  private withCleanBranding(ent: any) {
+    const o = ent.toJSON();
+    return { ...o, branding: cleanBranding(o.branding) };
   }
 
   async updateOwn(eid: string, dto: UpdateOwnSettingsDto, actor: AuthUser) {
     const ent = await this.enterprises.findById(oid(eid));
     if (!ent) throw new NotFoundException();
     const { settings, branding, ...flat } = dto;
-    Object.assign(ent, flat);
+    Object.assign(ent, defined(flat));
     if (settings) ent.settings = { ...(ent.settings as any).toObject?.() ?? ent.settings, ...settings } as any;
-    if (branding) ent.branding = { ...(ent.branding as any).toObject?.() ?? ent.branding, ...branding } as any;
+    if (branding) ent.branding = { ...(ent.branding as any).toObject?.() ?? ent.branding, ...cleanBranding(branding) } as any;
     await ent.save();
     this.audit.record(actor, 'enterprise.settings_updated', 'enterprise', ent._id);
-    return ent;
+    return this.withCleanBranding(ent);
   }
 }

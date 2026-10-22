@@ -5,7 +5,7 @@ import { AuthUser } from '../common/decorators';
 import { eq, oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { TxService } from '../common/tx.service';
-import { escapeRegex } from '../common/utils/pagination';
+import { escapeRegex, defined } from '../common/utils/pagination';
 import { r2, r4 } from '../common/utils/num';
 import { AuditService } from '../audit/audit.service';
 import { CatalogService } from '../inventory/catalog.service';
@@ -187,7 +187,7 @@ export class ProcurementService {
     const q = pr.lines.find((l) => String(l._id) === lineId)?.quotes.find((x) => String(x._id) === quoteId);
     if (!q) throw new NotFoundException('Quote not found');
     if (q.allocation && q.allocation.status !== 'unapproved') throw new BadRequestException('Un-approve the allocation before changing this quote');
-    Object.assign(q, dto);
+    Object.assign(q, defined(dto));
     await pr.save();
     return this.getPr(eid, prId);
   }

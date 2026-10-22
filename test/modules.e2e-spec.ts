@@ -192,4 +192,18 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect((await a.post('/roles/starter').expect(201)).body.created).toEqual([]);
     expect((await roles()).length).toBe(after.length);
   });
+
+  it('stores the logo as a bare file key and never keeps an access token', async () => {
+    const { adminToken } = await h.createEnterprise('Brand Ltd', ['projects'], 'admin@brand.test');
+    const a = h.api(adminToken);
+    const link = '/api/v1/files?key=abc123%2Fbranding%2Fu1%2Flogo.png&access_token=eyJ.secret.token';
+    const saved = (await a.patch('/enterprise', { branding: { logoUrl: link, primaryColor: '#112233' } }).expect(200)).body;
+    expect(saved.branding.logoUrl).toBe('abc123/branding/u1/logo.png');
+    expect(JSON.stringify(saved)).not.toContain('access_token');
+    expect((await a.get('/enterprise').expect(200)).body.branding.logoUrl).toBe('abc123/branding/u1/logo.png');
+    const boot = (await a.get('/me/bootstrap').expect(200)).body;
+    expect(boot.enterprise.branding).toMatchObject({ logoUrl: 'abc123/branding/u1/logo.png', primaryColor: '#112233' });
+    // an external logo is left alone
+    expect(((await a.patch('/enterprise', { branding: { logoUrl: 'https://cdn.example.com/l.png' } }).expect(200)).body).branding.logoUrl).toBe('https://cdn.example.com/l.png');
+  });
 });
