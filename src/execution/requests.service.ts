@@ -6,6 +6,7 @@ import { eq, oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { TxService } from '../common/tx.service';
 import { r4 } from '../common/utils/num';
+import { historyEntry } from '../common/history';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
@@ -73,6 +74,7 @@ export class ExecRequestsService {
     const req = await this.requests.create({
       enterpriseId: oid(eid), number, projectId: project._id, projectName: project.name, requestedBy: oid(actor.sub),
       lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, qty: l.qty, notes: l.notes, image: l.image ?? null, status: 'created' })),
+      history: [historyEntry(actor, 'created', `Raised request for ${project.name}`, undefined, { lines: dto.lines.map((l) => ({ item: byId.get(l.itemId)!.name, qty: l.qty, unit: byId.get(l.itemId)!.unit })) })],
     });
     await this.notifications.notifyPermission(eid, 'execution.allocate', { type: 'execution.request_created', title: `Site request #${number} from ${project.name}`, body: `${actor.name} asked for ${dto.lines.length} item(s)`, link: `/execution/requests/${req._id}` }, actor.sub);
     await this.notifications.notify(eid, [site.managerId], { type: 'execution.request_created', title: `Site request #${number} from ${project.name}`, body: `${actor.name} asked for ${dto.lines.length} item(s)`, link: `/execution/requests/${req._id}` });
@@ -97,6 +99,9 @@ export class ExecRequestsService {
     const l = this.lineOf(r, lineId);
     if (l.status !== 'created') throw new BadRequestException('Only a line awaiting a decision can be cancelled');
     l.status = 'cancelled';
+    l.cancelledBy = oid(actor.sub);
+    l.cancelledAt = new Date();
+    r.history.push(historyEntry(actor, 'cancelled', `Cancelled ${l.itemName} (${l.qty} ${l.unit})`));
     await r.save();
     return r;
   }
@@ -106,6 +111,7 @@ export class ExecRequestsService {
     const l = this.lineOf(r, lineId);
     if (l.status !== 'created') throw new BadRequestException('This line has already been decided');
     Object.assign(l, { status: 'rejected', rejectionReason: reason, processedBy: oid(actor.sub), processedAt: new Date() });
+    r.history.push(historyEntry(actor, 'rejected', `Rejected ${l.itemName} (${l.qty} ${l.unit})`, reason));
     await r.save();
     await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.line_rejected', title: `${l.itemName} was not approved`, body: reason ?? `Request #${r.number}`, link: `/execution/requests/${r._id}` });
     this.audit.record(actor, 'execution.line_rejected', 'exec_request', r._id, { number: r.number, item: l.itemName });
@@ -161,20 +167,27 @@ export class ExecRequestsService {
         sources.push({ siteId: p._id, siteName: p.name, qty: s.qty });
       }
 
-      const base = { enterpriseId: oid(eid), requestId: r._id, lineId: line._id, requestNumber: r.number, projectId: r.projectId, projectName: r.projectName, itemId: line.itemId, itemName: line.itemName, unit: line.unit, status: 'created' as const };
+      const base = { history: [historyEntry(actor, 'created', 'Allocated from the request')], enterpriseId: oid(eid), requestId: r._id, lineId: line._id, requestNumber: r.number, projectId: r.projectId, projectName: r.projectName, itemId: line.itemId, itemName: line.itemName, unit: line.unit, status: 'created' as const };
       if (store > 0) await this.fulfilments.create([{ ...base, kind: 'store', qty: store }], { session });
       if (local > 0) await this.fulfilments.create([{ ...base, kind: 'local', qty: local }], { session });
       for (const s of sources) await this.fulfilments.create([{ ...base, kind: 'site', qty: s.qty, fromSiteId: s.siteId, fromSiteName: s.siteName }], { session });
       if (buy > 0) {
+        const requesterName = (await this.users.refs([r.requestedBy])).get(String(r.requestedBy))?.name;
         const number = await this.counters.next(oid(eid), 'EXEC_PURCHASE', session);
         const [pur] = await this.purchases.create([{
           enterpriseId: oid(eid), number, type: 'site', itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: buy, requestedBy: r.requestedBy, projectId: r.projectId, projectName: r.projectName,
           requestId: r._id, requestNumber: r.number, vendorId: vendor!._id, vendorName: vendor!.name, status: 'approved', decidedBy: oid(actor.sub), decidedAt: new Date(),
+          history: [
+            historyEntry({ sub: String(r.requestedBy), name: requesterName }, 'created', `Raised from site request #${r.number} for ${r.projectName}`),
+            historyEntry(actor, 'approved', `Approved with ${vendor!.name} as the vendor`),
+          ],
         }], { session });
         await this.fulfilments.create([{ ...base, kind: 'purchase', qty: buy, purchaseId: pur._id }], { session });
       }
       line.allocation = { fromStore: store, localPurchase: local, purchase: buy, vendorId: vendor?._id ?? null, vendorName: vendor?.name, siteToSite: sources };
       Object.assign(line, { status: 'approved', processedBy: oid(actor.sub), processedAt: new Date() });
+      const parts = [store > 0 && `${store} from the store`, ...sources.map((x) => `${x.qty} from ${x.siteName}`), local > 0 && `${local} bought locally`, buy > 0 && `${buy} from ${vendor!.name}`].filter(Boolean);
+      r.history.push(historyEntry(actor, 'approved', `Approved ${total} of ${line.qty} ${line.unit} ${line.itemName}: ${parts.join(', ')}`, undefined, { item: line.itemName, requested: line.qty, store, local, purchase: buy, vendor: vendor?.name, sites: sources.map((x) => ({ site: x.siteName, qty: x.qty })) }));
       await r.save({ session: session ?? undefined });
 
       await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.line_approved', title: `${line.itemName} approved for ${r.projectName}`, body: `Request #${r.number}`, link: `/execution/requests/${r._id}` });
@@ -206,7 +219,10 @@ export class ExecRequestsService {
     f.status = 'dispatched';
     f.dispatchedBy = oid(actor.sub);
     f.dispatchedAt = new Date();
+    const from = f.kind === 'store' ? 'the store' : f.fromSiteName;
+    f.history.push(historyEntry(actor, 'dispatched', `Dispatched ${f.qty} ${f.unit} from ${from}`));
     await f.save();
+    await this.requests.updateOne({ _id: f.requestId }, { $push: { history: historyEntry(actor, 'dispatched', `Dispatched ${f.qty} ${f.unit} ${f.itemName} from ${from}`, undefined, { item: f.itemName, qty: f.qty, from }) } });
     const r = await this.requests.findById(f.requestId).lean();
     await this.notifications.notify(eid, [r?.requestedBy], { type: 'execution.dispatched', title: `${f.itemName} is on its way to ${f.projectName}`, body: `${f.qty} ${f.unit} from ${f.kind === 'store' ? 'the store' : f.fromSiteName}`, link: `/execution/requests/${f.requestId}` });
     this.audit.record(actor, 'execution.dispatched', 'exec_fulfilment', f._id, { qty: f.qty, from: f.kind });
@@ -229,12 +245,28 @@ export class ExecRequestsService {
         if (qty <= 0) return 0;
         if (['store', 'site'].includes(f.kind) && f.status !== 'dispatched' && f.status !== 'received') throw new BadRequestException(`The ${f.kind === 'store' ? 'store' : f.fromSiteName} has not dispatched ${f.itemName} yet`);
         if (f.received + qty > f.qty + 1e-9) throw new BadRequestException(`Only ${r4(f.qty - f.received)} ${f.unit} is still due on that channel`);
-        if (f.kind === 'store') await this.catalog.addStoreStock(eid, f.itemId, -qty, session);
-        if (f.kind === 'site') await this.catalog.addSiteStock(eid, f.fromSiteId!, f.itemId, -qty, session);
+        const ref = { refType: 'exec_request', refId: r._id, refNumber: r.number, actor };
+        const channel = { store: 'the store', site: f.fromSiteName ?? 'another site', local: 'a local purchase', purchase: 'the vendor purchase' }[f.kind];
+        if (f.kind === 'store') {
+          await this.catalog.addStoreStock(eid, f.itemId, -qty, session, { ...ref, type: 'issued_to_site', counterparty: r.projectName });
+          await this.catalog.addSiteStock(eid, r.projectId, f.itemId, qty, session, { ...ref, type: 'receipt_from_store', counterparty: 'Central store' });
+        } else if (f.kind === 'site') {
+          await this.catalog.addSiteStock(eid, f.fromSiteId!, f.itemId, -qty, session, { ...ref, type: 'lent_to_site', counterparty: r.projectName });
+          await this.catalog.addSiteStock(eid, r.projectId, f.itemId, qty, session, { ...ref, type: 'borrowed_from_site', counterparty: f.fromSiteName });
+        } else {
+          await this.catalog.addSiteStock(eid, r.projectId, f.itemId, qty, session, { ...ref, type: f.kind === 'local' ? 'local_purchase' : 'vendor_purchase', counterparty: f.kind === 'local' ? 'Bought locally' : line.allocation?.vendorName });
+        }
         f.received = r4(f.received + qty);
-        f.receipts.push({ at: new Date(), qty });
+        f.receipts.push({ at: new Date(), qty, by: oid(actor.sub), byName: actor.name });
         f.status = f.received >= f.qty - 1e-9 ? 'received' : f.status;
+        f.receivedBy = oid(actor.sub);
+        f.receivedAt = new Date();
+        f.history.push(historyEntry(actor, 'received', `Received ${qty} ${f.unit} from ${channel}${f.status === 'received' ? ' - complete' : ` (${f.received} of ${f.qty})`}`));
         await f.save({ session: session ?? undefined });
+        r.history.push(historyEntry(actor, 'received', `Received ${qty} ${f.unit} ${f.itemName} from ${channel}${f.status === 'received' ? ' - this channel is complete' : ` (${f.received} of ${f.qty})`}`, undefined, { item: f.itemName, qty, channel: f.kind }));
+        if (f.kind === 'purchase' && f.purchaseId && f.status === 'received') {
+          await this.purchases.updateOne({ _id: f.purchaseId }, { $set: { status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date() }, $push: { history: historyEntry(actor, 'received', `Delivered to ${r.projectName}: ${f.qty} ${f.unit}`) } }, { session });
+        }
         return qty;
       };
       const pick = (kind: string, siteId?: string) => fs.find((f) => f.kind === kind && (!siteId || String(f.fromSiteId) === siteId));
@@ -251,8 +283,10 @@ export class ExecRequestsService {
         total += await book(f as any, s.qty);
       }
       if (total <= 0) throw new BadRequestException('Enter what you received');
-      await this.catalog.addSiteStock(eid, r.projectId, line.itemId, total, session);
-      if (fs.every((f) => f.status === 'received')) line.status = 'received';
+      if (fs.every((f) => f.status === 'received')) {
+        line.status = 'received';
+        r.history.push(historyEntry(actor, 'received', `${line.itemName} fully received - line complete`));
+      }
       await r.save({ session: session ?? undefined });
       this.audit.record(actor, 'execution.received', 'exec_request', r._id, { number: r.number, item: line.itemName, qty: total });
       return r;
@@ -275,7 +309,7 @@ export class ExecRequestsService {
     if (q.status) rows = rows.filter((r) => r.status === q.status);
     const page = q.page ?? 1, limit = Math.min(q.limit ?? 30, 100);
     const people = await this.users.refs(rows.map((r) => r.requestedBy));
-    return { items: rows.slice((page - 1) * limit, page * limit).map((r) => ({ ...r, requestedByUser: people.get(String(r.requestedBy)) ?? null })), total: rows.length, page, limit };
+    return { items: rows.slice((page - 1) * limit, page * limit).map((r) => ({ ...r, requestedByUser: people.get(String(r.requestedBy)) ?? null, requestedByName: people.get(String(r.requestedBy))?.name ?? null })), total: rows.length, page, limit };
   }
 
   async detail(eid: string, actor: AuthUser, id: string) {
@@ -286,11 +320,16 @@ export class ExecRequestsService {
       if (!mine) throw new ForbiddenException();
     }
     const fs = await this.fulfilments.find({ enterpriseId: oid(eid), requestId: r._id }).sort({ createdAt: 1 }).lean();
-    const people = await this.users.refs([r.requestedBy, ...r.lines.map((l) => l.processedBy)]);
+    const site = await this.catalog.siteFor(eid, r.projectId);
+    const people = await this.users.refs([r.requestedBy, site?.supervisorId, site?.managerId, ...r.lines.flatMap((l) => [l.processedBy, l.cancelledBy]), ...fs.flatMap((f) => [f.dispatchedBy, f.receivedBy])]);
+    const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     const json: any = r.toJSON();
     return {
-      ...json, status: requestStatus(r.lines), requestedByName: people.get(String(r.requestedBy))?.name,
-      lines: json.lines.map((l: any) => ({ ...l, processedByName: l.processedBy ? people.get(String(l.processedBy))?.name : null, fulfilments: fs.filter((f) => String(f.lineId) === String(l.id)).map((f: any) => ({ ...f, id: String(f._id), _id: undefined })) })),
+      ...json, status: requestStatus(r.lines), requestedByName: nm(r.requestedBy), supervisorName: nm(site?.supervisorId), managerName: nm(site?.managerId),
+      lines: json.lines.map((l: any) => ({
+        ...l, processedByName: nm(l.processedBy), cancelledByName: nm(l.cancelledBy),
+        fulfilments: fs.filter((f) => String(f.lineId) === String(l.id)).map((f: any) => ({ ...f, id: String(f._id), _id: undefined, dispatchedByName: nm(f.dispatchedBy), receivedByName: nm(f.receivedBy) })),
+      })),
     };
   }
 

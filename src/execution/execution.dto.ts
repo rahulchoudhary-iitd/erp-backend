@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
 
 const pos = () => Min(0.0001);
 
@@ -77,6 +77,18 @@ export class ReasonDto {
 export class ReqQuery {
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsString() status?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
+}
+
+export class TxnQuery {
+  @IsOptional() @IsIn(['store', 'site']) scope?: 'store' | 'site';
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsMongoId() itemId?: string;
+  @IsOptional() @IsString() type?: string;
+  @IsOptional() @IsString() q?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) from?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) to?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
 }

@@ -72,6 +72,29 @@ describe('site execution inventory (e2e)', () => {
     expect((await a.get(`/execution/sites/${A}/stock`).expect(200)).body[0].qty).toBe(50);
     expect((await a.get(`/execution/sites/${B}/stock`).expect(200)).body[0].qty).toBe(20); // lent 10
     expect((await a.get('/execution/items').expect(200)).body[0].storeQty).toBe(50); // 70 - the 20 that came from the store
+
+    // the request tells its whole story: who and when, per step
+    expect(d.requestedByName).toBeTruthy();
+    expect(d.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'dispatched', 'dispatched', 'received', 'received', 'received', 'received', 'received', 'received']);
+    expect(d.history.every((h: any) => h.byName && h.at)).toBe(true);
+    expect(d.history[1].label).toContain('20 from the store');
+    expect(d.lines[0].fulfilments.find((f: any) => f.kind === 'store')).toMatchObject({ dispatchedByName: expect.any(String), receivedByName: expect.any(String) });
+    const pur = (await a.get(`/execution/purchases/${id(purchases.items[0])}`).expect(200)).body;
+    expect(pur.status).toBe('received'); // delivered to the site with the request
+    expect(pur.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'received']);
+
+    // stock trail: site A saw every channel arrive, B lent, the store issued
+    const siteA = (await a.get(`/execution/transactions?scope=site&projectId=${A}`).expect(200)).body;
+    expect(siteA.items.map((t: any) => t.type).sort()).toEqual(['borrowed_from_site', 'local_purchase', 'receipt_from_store', 'receipt_from_store', 'vendor_purchase']);
+    expect(siteA.items.reduce((n: number, t: any) => n + t.qtyDelta, 0)).toBe(50);
+    expect(siteA.items[0]).toMatchObject({ siteName: 'Tower A', itemName: 'Cement', refNumber: d.number });
+    const siteB = (await a.get(`/execution/transactions?scope=site&projectId=${B}`).expect(200)).body;
+    expect(siteB.items.map((t: any) => [t.type, t.qtyDelta]).sort()).toEqual([['lent_to_site', -10], ['receipt_from_store', 30]]);
+    const store = (await a.get('/execution/transactions?scope=store').expect(200)).body;
+    expect(store.items.filter((t: any) => t.type === 'opening')).toHaveLength(1);
+    expect(store.items[0].runningQty).toBe(50);
+    expect((await a.get('/execution/transactions?scope=store&type=issued_to_site&q=cement').expect(200)).body.total).toBe(3);
+    expect((await a.get('/execution/transactions?scope=store&q=zzz').expect(200)).body.total).toBe(0);
   });
 
   it('returns to store or vendor and restocks the store through purchasing', async () => {
@@ -117,6 +140,22 @@ describe('site execution inventory (e2e)', () => {
     await a.post(`/execution/purchases/${id(pr)}/receive`).expect(201);
     expect((await a.get('/execution/items').expect(200)).body[0].storeQty).toBe(27);
     await a.post(`/execution/purchases/${id(pr)}/receive`).expect(400); // only once
+
+    const pd = (await a.get(`/execution/purchases/${id(pr)}`).expect(200)).body;
+    expect(pd.history.map((h: any) => h.action)).toEqual(['created', 'quoted', 'vendor_set', 'approved', 'invoice_attached', 'received']);
+    expect(pd).toMatchObject({ decidedByName: expect.any(String), receivedByName: expect.any(String) });
+    expect(pd.invoices[0].uploadedByName).toBeTruthy();
+    const rd = (await a.get(`/execution/returns/${id(ret2)}`).expect(200)).body;
+    expect(rd.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'received']);
+    expect(rd).toMatchObject({ decidedByName: expect.any(String), receivedByName: expect.any(String), finalQty: 2 });
+    const cancelled = (await a.get('/execution/requests').expect(200)).body.items.find((x: any) => id(x) === rid);
+    expect(cancelled.lines[0]).toMatchObject({ status: 'cancelled' });
+    const cd = (await a.get(`/execution/requests/${rid}`).expect(200)).body;
+    expect(cd.lines[0].cancelledByName).toBeTruthy();
+    expect(cd.history.map((h: any) => h.action)).toEqual(['created', 'cancelled']);
+    // the store trail has the restock, the returns and the opening stock
+    const trail = (await a.get('/execution/transactions?scope=store').expect(200)).body.items.map((t: any) => t.type);
+    expect(trail).toEqual(expect.arrayContaining(['opening', 'issued_to_site', 'return_in', 'purchase_receipt']));
   });
 
   it('is unreachable when the module is off', async () => {

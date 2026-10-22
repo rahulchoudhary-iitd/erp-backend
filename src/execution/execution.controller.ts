@@ -6,7 +6,7 @@ import { tableFile } from '../reports/reports.service';
 import { ExecCatalogService } from './catalog.service';
 import {
   AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, CreateExecRequestDto, CreateReturnDto, DecideDto, ExecItemDto, ExecVendorDto, ImportExecItemsDto, InvoiceDto, PurchaseQuery, QuoteDto,
-  RangeQuery, ReasonDto, ReceiveDto, ReceiveReturnDto, ReqQuery, SetVendorDto, StorePurchaseDto, UpdateExecItemDto,
+  RangeQuery, ReasonDto, ReceiveDto, ReceiveReturnDto, ReqQuery, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto,
 } from './execution.dto';
 import { ExecPurchasingService, ExecReturnsService } from './purchasing.service';
 import { ExecReportsService } from './reports.service';
@@ -108,6 +108,12 @@ export class ExecutionController {
     return this.requests.receive(eid, u, id, lineId, b);
   }
 
+  // ---- stock transactions (central store and sites)
+  @Get('transactions') @Perm(...VIEW)
+  transactions(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: TxnQuery) {
+    return this.catalog.transactions(eid, u, q);
+  }
+
   // ---- dispatch queues
   @Get('dispatches') @Perm('execution.request', 'execution.store')
   dispatches(@Eid() eid: string, @CurrentUser() u: AuthUser) {
@@ -135,9 +141,13 @@ export class ExecutionController {
   purchaseQuote(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: QuoteDto) {
     return this.purchasing.addQuote(eid, u, id, b);
   }
+  @Get('purchases/:id') @Perm('execution.procure', 'execution.allocate', 'execution.store', 'execution.view_all')
+  purchaseOne(@Eid() eid: string, @Param('id') id: string) {
+    return this.purchasing.detail(eid, id);
+  }
   @Put('purchases/:id/vendor') @Perm('execution.procure', 'execution.allocate')
-  purchaseVendor(@Eid() eid: string, @Param('id') id: string, @Body() b: SetVendorDto) {
-    return this.purchasing.setVendor(eid, id, b.vendorId);
+  purchaseVendor(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: SetVendorDto) {
+    return this.purchasing.setVendor(eid, u, id, b.vendorId);
   }
   @Post('purchases/:id/decision') @Perm('execution.allocate')
   purchaseDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: DecideDto) {
@@ -156,6 +166,10 @@ export class ExecutionController {
   @Get('returns') @Perm(...VIEW)
   returnList(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('status') status?: string, @Query('projectId') projectId?: string) {
     return this.returns.list(eid, u, { status, projectId });
+  }
+  @Get('returns/:id') @Perm(...VIEW)
+  returnOne(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.returns.detail(eid, u, id);
   }
   @Post('returns') @Perm('execution.request')
   returnCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: CreateReturnDto) {

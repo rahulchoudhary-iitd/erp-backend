@@ -9,7 +9,18 @@ import { r4 } from '../common/utils/num';
 import { AuditService } from '../audit/audit.service';
 import { UsersService } from '../org/users.service';
 import { Project } from '../projects/projects.schemas';
-import { ExecItem, ExecSite, ExecSiteStock, ExecVendor } from './execution.schemas';
+import { ExecItem, ExecSite, ExecSiteStock, ExecStockTxn, ExecVendor } from './execution.schemas';
+
+/** What a stock change is for - written to the transaction trail next to the change itself. */
+export interface TxnCtx {
+  type: string;
+  actor?: Pick<AuthUser, 'sub' | 'name'> | null;
+  refType?: string;
+  refId?: Types.ObjectId | string;
+  refNumber?: number;
+  counterparty?: string;
+  note?: string;
+}
 
 /** Items, vendors, sites and the two kinds of stock (central store, per-site). */
 @Injectable()
@@ -20,6 +31,7 @@ export class ExecCatalogService {
     @InjectModel(ExecSite.name) readonly sites: Model<ExecSite>,
     @InjectModel(ExecSiteStock.name) readonly siteStock: Model<ExecSiteStock>,
     @InjectModel(Project.name) private readonly projects: Model<Project>,
+    @InjectModel(ExecStockTxn.name) readonly txns: Model<ExecStockTxn>,
     private readonly users: UsersService,
     private readonly tx: TxService,
     private readonly audit: AuditService,
@@ -27,8 +39,16 @@ export class ExecCatalogService {
 
   // ---------------------------------------------------------------- stock primitives
 
+  private async trail(eid: string | Types.ObjectId, scope: 'store' | 'site', itemId: Types.ObjectId, projectId: Types.ObjectId | null, delta: number, running: number, ctx: TxnCtx | undefined, session?: ClientSession) {
+    if (!ctx) return;
+    await this.txns.create([{
+      enterpriseId: oid(eid), scope, projectId, itemId, type: ctx.type, qtyDelta: r4(delta), runningQty: r4(running), refType: ctx.refType, refId: ctx.refId ? oid(ctx.refId) : undefined, refNumber: ctx.refNumber,
+      counterparty: ctx.counterparty, by: ctx.actor?.sub ? oid(ctx.actor.sub) : undefined, byName: ctx.actor?.name, note: ctx.note,
+    }], { session });
+  }
+
   /** Atomically changes the central store quantity; a decrease never takes it below zero. */
-  async addStoreStock(eid: string | Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession) {
+  async addStoreStock(eid: string | Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession, ctx?: TxnCtx) {
     const filter: any = { _id: itemId, enterpriseId: oid(eid) };
     if (delta < 0) filter.storeQty = { $gte: -delta - 1e-9 };
     const r = await this.items.findOneAndUpdate(filter, { $inc: { storeQty: r4(delta) } }, { new: true, session });
@@ -37,17 +57,21 @@ export class ExecCatalogService {
       if (!it) throw new NotFoundException('Item not found');
       throw new BadRequestException(`Not enough in the store: ${it.storeQty} ${it.unit} of ${it.name} available`);
     }
+    await this.trail(eid, 'store', itemId, null, delta, r.storeQty, ctx, session);
     return r;
   }
 
   /** Atomically changes what a site holds; a decrease never takes it below zero. */
-  async addSiteStock(eid: string | Types.ObjectId, projectId: Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession) {
+  async addSiteStock(eid: string | Types.ObjectId, projectId: Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession, ctx?: TxnCtx) {
+    let r;
     if (delta < 0) {
-      const r = await this.siteStock.findOneAndUpdate({ enterpriseId: oid(eid), projectId, itemId, qty: { $gte: -delta - 1e-9 } }, { $inc: { qty: r4(delta) } }, { new: true, session });
+      r = await this.siteStock.findOneAndUpdate({ enterpriseId: oid(eid), projectId, itemId, qty: { $gte: -delta - 1e-9 } }, { $inc: { qty: r4(delta) } }, { new: true, session });
       if (!r) throw new BadRequestException('The site does not hold that much of this item');
-      return r;
+    } else {
+      r = await this.siteStock.findOneAndUpdate({ enterpriseId: oid(eid), projectId, itemId }, { $inc: { qty: r4(delta) } }, { upsert: true, new: true, session });
     }
-    return this.siteStock.findOneAndUpdate({ enterpriseId: oid(eid), projectId, itemId }, { $inc: { qty: r4(delta) } }, { upsert: true, new: true, session });
+    await this.trail(eid, 'site', itemId, projectId, delta, r!.qty, ctx, session);
+    return r!;
   }
 
   async siteHolds(eid: string, projectId: Types.ObjectId | string, itemId: Types.ObjectId | string): Promise<number> {
@@ -68,6 +92,7 @@ export class ExecCatalogService {
   async createItem(eid: string, actor: AuthUser, dto: { name: string; unit: string; group?: string; storeQty?: number; reorderLevel?: number }) {
     try {
       const it = await this.items.create({ enterpriseId: oid(eid), name: dto.name, unit: dto.unit, group: dto.group, storeQty: dto.storeQty ?? 0, reorderLevel: dto.reorderLevel ?? null });
+      if (it.storeQty > 0) await this.trail(eid, 'store', it._id, null, it.storeQty, it.storeQty, { type: 'opening', actor, note: 'Opening stock' });
       this.audit.record(actor, 'execution.item_created', 'exec_item', it._id, { name: it.name });
       return it;
     } catch (e: any) {
@@ -91,7 +116,8 @@ export class ExecCatalogService {
     for (const r of rows) {
       const exists = await this.items.exists({ enterpriseId: oid(eid), name: r.name.trim() });
       if (exists || !r.name.trim() || !r.unit?.trim()) { skipped++; continue; }
-      await this.items.create({ enterpriseId: oid(eid), name: r.name.trim(), unit: r.unit.trim(), group: r.group?.trim(), storeQty: Math.max(0, r.qty ?? 0) });
+      const it = await this.items.create({ enterpriseId: oid(eid), name: r.name.trim(), unit: r.unit.trim(), group: r.group?.trim(), storeQty: Math.max(0, r.qty ?? 0) });
+      if (it.storeQty > 0) await this.trail(eid, 'store', it._id, null, it.storeQty, it.storeQty, { type: 'opening', actor, note: 'Opening stock (import)' });
       created++;
     }
     this.audit.record(actor, 'execution.items_imported', 'exec_item', undefined, { created, skipped });
@@ -101,7 +127,7 @@ export class ExecCatalogService {
   /** Counting the store: add or remove stock with a reason (damage, found, correction). */
   async adjustStore(eid: string, actor: AuthUser, id: string, delta: number, reason: string) {
     if (!delta) throw new BadRequestException('Enter a non-zero quantity');
-    const it = await this.addStoreStock(eid, oid(id), delta);
+    const it = await this.addStoreStock(eid, oid(id), delta, undefined, { type: 'adjustment', actor, refType: 'exec_item', refId: id, note: reason });
     this.audit.record(actor, 'execution.store_adjusted', 'exec_item', it._id, { delta, reason });
     return it;
   }
@@ -166,5 +192,39 @@ export class ExecCatalogService {
     const rows = await this.siteStock.find({ enterpriseId: oid(eid), itemId: oid(itemId), qty: { $gt: 0 }, ...(exceptProjectId ? { projectId: { $ne: oid(exceptProjectId) } } : {}) }).lean();
     const ps = new Map((await this.projects.find({ _id: { $in: rows.map((r) => r.projectId) } }).select('name').lean()).map((p) => [String(p._id), p.name]));
     return rows.map((r: any) => ({ siteId: String(r.projectId), name: ps.get(String(r.projectId)), qty: r.qty }));
+  }
+
+  // ---------------------------------------------------------------- transactions
+
+  /**
+   * The stock trail of the central store (scope=store) or of sites (scope=site, optionally one project).
+   * People who are not store / procurement / admin only see the sites they supervise or manage.
+   */
+  async transactions(eid: string, actor: AuthUser, q: { scope?: 'store' | 'site'; projectId?: string; itemId?: string; type?: string; from?: string; to?: string; q?: string; page?: number; limit?: number }) {
+    const filter: any = { enterpriseId: oid(eid) };
+    const seesAll = ['execution.view_all', 'execution.allocate', 'execution.store', 'execution.procure', 'execution.catalog'].some((p) => actor.permissions.has(p));
+    if (q.scope) filter.scope = q.scope;
+    if (q.projectId) filter.projectId = oid(q.projectId);
+    if (!seesAll) {
+      const mine = await this.sites.find({ enterpriseId: oid(eid), $or: [{ supervisorId: oid(actor.sub) }, { managerId: oid(actor.sub) }] }).select('projectId').lean();
+      const ids = mine.map((m) => m.projectId);
+      filter.scope = 'site';
+      filter.projectId = q.projectId ? (ids.some((i) => String(i) === q.projectId) ? oid(q.projectId) : { $in: [] }) : { $in: ids };
+    }
+    if (q.itemId) filter.itemId = oid(q.itemId);
+    if (q.type) filter.type = q.type;
+    if (q.from || q.to) filter.createdAt = { ...(q.from ? { $gte: new Date(`${q.from}T00:00:00.000Z`) } : {}), ...(q.to ? { $lte: new Date(`${q.to}T23:59:59.999Z`) } : {}) };
+    if (q.q) {
+      const ids = await this.items.find({ enterpriseId: oid(eid), name: new RegExp(escapeRegex(q.q), 'i') }).select('_id').limit(500).lean();
+      filter.itemId = { $in: ids.map((i) => i._id) };
+    }
+    const page = q.page ?? 1, limit = Math.min(q.limit ?? 40, 200);
+    const [rows, total] = await Promise.all([this.txns.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.txns.countDocuments(filter)]);
+    const items = new Map((await this.items.find({ _id: { $in: rows.map((r) => r.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
+    const projects = new Map((await this.projects.find({ _id: { $in: rows.map((r) => r.projectId).filter(Boolean) } }).select('name').lean()).map((p) => [String(p._id), p.name]));
+    return {
+      items: rows.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, itemName: items.get(String(r.itemId))?.name, unit: items.get(String(r.itemId))?.unit, siteName: r.projectId ? projects.get(String(r.projectId)) : null })),
+      total, page, limit,
+    };
   }
 }
