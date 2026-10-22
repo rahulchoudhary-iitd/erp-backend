@@ -13,7 +13,7 @@ export class NotificationsController {
     return this.svc.list(u.sub, { unreadOnly: unread === 'true', page: Number(page) || 1, limit: Number(limit) || 30 });
   }
 
-  /** Cheap endpoint the web app polls (every ~30s) - this is how the ERP stays "live" without sockets. */
+  /** Cheap endpoint the web app polls (every ~30s) - this is how the app stays "live" without sockets. */
   @Get('unread-count')
   unread(@CurrentUser() u: AuthUser) {
     return this.svc.unreadCount(u.sub);

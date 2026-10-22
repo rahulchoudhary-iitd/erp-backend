@@ -1,6 +1,6 @@
-# ERP API
+# Plinth API
 
-Multi-tenant, **module-driven** ERP backend. NestJS · MongoDB (Mongoose) · optional Redis · REST only (no sockets, no RPC).
+Plinth: a multi-tenant, **module-driven** ERP backend. NestJS · MongoDB (Mongoose) · optional Redis · REST only (no sockets, no RPC).
 
 A platform **super admin** creates enterprises and chooses which feature modules each one gets. Inside an enterprise, admins
 build roles out of the permissions of the enabled modules. The web app asks `/me/bootstrap` what it may show, so

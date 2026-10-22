@@ -2,7 +2,7 @@
   "name": "erp-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "Multi-tenant, module-driven ERP API (NestJS + MongoDB)",
+  "description": "Plinth – multi-tenant, module-driven ERP API (NestJS + MongoDB)",
   "scripts": {
     "build": "nest build",
     "start": "nest start",

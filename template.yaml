@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: ERP API on AWS Lambda (Function URL + hourly schedule + S3 file storage). Deploy with scripts/deploy-lambda.sh.
+Description: Plinth API on AWS Lambda (Function URL + hourly schedule + S3 file storage). Deploy with scripts/deploy-lambda.sh.
 
 Parameters:
   MongoUri:
@@ -41,7 +41,7 @@ Parameters:
     Default: ''
   MailFrom:
     Type: String
-    Default: 'ERP <no-reply@example.com>'
+    Default: 'Plinth <no-reply@example.com>'
 
 Resources:
   FilesBucket:

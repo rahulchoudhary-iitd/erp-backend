@@ -37,7 +37,7 @@ export function loadEnv(src: NodeJS.ProcessEnv = process.env): Env {
       port: num(src.SMTP_PORT, 587),
       user: src.SMTP_USER || '',
       pass: src.SMTP_PASS || '',
-      from: src.MAIL_FROM || 'ERP <no-reply@example.com>',
+      from: src.MAIL_FROM || 'Plinth <no-reply@example.com>',
     },
     storage: {
       driver: (src.STORAGE_DRIVER as any) === 's3' ? 's3' : 'local',

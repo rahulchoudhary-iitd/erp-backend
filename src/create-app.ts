@@ -17,7 +17,7 @@ export async function createApp() {
   app.enableCors({ origin: env.corsOrigins, credentials: true });
   configureApp(app);
   if (!env.isProd) {
-    const doc = SwaggerModule.createDocument(app, new DocumentBuilder().setTitle('ERP API').setVersion('0.1').addBearerAuth().build());
+    const doc = SwaggerModule.createDocument(app, new DocumentBuilder().setTitle('Plinth API').setVersion('0.1').addBearerAuth().build());
     SwaggerModule.setup('docs', app, doc);
   }
   return app;
