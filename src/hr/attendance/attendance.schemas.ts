@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+import { HistoryEntrySchema } from '../../common/history';
 import { baseOptions } from '../../common/db/schema-utils';
 
 @Schema({ _id: false })
@@ -181,6 +182,9 @@ export class Regularisation {
   @Prop({ type: Types.ObjectId }) decidedBy?: Types.ObjectId;
   @Prop() decidedAt?: Date;
   @Prop() decisionNote?: string;
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop() cancelledAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const RegularisationSchema = SchemaFactory.createForClass(Regularisation);
 RegularisationSchema.index({ enterpriseId: 1, userId: 1, date: 1 });

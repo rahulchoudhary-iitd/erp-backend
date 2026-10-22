@@ -6,6 +6,8 @@ import { oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { addDays, todayIn } from '../common/utils/dates';
 import { r2 } from '../common/utils/num';
+import { historyEntry } from '../common/history';
+import { UsersService } from '../org/users.service';
 import { AuditService } from '../audit/audit.service';
 import { Enterprise } from '../platform/enterprise.schema';
 import { Deliverable, Project } from '../projects/projects.schemas';
@@ -53,6 +55,7 @@ export class BillingService {
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
     private readonly counters: CounterService,
     private readonly audit: AuditService,
+    private readonly users: UsersService,
   ) {}
 
   async list(eid: string, q: { status?: string; projectId?: string; q?: string; page?: number; limit?: number }) {
@@ -70,7 +73,10 @@ export class BillingService {
     const inv = await this.invoices.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!inv) throw new NotFoundException('Invoice not found');
     const ent = await this.enterprises.findById(oid(eid)).lean();
-    return { ...inv.toJSON(), seller: ent ? { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone } : null };
+    const people = await this.users.refs([inv.createdBy, inv.issuedBy, inv.cancelledBy, ...inv.payments.map((p) => p.recordedBy)]);
+    const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
+    const o: any = inv.toJSON();
+    return { ...o, createdByName: nm(inv.createdBy), issuedByName: nm(inv.issuedBy), cancelledByName: nm(inv.cancelledBy), payments: o.payments.map((p: any) => ({ ...p, recordedByName: nm(p.recordedBy) })), seller: ent ? { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone } : null };
   }
 
   /** Deliverables of a project with how much of their cost / price has already been invoiced - to pick lines from. */
@@ -106,6 +112,7 @@ export class BillingService {
       customerName: dto.customerName ?? p.customer?.name ?? 'Customer', customerContact: dto.customerContact ?? p.customer?.contact, customerGstin: dto.customerGstin, customerAddress: dto.customerAddress ?? p.customer?.address,
       taxTreatment: treatment, taxRatePercent: rate, notes: dto.notes, dueDate: dto.dueDate, createdBy: oid(actor.sub),
       ...t, lines: t.lines.map((l) => ({ ...l, deliverableId: l.deliverableId ? oid(l.deliverableId) : null })),
+      history: [historyEntry(actor, 'created', `Drafted an invoice for ${dto.customerName ?? p.customer?.name ?? 'the customer'} on ${p.name}`, dto.notes, { total: t.totalAmount })],
     });
     this.audit.record(actor, 'invoice.created', 'invoice', inv._id, { total: inv.totalAmount });
     return inv;
@@ -121,6 +128,7 @@ export class BillingService {
     const rate = dto.taxRatePercent ?? inv.taxRatePercent;
     const t = computeTotals(lines, treatment, rate);
     Object.assign(inv, { taxTreatment: treatment, taxRatePercent: rate, customerName: dto.customerName ?? inv.customerName, customerContact: dto.customerContact ?? inv.customerContact, customerGstin: dto.customerGstin ?? inv.customerGstin, customerAddress: dto.customerAddress ?? inv.customerAddress, notes: dto.notes ?? inv.notes, dueDate: dto.dueDate ?? inv.dueDate, ...t, lines: t.lines.map((l) => ({ ...l, deliverableId: l.deliverableId ? oid(l.deliverableId) : null })) });
+    inv.history.push(historyEntry(actor, 'edited', `Edited the draft (total now ${inv.totalAmount})`, undefined, { total: inv.totalAmount }));
     await inv.save();
     this.audit.record(actor, 'invoice.updated', 'invoice', inv._id, { total: inv.totalAmount });
     return inv;
@@ -139,6 +147,8 @@ export class BillingService {
     inv.issuedAt = new Date();
     inv.issueDate = todayIn(tz);
     if (!inv.dueDate) inv.dueDate = addDays(inv.issueDate, 15);
+    inv.issuedBy = oid(actor.sub);
+    inv.history.push(historyEntry(actor, 'issued', `Issued as ${inv.invoiceNumber}, due ${inv.dueDate}`, undefined, { total: inv.totalAmount }));
     await inv.save();
     this.audit.record(actor, 'invoice.issued', 'invoice', inv._id, { number: inv.invoiceNumber });
     return inv;
@@ -151,6 +161,8 @@ export class BillingService {
     if (inv.payments.length) throw new BadRequestException('Payments are recorded against this invoice');
     inv.status = 'cancelled';
     inv.cancelledAt = new Date();
+    inv.cancelledBy = oid(actor.sub);
+    inv.history.push(historyEntry(actor, 'cancelled', `Cancelled${inv.invoiceNumber ? ` ${inv.invoiceNumber}` : ' the draft'}`));
     await inv.save();
     this.audit.record(actor, 'invoice.cancelled', 'invoice', inv._id);
     return inv;
@@ -166,6 +178,7 @@ export class BillingService {
     inv.payments.push({ amount: dto.amount, method: dto.method, reference: dto.reference, notes: dto.notes, paidOn: dto.paidOn ?? todayIn(ent?.settings?.timezone || 'Asia/Kolkata'), recordedBy: oid(actor.sub), recordedAt: new Date() } as any);
     inv.paidAmount = r2(inv.paidAmount + dto.amount);
     inv.status = inv.paidAmount >= inv.totalAmount - 0.001 ? 'paid' : 'partially_paid';
+    inv.history.push(historyEntry(actor, 'payment', `Recorded ${dto.amount} by ${dto.method.replace('_', ' ')}${inv.status === 'paid' ? ' - paid in full' : ` - ${r2(inv.totalAmount - inv.paidAmount)} still due`}`, dto.notes, { value: dto.amount, invoiceNo: dto.reference }));
     await inv.save();
     this.audit.record(actor, 'invoice.payment', 'invoice', inv._id, { amount: dto.amount });
     return inv;

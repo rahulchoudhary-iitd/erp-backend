@@ -117,6 +117,11 @@ export class AttendanceController {
     return this.regs.list(eid, u, scope, status);
   }
 
+  @Get('attendance/regularisations/:id') @Perm('attendance.self', 'attendance.approve', 'attendance.view_all')
+  regDetail(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.regs.detail(eid, u, id);
+  }
+
   @Post('attendance/regularisations') @Perm('attendance.self')
   regCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: RegularisationDto) {
     return this.regs.create(eid, u, b);

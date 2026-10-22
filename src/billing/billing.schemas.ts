@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+import { HistoryEntrySchema } from '../common/history';
 import { baseOptions } from '../common/db/schema-utils';
 
 @Schema({ _id: true, toJSON: baseOptions.toJSON })
@@ -58,6 +59,9 @@ export class Invoice {
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
   @Prop() issuedAt?: Date;
   @Prop() cancelledAt?: Date;
+  @Prop({ type: Types.ObjectId }) issuedBy?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const InvoiceSchema = SchemaFactory.createForClass(Invoice);
 InvoiceSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });

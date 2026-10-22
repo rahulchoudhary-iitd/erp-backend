@@ -90,6 +90,9 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 5000, method: 'upi', reference: 'UTR1' }).expect(201);
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 9000, method: 'upi' }).expect(400); // more than balance
     const part = (await a.get(`/billing/invoices/${inv._id ?? inv.id}`).expect(200)).body;
+    expect(part.history.map((h: any) => h.action)).toEqual(['created', 'issued', 'payment']);
+    expect(part).toMatchObject({ createdByName: expect.any(String), issuedByName: expect.any(String) });
+    expect(part.payments[0].recordedByName).toEqual(expect.any(String));
     expect(part.status).toBe('partially_paid');
     expect((await a.get('/billing/receivables').expect(200)).body.total).toBe(7850);
 

@@ -66,6 +66,9 @@ describe('attendance, eSSL push, regularisation and leave (e2e)', () => {
     const inbox = await admin.get('/attendance/regularisations?scope=approvals&status=pending').expect(200);
     expect(inbox.body).toHaveLength(1);
     await admin.post(`/attendance/regularisations/${inbox.body[0].id}/approve`, { note: 'ok' }).expect(201);
+    const rdet = (await admin.get(`/attendance/regularisations/${inbox.body[0].id}`).expect(200)).body;
+    expect(rdet.history.map((h: any) => h.action)).toEqual(['created', 'approved']);
+    expect(rdet).toMatchObject({ user: { name: expect.any(String) }, decidedByName: expect.any(String), punches: expect.any(Array) });
     month = (await asha.get(`/attendance/me?year=${y}&month=${m}`).expect(200)).body;
     expect(dayOf(month, wed)).toMatchObject({ status: 'present', firstIn: '09:30' });
 
