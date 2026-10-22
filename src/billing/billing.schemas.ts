@@ -36,6 +36,8 @@ export class Invoice {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
   @Prop() projectName?: string;
+  /** the business line this invoice belongs to - each line has its own numbering, people and receivables */
+  @Prop({ enum: ['studio', 'furniture', 'execution'], default: 'studio', index: true }) kind: 'studio' | 'furniture' | 'execution';
   @Prop() invoiceNumber?: string;
   @Prop({ enum: ['draft', 'issued', 'partially_paid', 'paid', 'cancelled'], default: 'draft' }) status: 'draft' | 'issued' | 'partially_paid' | 'paid' | 'cancelled';
   @Prop({ required: true }) customerName: string;

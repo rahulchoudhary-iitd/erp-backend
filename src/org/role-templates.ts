@@ -103,7 +103,12 @@ const RAW_TEMPLATES: RoleTemplate[] = [
  * furniture, execution roles execution, and roles that look across the business (accountant) see every line. A plain employee
  * keeps seeing only what is assigned to them.
  */
-export const ROLE_TEMPLATES: RoleTemplate[] = RAW_TEMPLATES.map((t) => {
+const lineOfRole = (name: string) => (name.startsWith('Studio') ? 'studio' : name.startsWith('Furniture') ? 'furniture' : name.startsWith('Execution') ? 'execution' : null);
+
+export const ROLE_TEMPLATES: RoleTemplate[] = RAW_TEMPLATES.map((raw) => {
+  // a line's own roles bill only that line (billing.view -> billing.view_furniture, ...); company-wide roles keep all lines
+  const ln = lineOfRole(raw.name);
+  const t = ln ? { ...raw, permissions: raw.permissions.map((p) => (p === 'billing.view' || p === 'billing.manage' ? `${p}_${ln}` : p)) } : raw;
   if (!t.permissions.some((p) => p === 'projects.view_all' || p === 'projects.view_assigned') || t.name === 'Employee') return t;
   const view = t.name.startsWith('Studio') ? 'deliverables.view_studio' : t.name.startsWith('Furniture') ? 'deliverables.view_furniture' : t.name.startsWith('Execution') ? 'deliverables.view_execution' : 'deliverables.view_all_lines';
   return { ...t, permissions: t.permissions.includes(view) ? t.permissions : [...t.permissions, view] };

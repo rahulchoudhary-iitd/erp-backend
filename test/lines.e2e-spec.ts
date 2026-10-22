@@ -137,4 +137,50 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     await a.post('/project-setup/templates').send({ name: 'T1', kind: 'execution', trackerTemplateId: ts.id ?? ts._id, items: [] }).expect(400);
     await a.post('/project-setup/templates').send({ name: 'T2', kind: 'furniture', trackerTemplateId: tf.id ?? tf._id, items: [] }).expect(201);
   });
+
+  it('invoices are separate per business line: numbering, people and receivables', async () => {
+    const { adminToken } = await h.createEnterprise('Inv Co', ['projects', 'inventory', 'execution', 'billing'], 'admin@inv.test');
+    const admin = h.api(adminToken);
+    const id2 = (x: any) => x.id ?? x._id;
+    const person = async (name: string, permissions: string[]) => {
+      const role = (await admin.post('/roles', { name: `${name} role`, description: name, permissions: ['projects.view_all', ...permissions] }).expect(201)).body;
+      const email = `${name.toLowerCase()}@inv.test`;
+      const c = await admin.post('/users', { name, email, roleId: id2(role) }).expect(201);
+      await h.http().post('/api/v1/auth/set-password').send({ token: new URL(c.body.setPasswordUrl).searchParams.get('token')!, password: 'password-12345' }).expect(200);
+      return h.api(await h.login(email, 'password-12345'));
+    };
+    const studioAcc = await person('Sam', ['billing.manage_studio', 'billing.payments', 'deliverables.manage_studio']);
+    const furnAcc = await person('Faye', ['billing.manage_furniture', 'billing.payments', 'deliverables.manage_furniture']);
+    const pid = id2((await admin.post('/projects', { name: 'Villa' }).expect(201)).body);
+    const sd = id2((await admin.post(`/projects/${pid}/deliverables`, { name: 'Concept', kind: 'studio' }).expect(201)).body);
+    const fd = id2((await admin.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe', kind: 'furniture' }).expect(201)).body);
+    const line = (deliverableId: string) => ({ description: 'Work', qty: 1, unitPrice: 1000, deliverableId });
+
+    // each line bills only its own deliverables
+    await studioAcc.post('/billing/invoices', { projectId: pid, kind: 'studio', lines: [line(fd)] }).expect(400);
+    await studioAcc.post('/billing/invoices', { projectId: pid, kind: 'furniture', lines: [line(fd)] }).expect(403);
+    const si = (await studioAcc.post('/billing/invoices', { projectId: pid, kind: 'studio', customerName: 'Acme', lines: [line(sd)] }).expect(201)).body;
+    const fi = (await furnAcc.post('/billing/invoices', { projectId: pid, kind: 'furniture', customerName: 'Acme', lines: [line(fd)] }).expect(201)).body;
+    expect(si.kind).toBe('studio');
+    expect(fi.kind).toBe('furniture');
+
+    // separate number series
+    const s1 = (await studioAcc.post(`/billing/invoices/${id2(si)}/issue`).expect(201)).body;
+    const f1 = (await furnAcc.post(`/billing/invoices/${id2(fi)}/issue`).expect(201)).body;
+    expect(s1.invoiceNumber).toBe('INV-STU-00001');
+    expect(f1.invoiceNumber).toBe('INV-FUR-00001');
+
+    // each person sees and acts on their own line only
+    expect((await studioAcc.get('/billing/invoices').expect(200)).body.items.map((i: any) => i.kind)).toEqual(['studio']);
+    await studioAcc.get(`/billing/invoices/${id2(fi)}`).expect(403);
+    await studioAcc.post(`/billing/invoices/${id2(fi)}/payments`, { amount: 100, method: 'cash' }).expect(403);
+    await furnAcc.post(`/billing/invoices/${id2(fi)}/payments`, { amount: 500, method: 'cash' }).expect(201);
+    expect((await studioAcc.get('/billing/receivables').expect(200)).body.total).toBe(1180);
+    expect((await furnAcc.get('/billing/receivables').expect(200)).body.total).toBe(680);
+    const all = (await admin.get('/billing/invoices').expect(200)).body;
+    expect(all.counts).toEqual({ studio: 1, furniture: 1, execution: 0 });
+    expect((await admin.get('/billing/receivables').expect(200)).body.total).toBe(1860);
+    expect((await admin.get('/billing/receivables?kind=furniture').expect(200)).body.total).toBe(680);
+    expect((await admin.get(`/billing/billable/${pid}?kind=furniture`).expect(200)).body.deliverables.map((d: any) => d.name)).toEqual(['Wardrobe']);
+  });
 });

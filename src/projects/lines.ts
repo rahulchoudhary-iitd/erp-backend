@@ -13,6 +13,9 @@ export const LINES: Array<{ key: LineKey; label: string; module: string; perm: s
   { key: 'execution', label: 'Execution', module: 'execution', perm: 'deliverables.manage_execution', view: 'deliverables.view_execution' },
 ];
 
+/** short code used in invoice numbers, e.g. INV-FUR-00001 */
+export const LINE_CODE: Record<LineKey, string> = { studio: 'STU', furniture: 'FUR', execution: 'EXE' };
+
 export const LINE_KEYS = LINES.map((l) => l.key) as LineKey[];
 export const MANAGE_ALL = 'deliverables.manage';
 export const VIEW_ALL_LINES = 'deliverables.view_all_lines';
@@ -43,8 +46,23 @@ export function viewableLines(actor: AuthUser): LineKey[] {
   return LINE_KEYS.filter((k) => canViewLine(actor, k));
 }
 
+/** Invoices are kept separately per business line: can this person see / create invoices of that line? */
+export function canBillView(actor: AuthUser, k: LineKey) {
+  const p = actor.permissions;
+  return lineEnabled(actor, k) && (p.has('billing.view') || p.has('billing.manage') || p.has(`billing.view_${k}`) || p.has(`billing.manage_${k}`));
+}
+export function canBillManage(actor: AuthUser, k: LineKey) {
+  const p = actor.permissions;
+  return lineEnabled(actor, k) && (p.has('billing.manage') || p.has(`billing.manage_${k}`));
+}
+export const billViewableLines = (actor: AuthUser) => LINE_KEYS.filter((k) => canBillView(actor, k));
+export const billManageableLines = (actor: AuthUser) => LINE_KEYS.filter((k) => canBillManage(actor, k));
+
 export function manageableLines(actor: AuthUser): LineKey[] {
   return LINE_KEYS.filter((k) => canManageLine(actor, k));
 }
 
 export const lineLabel = (k: string) => LINES.find((l) => l.key === k)?.label ?? k;
+
+export const ANY_BILL_VIEW = ['billing.view', 'billing.manage', ...LINE_KEYS.flatMap((k) => [`billing.view_${k}`, `billing.manage_${k}`])];
+export const ANY_BILL_MANAGE = ['billing.manage', ...LINE_KEYS.map((k) => `billing.manage_${k}`)];

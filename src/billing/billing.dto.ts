@@ -13,6 +13,7 @@ export class InvoiceLineDto {
 
 export class CreateInvoiceDto {
   @IsMongoId() projectId: string;
+  @IsOptional() @IsIn(['studio', 'furniture', 'execution']) kind?: 'studio' | 'furniture' | 'execution';
   @IsOptional() @IsString() customerName?: string;
   @IsOptional() @IsString() customerContact?: string;
   @IsOptional() @IsString() customerGstin?: string;
@@ -45,6 +46,7 @@ export class PaymentDto {
 }
 
 export class InvoiceQuery extends PageQuery {
+  @IsOptional() @IsIn(['studio', 'furniture', 'execution']) kind?: 'studio' | 'furniture' | 'execution';
   @IsOptional() @IsString() status?: string;
   @IsOptional() @IsMongoId() projectId?: string;
 }

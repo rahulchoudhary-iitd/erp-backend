@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { AuthUser } from '../common/decorators';
@@ -11,6 +11,7 @@ import { UsersService } from '../org/users.service';
 import { AuditService } from '../audit/audit.service';
 import { Enterprise } from '../platform/enterprise.schema';
 import { Deliverable, Project } from '../projects/projects.schemas';
+import { LINE_CODE, LINE_KEYS, LineKey, billManageableLines, billViewableLines, canBillManage, canBillView, lineLabel } from '../projects/lines';
 import { Invoice } from './billing.schemas';
 
 interface LineIn {
@@ -48,6 +49,13 @@ export function computeTotals(lines: LineIn[], treatment: 'intra_state' | 'inter
 
 @Injectable()
 export class BillingService {
+  private assertView(actor: AuthUser, kind: LineKey) {
+    if (!canBillView(actor, kind)) throw new ForbiddenException(`You do not have access to ${lineLabel(kind)} invoices`);
+  }
+  private assertManage(actor: AuthUser, kind: LineKey) {
+    if (!canBillManage(actor, kind)) throw new ForbiddenException(`You cannot create or change ${lineLabel(kind)} invoices`);
+  }
+
   constructor(
     @InjectModel(Invoice.name) private readonly invoices: Model<Invoice>,
     @InjectModel(Project.name) private readonly projects: Model<Project>,
@@ -58,34 +66,42 @@ export class BillingService {
     private readonly users: UsersService,
   ) {}
 
-  async list(eid: string, q: { status?: string; projectId?: string; q?: string; page?: number; limit?: number }) {
-    const filter: any = { enterpriseId: oid(eid) };
-    if (q.status) filter.status = q.status;
-    if (q.projectId) filter.projectId = oid(q.projectId);
-    if (q.q) filter.$or = [{ customerName: new RegExp(q.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }, { invoiceNumber: new RegExp(q.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }];
+  async list(eid: string, actor: AuthUser, q: { kind?: string; status?: string; projectId?: string; q?: string; page?: number; limit?: number }) {
+    const visible = billViewableLines(actor);
+    const base: any = { enterpriseId: oid(eid), kind: { $in: visible } };
+    if (q.status) base.status = q.status;
+    if (q.projectId) base.projectId = oid(q.projectId);
+    if (q.q) base.$or = [{ customerName: new RegExp(q.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }, { invoiceNumber: new RegExp(q.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }];
+    const filter = q.kind ? { ...base, kind: visible.includes(q.kind as LineKey) ? q.kind : { $in: [] } } : base;
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
-    const [items, total] = await Promise.all([this.invoices.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit), this.invoices.countDocuments(filter)]);
-    return { items, total, page, limit };
+    const [items, total, counts] = await Promise.all([this.invoices.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit), this.invoices.countDocuments(filter), this.invoices.aggregate([{ $match: base }, { $group: { _id: '$kind', n: { $sum: 1 } } }])]);
+    return {
+      items, total, page, limit,
+      counts: Object.fromEntries(visible.map((k) => [k, counts.find((c: any) => c._id === k)?.n ?? 0])),
+      lines: LINE_KEYS.filter((k) => visible.includes(k)).map((k) => ({ key: k, label: lineLabel(k), canManage: canBillManage(actor, k) })),
+    };
   }
 
-  async get(eid: string, id: string) {
+  async get(eid: string, actor: AuthUser, id: string) {
     const inv = await this.invoices.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!inv) throw new NotFoundException('Invoice not found');
+    this.assertView(actor, inv.kind ?? 'studio');
     const ent = await this.enterprises.findById(oid(eid)).lean();
     const people = await this.users.refs([inv.createdBy, inv.issuedBy, inv.cancelledBy, ...inv.payments.map((p) => p.recordedBy)]);
     const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     const o: any = inv.toJSON();
-    return { ...o, createdByName: nm(inv.createdBy), issuedByName: nm(inv.issuedBy), cancelledByName: nm(inv.cancelledBy), payments: o.payments.map((p: any) => ({ ...p, recordedByName: nm(p.recordedBy) })), seller: ent ? { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone } : null };
+    return { ...o, canManage: canBillManage(actor, inv.kind ?? 'studio'), createdByName: nm(inv.createdBy), issuedByName: nm(inv.issuedBy), cancelledByName: nm(inv.cancelledBy), payments: o.payments.map((p: any) => ({ ...p, recordedByName: nm(p.recordedBy) })), seller: ent ? { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone } : null };
   }
 
   /** Deliverables of a project with how much of their cost / price has already been invoiced - to pick lines from. */
-  async billable(eid: string, projectId: string) {
+  async billable(eid: string, actor: AuthUser, projectId: string, kind: LineKey = 'studio') {
+    this.assertView(actor, kind);
     const p = await this.projects.findOne({ _id: oid(projectId), enterpriseId: oid(eid) }).lean();
     if (!p) throw new NotFoundException('Project not found');
-    const ds = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true } }).select('name materialCost laborCost totalCost').sort({ order: 1 }).lean();
+    const ds = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true }, kind }).select('name materialCost laborCost totalCost').sort({ order: 1 }).lean();
     const invoiced = await this.invoices.aggregate([
-      { $match: { enterpriseId: oid(eid), projectId: p._id, status: { $ne: 'cancelled' } } },
+      { $match: { enterpriseId: oid(eid), projectId: p._id, kind, status: { $ne: 'cancelled' } } },
       { $unwind: '$lines' },
       { $match: { 'lines.deliverableId': { $ne: null } } },
       { $group: { _id: '$lines.deliverableId', amount: { $sum: '$lines.lineTotal' } } },
@@ -94,25 +110,28 @@ export class BillingService {
     return { project: { id: String(p._id), name: p.name, customer: p.customer }, deliverables: ds.map((d: any) => ({ id: String(d._id), name: d.name, materialCost: d.materialCost, laborCost: d.laborCost, totalCost: d.totalCost, invoicedAmount: m.get(String(d._id)) ?? 0 })) };
   }
 
-  private async validateLines(eid: string, projectId: any, lines: LineIn[]) {
+  private async validateLines(eid: string, projectId: any, lines: LineIn[], kind: LineKey) {
     const ids = [...new Set(lines.map((l) => l.deliverableId).filter(Boolean) as string[])];
     if (ids.length && (await this.deliverables.countDocuments({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid), projectId })) !== ids.length) throw new BadRequestException('Some deliverables do not belong to this project');
+    if (ids.length && (await this.deliverables.countDocuments({ _id: { $in: ids.map(oid) }, kind })) !== ids.length) throw new BadRequestException(`A ${lineLabel(kind).toLowerCase()} invoice can only bill ${lineLabel(kind).toLowerCase()} deliverables`);
   }
 
   async create(eid: string, actor: AuthUser, dto: any) {
     const p = await this.projects.findOne({ _id: oid(dto.projectId), enterpriseId: oid(eid) });
     if (!p) throw new NotFoundException('Project not found');
-    await this.validateLines(eid, p._id, dto.lines);
+    const kind: LineKey = dto.kind ?? billManageableLines(actor)[0] ?? 'studio';
+    this.assertManage(actor, kind);
+    await this.validateLines(eid, p._id, dto.lines, kind);
     const ent = await this.enterprises.findById(oid(eid)).lean();
     const rate = dto.taxRatePercent ?? ent?.settings?.defaultTaxPercent ?? 18;
     const treatment = dto.taxTreatment ?? 'intra_state';
     const t = computeTotals(dto.lines, treatment, rate);
     const inv = await this.invoices.create({
-      enterpriseId: oid(eid), projectId: p._id, projectName: p.name,
+      enterpriseId: oid(eid), projectId: p._id, projectName: p.name, kind,
       customerName: dto.customerName ?? p.customer?.name ?? 'Customer', customerContact: dto.customerContact ?? p.customer?.contact, customerGstin: dto.customerGstin, customerAddress: dto.customerAddress ?? p.customer?.address,
       taxTreatment: treatment, taxRatePercent: rate, notes: dto.notes, dueDate: dto.dueDate, createdBy: oid(actor.sub),
       ...t, lines: t.lines.map((l) => ({ ...l, deliverableId: l.deliverableId ? oid(l.deliverableId) : null })),
-      history: [historyEntry(actor, 'created', `Drafted an invoice for ${dto.customerName ?? p.customer?.name ?? 'the customer'} on ${p.name}`, dto.notes, { total: t.totalAmount })],
+      history: [historyEntry(actor, 'created', `Drafted a ${lineLabel(kind).toLowerCase()} invoice for ${dto.customerName ?? p.customer?.name ?? 'the customer'} on ${p.name}`, dto.notes, { total: t.totalAmount })],
     });
     this.audit.record(actor, 'invoice.created', 'invoice', inv._id, { total: inv.totalAmount });
     return inv;
@@ -121,9 +140,10 @@ export class BillingService {
   async update(eid: string, actor: AuthUser, id: string, dto: any) {
     const inv = await this.invoices.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!inv) throw new NotFoundException('Invoice not found');
+    this.assertManage(actor, inv.kind ?? 'studio');
     if (inv.status !== 'draft') throw new BadRequestException('Only a draft invoice can be edited');
     const lines = dto.lines ?? inv.lines.map((l) => ({ description: l.description, hsn: l.hsn, qty: l.qty, unitPrice: l.unitPrice, taxPercent: l.taxPercent, deliverableId: l.deliverableId ? String(l.deliverableId) : null }));
-    await this.validateLines(eid, inv.projectId, lines);
+    await this.validateLines(eid, inv.projectId, lines, inv.kind ?? 'studio');
     const treatment = dto.taxTreatment ?? inv.taxTreatment;
     const rate = dto.taxRatePercent ?? inv.taxRatePercent;
     const t = computeTotals(lines, treatment, rate);
@@ -137,12 +157,15 @@ export class BillingService {
   async issue(eid: string, actor: AuthUser, id: string) {
     const inv = await this.invoices.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!inv) throw new NotFoundException('Invoice not found');
+    this.assertManage(actor, inv.kind ?? 'studio');
     if (inv.status !== 'draft') throw new BadRequestException('Only a draft invoice can be issued');
     if (!inv.lines.length) throw new BadRequestException('Add at least one line');
     const ent = await this.enterprises.findById(oid(eid)).lean();
-    const n = await this.counters.next(oid(eid), 'INVOICE');
+    const kind: LineKey = inv.kind ?? 'studio';
+    // each line has its own series; studio keeps the original counter so numbering carries on
+    const n = await this.counters.next(oid(eid), kind === 'studio' ? 'INVOICE' : `INVOICE_${kind.toUpperCase()}`);
     const tz = ent?.settings?.timezone || 'Asia/Kolkata';
-    inv.invoiceNumber = `${ent?.settings?.invoicePrefix || 'INV'}-${String(n).padStart(5, '0')}`;
+    inv.invoiceNumber = `${ent?.settings?.invoicePrefix || 'INV'}-${LINE_CODE[kind]}-${String(n).padStart(5, '0')}`;
     inv.status = 'issued';
     inv.issuedAt = new Date();
     inv.issueDate = todayIn(tz);
@@ -157,6 +180,7 @@ export class BillingService {
   async cancel(eid: string, actor: AuthUser, id: string) {
     const inv = await this.invoices.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!inv) throw new NotFoundException('Invoice not found');
+    this.assertManage(actor, inv.kind ?? 'studio');
     if (inv.status === 'cancelled') throw new BadRequestException('Already cancelled');
     if (inv.payments.length) throw new BadRequestException('Payments are recorded against this invoice');
     inv.status = 'cancelled';
@@ -171,6 +195,7 @@ export class BillingService {
   async pay(eid: string, actor: AuthUser, id: string, dto: { amount: number; method: string; reference?: string; notes?: string; paidOn?: string }) {
     const inv = await this.invoices.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!inv) throw new NotFoundException('Invoice not found');
+    this.assertView(actor, inv.kind ?? 'studio');
     if (!['issued', 'partially_paid'].includes(inv.status)) throw new BadRequestException('Payments can only be recorded against an issued invoice');
     const remaining = r2(inv.totalAmount - inv.paidAmount);
     if (dto.amount > remaining + 0.001) throw new BadRequestException(`Cannot record more than the balance (${remaining.toFixed(2)})`);
@@ -185,10 +210,11 @@ export class BillingService {
   }
 
   /** Receivables with ageing buckets. */
-  async receivables(eid: string) {
+  async receivables(eid: string, actor: AuthUser, kind?: string) {
+    const visible = billViewableLines(actor);
     const ent = await this.enterprises.findById(oid(eid)).lean();
     const today = todayIn(ent?.settings?.timezone || 'Asia/Kolkata');
-    const open = await this.invoices.find({ enterpriseId: oid(eid), status: { $in: ['issued', 'partially_paid'] } }).lean();
+    const open = await this.invoices.find({ enterpriseId: oid(eid), kind: kind && visible.includes(kind as LineKey) ? kind : { $in: visible }, status: { $in: ['issued', 'partially_paid'] } }).lean();
     const buckets = { current: 0, d1_30: 0, d31_60: 0, d61_plus: 0 };
     const byCustomer = new Map<string, number>();
     let total = 0;

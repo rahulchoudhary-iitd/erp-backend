@@ -13,7 +13,7 @@ import { LeaveRequest } from '../hr/leave/leave.schemas';
 import { Regularisation } from '../hr/attendance/attendance.schemas';
 import { InventoryItem, MaterialRequest, StockAdjustment, StockBalance, StockReturn } from '../inventory/inventory.schemas';
 import { ExecRequest } from '../execution/execution.schemas';
-import { LINES, canManageLine, canViewLine } from '../projects/lines';
+import { LINES, billViewableLines, canManageLine, canViewLine } from '../projects/lines';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { TimeEntry } from '../timetracking/time.schemas';
@@ -102,8 +102,8 @@ export class DashboardService {
       return { value: r2(bal.reduce((a, b) => a + b.value, 0)), lowCount: low.length, low: low.slice(0, 5).map((i) => ({ id: String(i._id), name: i.name, qty: q.get(String(i._id))?.qty ?? 0, reorderLevel: i.reorderLevel })) };
     });
     if (has('procurement') && can('procurement.view')) add('openPurchaseOrders', () => this.pos.countDocuments({ enterpriseId: E, status: { $in: ['approved', 'partially_received'] } }));
-    if (has('billing') && can('billing.view')) add('receivables', async () => {
-      const open = await this.invoices.find({ enterpriseId: E, status: { $in: ['issued', 'partially_paid'] } }).select('totalAmount paidAmount dueDate').lean();
+    if (has('billing') && billViewableLines(u).length) add('receivables', async () => {
+      const open = await this.invoices.find({ enterpriseId: E, kind: { $in: billViewableLines(u) }, status: { $in: ['issued', 'partially_paid'] } }).select('totalAmount paidAmount dueDate').lean();
       const due = open.reduce((a, i) => a + i.totalAmount - i.paidAmount, 0);
       const overdue = open.filter((i) => i.dueDate && i.dueDate < today).reduce((a, i) => a + i.totalAmount - i.paidAmount, 0);
       return { open: open.length, due: r2(due), overdue: r2(overdue) };

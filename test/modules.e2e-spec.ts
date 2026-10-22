@@ -82,11 +82,11 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(dcost.labourByStage.length).toBeGreaterThan(0);
 
     // billing: GST split, numbering, payments
-    const inv = (await a.post('/billing/invoices', { projectId: pid, taxTreatment: 'intra_state', taxRatePercent: 18, lines: [{ description: 'Wardrobe', qty: 2, unitPrice: 5000, deliverableId: dlId }, { description: 'Transport', qty: 1, unitPrice: 1000, taxPercent: 5 }] }).expect(201)).body;
+    const inv = (await a.post('/billing/invoices', { projectId: pid, kind: 'furniture', taxTreatment: 'intra_state', taxRatePercent: 18, lines: [{ description: 'Wardrobe', qty: 2, unitPrice: 5000, deliverableId: dlId }, { description: 'Transport', qty: 1, unitPrice: 1000, taxPercent: 5 }] }).expect(201)).body;
     expect(inv).toMatchObject({ subtotal: 11000, totalTax: 1850, cgst: 925, sgst: 925, igst: 0, totalAmount: 12850, status: 'draft' });
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 10, method: 'cash' }).expect(400); // not issued
     const issued = (await a.post(`/billing/invoices/${inv._id ?? inv.id}/issue`).expect(201)).body;
-    expect(issued.invoiceNumber).toBe('INV-00001');
+    expect(issued.invoiceNumber).toBe('INV-FUR-00001');
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 5000, method: 'upi', reference: 'UTR1' }).expect(201);
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 9000, method: 'upi' }).expect(400); // more than balance
     const part = (await a.get(`/billing/invoices/${inv._id ?? inv.id}`).expect(200)).body;
