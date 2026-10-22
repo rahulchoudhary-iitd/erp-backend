@@ -1,3 +1,4 @@
+import { defined } from '../common/utils/pagination';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
@@ -51,7 +52,7 @@ export class TemplatesService {
   async save(eid: string, id: string | null, dto: any, actor: AuthUser) {
     this.validateItems(dto.items ?? []);
     if (id) {
-      const t = await this.templates.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, dto, { new: true });
+      const t = await this.templates.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, defined(dto), { new: true });
       if (!t) throw new NotFoundException('Template not found');
       this.audit.record(actor, 'project_template.updated', 'project_template', t._id);
       return t;
@@ -71,7 +72,7 @@ export class TemplatesService {
     if (await this.templates.exists({ enterpriseId: oid(eid), name: t.name })) throw new ConflictException('This template is already installed');
     // a project template can come with its own tracker; install that too (or reuse it) and link the two
     const tracker = t.trackerKey ? await this.ensureLibraryTracker(eid, t.trackerKey) : null;
-    return this.save(eid, null, { name: t.name, description: t.description, items: t.items.map((i) => ({ ...i })), ...(tracker ? { trackerTemplateId: String(tracker._id) } : {}) }, actor);
+    return this.save(eid, null, { name: t.name, description: t.description, kind: t.kind, items: t.items.map((i) => ({ ...i })), ...(tracker ? { trackerTemplateId: String(tracker._id) } : {}) }, actor);
   }
 
   trackerLibrary() {
@@ -105,6 +106,7 @@ export class TemplatesService {
   async instantiate(eid: string, actor: AuthUser, templateId: string, dto: any) {
     const t = await this.templates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) });
     if (!t) throw new NotFoundException('Template not found');
+    if (t.items.length) this.svc.assertCanManage(actor, t.kind ?? 'studio'); // the new project gets this line's deliverables
     const project = await this.svc.create(eid, actor, { ...dto, workflowId: dto.workflowId ?? t.workflowId?.toString() });
     await this.addItems(eid, actor, project, t);
     if (t.trackerTemplateId) await this.applyTrackerTemplate(eid, String(project._id), String(t.trackerTemplateId), actor).catch(() => undefined);
@@ -118,6 +120,7 @@ export class TemplatesService {
   async applyToProject(eid: string, actor: AuthUser, projectId: string, templateId: string) {
     const [project, t] = await Promise.all([this.svc.assertProjectAccess(eid, actor, projectId), this.templates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) })]);
     if (!t) throw new NotFoundException('Template not found');
+    this.svc.assertCanManage(actor, t.kind ?? 'studio');
     const r = await this.addItems(eid, actor, project, t);
     let tracker = false;
     if (t.trackerTemplateId) {
@@ -130,8 +133,10 @@ export class TemplatesService {
   }
 
   private async addItems(eid: string, actor: AuthUser, project: any, t: ProjectTemplate) {
-    const existing = await this.deliverables.find({ enterpriseId: oid(eid), projectId: project._id }).select('name order').lean();
-    const byName = new Map(existing.map((d) => [d.name.trim().toLowerCase(), d._id]));
+    const kind = t.kind ?? 'studio';
+    const existing = await this.deliverables.find({ enterpriseId: oid(eid), projectId: project._id }).select('name order kind').lean();
+    // a name is only a duplicate within the same business line
+    const byName = new Map(existing.filter((d: any) => (d.kind ?? 'studio') === kind).map((d) => [d.name.trim().toLowerCase(), d._id]));
     const wf = await this.svc.workflowFor(eid, project.workflowId);
     const initial = wf.statuses.find((s) => s.category === 'todo')!;
     const start = project.startDate;
@@ -142,7 +147,7 @@ export class TemplatesService {
     if (fresh.length) {
       await this.deliverables.insertMany(
         fresh.map((i, n) => ({
-          _id: ids.get(i.key), enterpriseId: oid(eid), projectId: project._id, name: i.name, description: i.description, tags: i.tags, status: initial.key, statusCategory: initial.category, order: base + n,
+          _id: ids.get(i.key), enterpriseId: oid(eid), projectId: project._id, kind, name: i.name, description: i.description, tags: i.tags, status: initial.key, statusCategory: initial.category, order: base + n,
           dependsOn: i.dependsOn.map((k) => ids.get(k)),
           dueDate: start && i.offsetDays !== undefined && i.offsetDays !== null ? addDays(start, i.offsetDays) : undefined,
           createdBy: oid(actor.sub),

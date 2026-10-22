@@ -936,5 +936,6 @@
    ]
   }
  ],
- "trackerKey": "studio-status-tracker"
+ "trackerKey": "studio-status-tracker",
+ "kind": "studio"
 }

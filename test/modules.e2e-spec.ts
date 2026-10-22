@@ -19,9 +19,9 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     // project + deliverable
     const project = (await a.post('/projects', { name: 'Show flat', customer: { name: 'ACME Homes' }, budget: 100000 }).expect(201)).body;
     const pid = project._id ?? project.id;
-    const dl = (await a.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe' }).expect(201)).body;
+    const dl = (await a.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe', kind: 'furniture' }).expect(201)).body;
     const dlId = dl._id ?? dl.id;
-    const dl2 = (await a.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe finishing', dependsOn: [dlId] }).expect(201)).body;
+    const dl2 = (await a.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe finishing', kind: 'furniture', dependsOn: [dlId] }).expect(201)).body;
     const dl2Id = dl2._id ?? dl2.id;
 
     // dependencies: cannot start finishing before the wardrobe is done; loops are refused

@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { ANY_MANAGE } from './lines';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
-import { CommentDto, DeliverableDto, ProjectDto, ReorderDto, SetStatusDto, TemplateDto, TrackerDto, TrackerTemplateDto, UpdateDeliverableDto, UpdateProjectDto, WorkflowDto } from './projects.dto';
+import { AllDeliverablesQuery, CommentDto, DeliverableDto, ProjectDto, ReorderDto, SetStatusDto, TemplateDto, TrackerDto, TrackerTemplateDto, UpdateDeliverableDto, UpdateProjectDto, WorkflowDto } from './projects.dto';
 import { ProjectsService } from './projects.service';
 import { TemplatesService } from './templates.service';
 
@@ -23,7 +24,7 @@ export class ProjectsController {
     return this.svc.create(eid, u, b);
   }
 
-  @Post('projects/:id/apply-template/:templateId') @Perm('projects.manage')
+  @Post('projects/:id/apply-template/:templateId') @Perm('projects.manage', ...ANY_MANAGE)
   async applyTemplate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('templateId') t: string) {
     const { added, skipped, tracker } = await this.tpl.applyToProject(eid, u, id, t);
     return { added, skipped, tracker };
@@ -45,16 +46,16 @@ export class ProjectsController {
   }
 
   @Get('projects/:id/deliverables') @Perm(...VIEW)
-  deliverables(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
-    return this.svc.listDeliverables(eid, u, id);
+  deliverables(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Query('kind') kind?: string) {
+    return this.svc.listDeliverables(eid, u, id, kind);
   }
 
-  @Post('projects/:id/deliverables') @Perm('deliverables.manage')
+  @Post('projects/:id/deliverables') @Perm(...ANY_MANAGE)
   addDeliverable(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: DeliverableDto) {
     return this.svc.createDeliverable(eid, u, id, b);
   }
 
-  @Put('projects/:id/deliverables/order') @Perm('deliverables.manage')
+  @Put('projects/:id/deliverables/order') @Perm(...ANY_MANAGE)
   reorder(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReorderDto) {
     return this.svc.reorder(eid, u, id, b.ids);
   }
@@ -69,7 +70,7 @@ export class ProjectsController {
     return this.tpl.getTracker(eid, u, id);
   }
 
-  @Put('projects/:id/tracker') @Perm('projects.manage', 'deliverables.manage', 'deliverables.update')
+  @Put('projects/:id/tracker') @Perm('projects.manage', ...ANY_MANAGE, 'deliverables.update')
   saveTracker(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: TrackerDto) {
     return this.tpl.saveTracker(eid, u, id, b);
   }
@@ -80,6 +81,11 @@ export class ProjectsController {
   }
 
   // ---- deliverables
+  @Get('deliverables') @Perm(...VIEW)
+  allDeliverables(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: AllDeliverablesQuery) {
+    return this.svc.allDeliverables(eid, u, q);
+  }
+
   @Get('deliverables/mine') @Perm(...VIEW, 'deliverables.update')
   mine(@Eid() eid: string, @CurrentUser() u: AuthUser) {
     return this.svc.myWork(eid, u);
@@ -90,17 +96,17 @@ export class ProjectsController {
     return this.svc.getDeliverable(eid, u, id);
   }
 
-  @Patch('deliverables/:id') @Perm('deliverables.manage')
+  @Patch('deliverables/:id') @Perm(...ANY_MANAGE)
   updateDeliverable(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: UpdateDeliverableDto) {
     return this.svc.updateDeliverable(eid, u, id, b);
   }
 
-  @Delete('deliverables/:id') @Perm('deliverables.manage')
+  @Delete('deliverables/:id') @Perm(...ANY_MANAGE)
   removeDeliverable(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.svc.removeDeliverable(eid, u, id);
   }
 
-  @Post('deliverables/:id/status') @Perm('deliverables.manage', 'deliverables.update')
+  @Post('deliverables/:id/status') @Perm(...ANY_MANAGE, 'deliverables.update')
   status(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: SetStatusDto) {
     return this.svc.setStatus(eid, u, id, b.status, b.force);
   }

@@ -1,0 +1,102 @@
+import { Harness, startHarness } from './helpers/harness';
+
+describe('business lines: studio, furniture and execution deliverables (e2e)', () => {
+  let h: Harness;
+  beforeAll(async () => {
+    h = await startHarness();
+  });
+  afterAll(async () => h.close());
+  const id = (x: any) => x.id ?? x._id;
+
+  it('each line is created and managed only by the people who run it', async () => {
+    const { adminToken, adminId } = await h.createEnterprise('Lines Co', ['projects', 'inventory', 'execution'], 'admin@lines.test');
+    const admin = h.api(adminToken);
+    const person = async (name: string, permissions: string[]) => {
+      const role = (await admin.post('/roles', { name: `${name} role`, description: name, permissions: ['projects.view_all', 'projects.comment', 'deliverables.update', ...permissions] }).expect(201)).body;
+      const email = `${name.toLowerCase()}@lines.test`;
+      const c = await admin.post('/users', { name, email, roleId: id(role) }).expect(201);
+      await h.http().post('/api/v1/auth/set-password').send({ token: new URL(c.body.setPasswordUrl).searchParams.get('token')!, password: 'password-12345' }).expect(200);
+      return h.api(await h.login(email, 'password-12345'));
+    };
+    const studio = await person('Sia', ['deliverables.manage_studio']);
+    const exec = await person('Eka', ['deliverables.manage_execution']);
+    const furn = await person('Fay', ['deliverables.manage_furniture']);
+    const nobody = await person('Nia', []);
+
+    const project = (await admin.post('/projects', { name: 'Villa 12' }).expect(201)).body;
+    const pid = id(project);
+
+    // each person creates their own line (the only line they manage is the default)
+    const s1 = (await studio.post(`/projects/${pid}/deliverables`, { name: 'Concept' }).expect(201)).body;
+    expect(s1.kind).toBe('studio');
+    const e1 = (await exec.post(`/projects/${pid}/deliverables`, { name: 'Foundation' }).expect(201)).body;
+    expect(e1.kind).toBe('execution');
+    const f1 = (await furn.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe' }).expect(201)).body;
+    expect(f1.kind).toBe('furniture');
+
+    // ...and not anyone else's
+    await studio.post(`/projects/${pid}/deliverables`, { name: 'Pour slab', kind: 'execution' }).expect(403);
+    await exec.post(`/projects/${pid}/deliverables`, { name: 'Moodboard', kind: 'studio' }).expect(403);
+    await furn.post(`/projects/${pid}/deliverables`, { name: 'Bed', kind: 'studio' }).expect(403);
+    await nobody.post(`/projects/${pid}/deliverables`, { name: 'Anything' }).expect(403);
+    await exec.patch(`/deliverables/${id(s1)}`, { name: 'Hijacked' }).expect(403);
+    await exec.del(`/deliverables/${id(s1)}`).expect(403);
+    await exec.put(`/projects/${pid}/deliverables/order`, { ids: [id(s1), id(e1)] }).expect(403);
+    await studio.patch(`/deliverables/${id(s1)}`, { name: 'Concept v2' }).expect(200);
+    await studio.patch(`/deliverables/${id(s1)}`, { bomId: id(project) }).expect(400); // a BOM is furniture-only
+
+    // the administrator, holding the all-lines permission, manages every line
+    expect((await admin.post(`/projects/${pid}/deliverables`, { name: 'Handover', kind: 'execution' }).expect(201)).body.kind).toBe('execution');
+
+    // views: per project by line, and across projects with counts
+    const execOnly = (await admin.get(`/projects/${pid}/deliverables?kind=execution`).expect(200)).body;
+    expect(execOnly.deliverables.map((d: any) => d.name).sort()).toEqual(['Foundation', 'Handover']);
+    expect(execOnly.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }, { key: 'furniture', label: 'Furniture', canManage: true }, { key: 'execution', label: 'Execution', canManage: true }]);
+    expect((await studio.get(`/projects/${pid}/deliverables`).expect(200)).body.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }, { key: 'furniture', label: 'Furniture', canManage: false }, { key: 'execution', label: 'Execution', canManage: false }]);
+    const all = (await admin.get('/deliverables').expect(200)).body;
+    expect(all.counts).toEqual({ studio: 1, furniture: 1, execution: 2 });
+    expect(all.total).toBe(4);
+    const filtered = (await admin.get('/deliverables?kind=execution&q=found').expect(200)).body;
+    expect(filtered.items.map((d: any) => d.name)).toEqual(['Foundation']);
+    expect(filtered.items[0].project.name).toBe('Villa 12');
+    expect(filtered.counts.execution).toBe(1);
+
+    // material and labour belong to furniture deliverables only
+    const owned = (await admin.post(`/projects/${pid}/deliverables`, { name: 'Sofa', kind: 'studio', ownerId: adminId }).expect(201)).body;
+    const item = await (async () => {
+      const g = (await admin.post('/inventory/groups', { name: 'G' }).expect(201)).body;
+      const c = (await admin.post('/inventory/categories', { groupId: id(g), name: 'C' }).expect(201)).body;
+      return (await admin.post('/inventory/items', { categoryId: id(c), name: 'Board', unit: 'sheet', openingQty: 5, openingUnitCost: 10 }).expect(201)).body;
+    })();
+    await admin.post('/inventory/requests', { deliverableId: id(owned), lines: [{ itemId: id(item), qty: 1 }] }).expect(400);
+
+    // a line that is not enabled does not exist
+    const { adminToken: t2 } = await h.createEnterprise('Studio Only', ['projects'], 'admin@so.test');
+    const so = h.api(t2);
+    const p2 = (await so.post('/projects', { name: 'P' }).expect(201)).body;
+    await so.post(`/projects/${id(p2)}/deliverables`, { name: 'X', kind: 'execution' }).expect(400);
+    expect((await so.get(`/projects/${id(p2)}/deliverables`).expect(200)).body.lines.map((l: any) => l.key)).toEqual(['studio']);
+  });
+
+  it('applying a template needs the permission of the template\'s line', async () => {
+    const { adminToken } = await h.createEnterprise('Tpl Co', ['projects', 'execution'], 'admin@tpl.test');
+    const admin = h.api(adminToken);
+    const role = async (name: string, permissions: string[]) => {
+      const r = (await admin.post('/roles', { name, description: name, permissions: ['projects.view_all', 'projects.manage', ...permissions] }).expect(201)).body;
+      const c = await admin.post('/users', { name, email: `${name}@tpl.test`, roleId: id(r) }).expect(201);
+      await h.http().post('/api/v1/auth/set-password').send({ token: new URL(c.body.setPasswordUrl).searchParams.get('token')!, password: 'password-12345' }).expect(200);
+      return h.api(await h.login(`${name}@tpl.test`, 'password-12345'));
+    };
+    const studio = await role('studio-lead', ['deliverables.manage_studio']);
+    const exec = await role('exec-head', ['deliverables.manage_execution']);
+    const tpl = (await admin.post('/project-setup/template-library/architecture-studio/install').expect(201)).body;
+    expect(tpl.kind).toBe('studio');
+    const proj = (await admin.post('/projects', { name: 'Existing' }).expect(201)).body;
+    await exec.post(`/projects/${id(proj)}/apply-template/${id(tpl)}`).expect(403); // execution people cannot add studio deliverables
+    const ok = (await studio.post(`/projects/${id(proj)}/apply-template/${id(tpl)}`).expect(201)).body;
+    expect(ok.added).toBe(122);
+    expect((await admin.get('/deliverables?kind=studio&limit=1').expect(200)).body.counts.studio).toBe(122);
+    await exec.post(`/projects/from-template/${id(tpl)}`, { name: 'New from studio template' }).expect(403);
+    expect((await studio.post(`/projects/from-template/${id(tpl)}`, { name: 'New from studio template' }).expect(201)).body.name).toBe('New from studio template');
+  });
+});

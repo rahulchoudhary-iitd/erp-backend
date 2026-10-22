@@ -1,3 +1,4 @@
+import { ANY_MANAGE, LINE_KEYS, LineKey, canManageLine, lineEnabled, lineLabel, manageableLines } from './lines';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
@@ -209,11 +210,55 @@ export class ProjectsService {
     });
   }
 
-  async listDeliverables(eid: string, actor: AuthUser, projectId: string) {
+  async listDeliverables(eid: string, actor: AuthUser, projectId: string, kind?: string) {
     const p = await this.assertProjectAccess(eid, actor, projectId);
     const wf = await this.workflowFor(eid, p.workflowId);
-    const list = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true } }).sort({ order: 1, createdAt: 1 }).lean();
-    return { workflow: wf, deliverables: await this.decorate(eid, list, wf) };
+    const list = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true }, ...(kind ? { kind } : {}) }).sort({ order: 1, createdAt: 1 }).lean();
+    return { workflow: wf, deliverables: await this.decorate(eid, list, wf), lines: this.linesFor(actor) };
+  }
+
+  /** The business lines this person sees in this enterprise, and which of them they may manage. */
+  linesFor(actor: AuthUser) {
+    return LINE_KEYS.filter((k) => lineEnabled(actor, k)).map((k) => ({ key: k, label: lineLabel(k), canManage: canManageLine(actor, k) }));
+  }
+
+  /** Every deliverable across projects, filtered by line, project, owner, status... with per-line counts for the tabs. */
+  async allDeliverables(eid: string, actor: AuthUser, q: { kind?: string; projectId?: string; ownerId?: string; statusCategory?: string; overdue?: string; blocked?: string; mine?: string; q?: string; page?: number; limit?: number }) {
+    const base: any = { enterpriseId: oid(eid), isHidden: { $ne: true }, kind: { $in: LINE_KEYS.filter((k) => lineEnabled(actor, k)) } };
+    if (!this.canSeeAll(actor)) base.projectId = { $in: await this.assignedProjectIds(eid, actor.sub) };
+    if (q.projectId) base.projectId = oid(q.projectId);
+    if (q.ownerId) base.ownerId = oid(q.ownerId);
+    if (q.mine === 'true') base.$or = [{ ownerId: oid(actor.sub) }, { collaboratorIds: oid(actor.sub) }];
+    if (q.q) base.name = new RegExp(escapeRegex(q.q), 'i');
+    const open = ['todo', 'active', 'blocked'];
+    if (q.statusCategory) base.statusCategory = q.statusCategory === 'open' ? { $in: open } : q.statusCategory;
+    if (q.overdue === 'true') Object.assign(base, { dueDate: { $lt: new Date().toISOString().slice(0, 10) }, statusCategory: { $in: open } });
+    if (q.blocked === 'true') {
+      const cand = await this.deliverables.find({ ...base, 'dependsOn.0': { $exists: true } }).select('dependsOn').limit(5000).lean();
+      const depIds = [...new Set(cand.flatMap((c: any) => c.dependsOn.map(String)))];
+      const deps = new Map((await this.deliverables.find({ _id: { $in: depIds.map(oid) } }).select('statusCategory').lean()).map((d: any) => [String(d._id), d.statusCategory]));
+      base._id = { $in: cand.filter((c: any) => c.dependsOn.some((d: any) => !SATISFIED.includes(deps.get(String(d)) ?? 'done'))).map((c: any) => c._id) };
+    }
+    const filter = q.kind ? { ...base, kind: q.kind } : base;
+    const page = q.page ?? 1;
+    const limit = Math.min(q.limit ?? 50, 200);
+    const [rows, total, counts] = await Promise.all([
+      this.deliverables.find(filter).sort({ updatedAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      this.deliverables.countDocuments(filter),
+      this.deliverables.aggregate([{ $match: base }, { $group: { _id: '$kind', n: { $sum: 1 } } }]),
+    ]);
+    const deps = await this.deliverables.find({ _id: { $in: rows.flatMap((r: any) => r.dependsOn ?? []) } }).lean();
+    const projects = await this.projects.find({ _id: { $in: rows.map((r: any) => r.projectId) } }).select('name code workflowId').lean();
+    const pm = new Map(projects.map((p: any) => [String(p._id), p]));
+    const out: any[] = [];
+    for (const [wfId, group] of new Map<string, any[]>(rows.reduce((m: Map<string, any[]>, r: any) => { const k = String(pm.get(String(r.projectId))?.workflowId ?? ''); m.set(k, [...(m.get(k) ?? []), r]); return m; }, new Map())).entries()) {
+      const wf = await this.workflowFor(eid, wfId ? oid(wfId) : null);
+      const dec = await this.decorate(eid, [...group, ...deps.filter((d: any) => group.some((g: any) => (g.dependsOn ?? []).some((x: any) => eq(x, d._id))))], wf);
+      out.push(...dec.filter((d: any) => group.some((g: any) => eq(g._id, d.id))));
+    }
+    const order = new Map(rows.map((r: any, i: number) => [String(r._id), i]));
+    out.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    return { items: out.map((d) => ({ ...d, project: { id: String(d.projectId), name: pm.get(String(d.projectId))?.name, code: pm.get(String(d.projectId))?.code } })), total, page, limit, counts: Object.fromEntries(LINE_KEYS.map((k) => [k, counts.find((c) => c._id === k)?.n ?? 0])), lines: this.linesFor(actor) };
   }
 
   async getDeliverable(eid: string, actor: AuthUser, id: string) {
@@ -247,15 +292,27 @@ export class ProjectsService {
     }
   }
 
+  /** Throws unless this person manages deliverables of that line (and the line exists in this enterprise). */
+  assertCanManage(actor: AuthUser, kind: LineKey) {
+    if (!lineEnabled(actor, kind)) throw new BadRequestException(`${lineLabel(kind)} deliverables are not enabled for your enterprise`);
+    if (!canManageLine(actor, kind)) throw new ForbiddenException(`You do not have permission to manage ${lineLabel(kind)} deliverables`);
+  }
+
   async createDeliverable(eid: string, actor: AuthUser, projectId: string, dto: any) {
     const p = await this.assertProjectAccess(eid, actor, projectId);
+    // the line is the person's choice; if they manage only one, that is the default
+    const mine = manageableLines(actor);
+    const kind: LineKey = dto.kind ?? mine[0] ?? 'studio';
+    this.assertCanManage(actor, kind);
     const wf = await this.workflowFor(eid, p.workflowId);
     const initial = wf.statuses.find((s) => s.category === 'todo')!;
     const dependsOn = oids(dto.dependsOn ?? []);
     await this.assertDependenciesValid(eid, p._id, null, dependsOn);
     const last = await this.deliverables.findOne({ projectId: p._id }).sort({ order: -1 }).select('order').lean();
+    if (dto.bomId && kind !== 'furniture') throw new BadRequestException('A bill of materials only applies to furniture deliverables');
     const d = await this.deliverables.create({
       ...dto,
+      kind,
       enterpriseId: oid(eid),
       projectId: p._id,
       status: initial.key,
@@ -275,7 +332,9 @@ export class ProjectsService {
     const d = await this.deliverables.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!d) throw new NotFoundException('Deliverable not found');
     const p = await this.assertProjectAccess(eid, actor, String(d.projectId));
-    const { ownerId, collaboratorIds, dependsOn, bomId, ...rest } = dto;
+    this.assertCanManage(actor, d.kind ?? 'studio');
+    const { ownerId, collaboratorIds, dependsOn, bomId, kind: _kind, ...rest } = dto;
+    if (bomId && (d.kind ?? 'studio') !== 'furniture') throw new BadRequestException('A bill of materials only applies to furniture deliverables');
     if (dependsOn) {
       const deps = oids(dependsOn);
       await this.assertDependenciesValid(eid, d.projectId, d._id, deps);
@@ -308,7 +367,7 @@ export class ProjectsService {
     const d = await this.deliverables.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!d) throw new NotFoundException('Deliverable not found');
     const p = await this.assertProjectAccess(eid, actor, String(d.projectId));
-    const canManage = actor.permissions.has('deliverables.manage');
+    const canManage = canManageLine(actor, d.kind ?? 'studio');
     const involved = eq(d.ownerId, actor.sub) || d.collaboratorIds.some((c) => eq(c, actor.sub));
     if (!canManage && !(actor.permissions.has('deliverables.update') && involved)) throw new ForbiddenException('Only the owner / collaborators (or a manager) can change the status');
 
@@ -354,6 +413,8 @@ export class ProjectsService {
 
   async reorder(eid: string, actor: AuthUser, projectId: string, ids: string[]) {
     const p = await this.assertProjectAccess(eid, actor, projectId);
+    const kinds = new Set((await this.deliverables.find({ _id: { $in: ids.map(oid) }, projectId: p._id }).select('kind').lean()).map((d: any) => (d.kind ?? 'studio') as LineKey));
+    kinds.forEach((k) => this.assertCanManage(actor, k));
     await this.deliverables.bulkWrite(ids.map((id, i) => ({ updateOne: { filter: { _id: oid(id), enterpriseId: oid(eid), projectId: p._id }, update: { order: i } } })));
     return { ok: true };
   }
@@ -362,6 +423,7 @@ export class ProjectsService {
     const d = await this.deliverables.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!d) throw new NotFoundException('Deliverable not found');
     await this.assertProjectAccess(eid, actor, String(d.projectId));
+    this.assertCanManage(actor, d.kind ?? 'studio');
     if (d.materialCost > 0 || d.laborCost > 0 || d.trackedMinutes > 0) {
       d.isHidden = true; // has real cost / time history: archive instead of erasing the books
       await d.save();

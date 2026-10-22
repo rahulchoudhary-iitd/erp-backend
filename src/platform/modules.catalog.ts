@@ -111,7 +111,8 @@ export const MODULES: ModuleManifest[] = [
       P('projects.view_all', 'View all projects'),
       P('projects.view_assigned', 'View projects I own or am a member of'),
       P('projects.manage', 'Create & edit projects'),
-      P('deliverables.manage', 'Create, edit, reorder & delete deliverables'),
+      P('deliverables.manage', 'Manage deliverables of every business line'),
+      P('deliverables.manage_studio', 'Create & manage studio deliverables'),
       P('deliverables.update', 'Update status of deliverables assigned to me'),
       P('projects.comment', 'Comment on deliverables'),
       P('projects.templates', 'Manage workflows and project templates'),
@@ -144,6 +145,7 @@ export const MODULES: ModuleManifest[] = [
     group: 'Operations',
     dependsOn: ['projects'],
     permissions: [
+      P('deliverables.manage_furniture', 'Create & manage furniture deliverables'),
       P('inventory.view', 'View stock & ledger'),
       P('inventory.catalog', 'Manage item catalog & bills of material'),
       P('inventory.request', 'Raise material requests (for deliverables you own) & confirm receipt'),
@@ -189,6 +191,7 @@ export const MODULES: ModuleManifest[] = [
     group: 'Operations',
     dependsOn: ['projects'],
     permissions: [
+      P('deliverables.manage_execution', 'Create & manage execution deliverables'),
       P('execution.view_all', 'See every site, request, purchase and return'),
       P('execution.request', 'Raise requests, receive material and return stock (as the site supervisor)'),
       P('execution.allocate', 'Decide requests: allocate to store / sites / local / vendor; approve returns & purchases'),

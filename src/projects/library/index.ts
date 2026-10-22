@@ -5,13 +5,14 @@ export interface LibraryTemplate {
   key: string;
   name: string;
   description: string;
+  kind: 'studio' | 'furniture' | 'execution';
   /** key of a TRACKER_LIBRARY entry to install and link, so new projects from this template get that tracker */
   trackerKey?: string;
   items: Array<{ key: string; name: string; dependsOn: string[] }>;
 }
 
 /** Ready-made project templates an enterprise can install with one click (they become ordinary editable templates). */
-export const TEMPLATE_LIBRARY: LibraryTemplate[] = [architectureStudio];
+export const TEMPLATE_LIBRARY: LibraryTemplate[] = [architectureStudio as LibraryTemplate];
 
 export interface LibraryTracker {
   key: string;

@@ -53,6 +53,7 @@ export class RequestsService {
     if (!dto.deliverableId) throw new BadRequestException('Choose the deliverable this material is for');
     const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
     if (!t.deliverable || !t.projectId) throw new NotFoundException('Deliverable not found');
+    if ((t.deliverable as any).kind !== 'furniture') throw new BadRequestException('Material can only be requested for furniture deliverables');
     if (!eq(t.deliverable.ownerId, actor.sub)) throw new ForbiddenException('You can only request material for a deliverable you own');
 
     const ids = dto.lines.map((l) => l.itemId);

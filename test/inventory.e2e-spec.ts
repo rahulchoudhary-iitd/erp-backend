@@ -20,7 +20,7 @@ describe('projects, inventory and procurement (e2e)', () => {
 
     // project + deliverable (default workflow seeded because projects is a dependency of inventory)
     const project = (await a.post('/projects', { name: 'Villa Sofa Set', customer: { name: 'Mr Rao' } }).expect(201)).body;
-    const dl = (await a.post(`/projects/${project._id ?? project.id}/deliverables`, { name: '3-seater sofa' }).expect(201)).body;
+    const dl = (await a.post(`/projects/${project._id ?? project.id}/deliverables`, { name: '3-seater sofa', kind: 'furniture' }).expect(201)).body;
     const dlId = dl._id ?? dl.id;
     const projectId = project._id ?? project.id;
 

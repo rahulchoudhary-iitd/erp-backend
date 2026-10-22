@@ -77,6 +77,7 @@ export class LabourService {
   async log(eid: string, actor: AuthUser, dto: { workerId: string; deliverableId: string; startTime: string; endTime?: string; unitsCompleted?: number; pieceRate?: number; note?: string }) {
     const [worker, t, std] = await Promise.all([this.workers.findOne({ _id: oid(dto.workerId), enterpriseId: oid(eid) }), this.projects.resolveTarget(eid, dto.deliverableId), this.settings(eid)]);
     if (!worker) throw new BadRequestException('Unknown worker');
+    if ((t.deliverable as any)?.kind !== 'furniture') throw new BadRequestException('Labour is logged against furniture deliverables');
     if (worker.status !== 'active') throw new BadRequestException('This worker is inactive');
     if ((dto.unitsCompleted != null) !== (dto.pieceRate != null)) throw new BadRequestException('Units completed and piece rate go together');
     const start = new Date(dto.startTime);

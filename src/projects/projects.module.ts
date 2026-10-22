@@ -29,9 +29,14 @@ export class ProjectsModule implements OnModuleInit {
   constructor(
     private readonly provisioning: ProvisioningRegistry,
     @InjectModel(Workflow.name) private readonly workflows: Model<Workflow>,
+    @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
+    @InjectModel(ProjectTemplate.name) private readonly templates: Model<ProjectTemplate>,
   ) {}
 
-  onModuleInit() {
+  async onModuleInit() {
+    // deliverables made before business lines existed: ones with material / labour history are furniture, the rest studio
+    await this.deliverables.updateMany({ kind: { $exists: false } }, [{ $set: { kind: { $cond: [{ $or: [{ $gt: ['$materialCost', 0] }, { $gt: ['$laborCost', 0] }, { $ne: [{ $ifNull: ['$bomId', null] }, null] }] }, 'furniture', 'studio'] } } }]).catch(() => undefined);
+    await this.templates.updateMany({ kind: { $exists: false } }, { $set: { kind: 'studio' } }).catch(() => undefined);
     this.provisioning.register('projects', async (eid: Types.ObjectId) => {
       if (await this.workflows.exists({ enterpriseId: eid })) return;
       await this.workflows.create({ enterpriseId: eid, name: 'Standard', isDefault: true, statuses: DEFAULT_STATUSES as any });

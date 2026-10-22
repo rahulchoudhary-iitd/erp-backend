@@ -74,6 +74,8 @@ export class Deliverable {
   @Prop() code?: string;
   @Prop({ required: true, trim: true }) name: string;
   @Prop() description?: string;
+  /** business line: who manages it, and which features apply (material requests / BOM / labour are furniture-only) */
+  @Prop({ enum: ['studio', 'furniture', 'execution'], default: 'studio', index: true }) kind: 'studio' | 'furniture' | 'execution';
   @Prop({ required: true }) status: string;
   @Prop({ enum: ['todo', 'active', 'blocked', 'done', 'cancelled'], default: 'todo' }) statusCategory: StatusCategory;
   @Prop({ type: Types.ObjectId, default: null }) ownerId?: Types.ObjectId | null;
@@ -142,6 +144,8 @@ export class ProjectTemplate {
   @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
   @Prop({ required: true }) name: string;
   @Prop() description?: string;
+  /** the business line its deliverables belong to */
+  @Prop({ enum: ['studio', 'furniture', 'execution'], default: 'studio' }) kind: 'studio' | 'furniture' | 'execution';
   @Prop({ type: Types.ObjectId, default: null }) workflowId?: Types.ObjectId | null;
   @Prop({ type: [TemplateItem], default: [] }) items: TemplateItem[];
   @Prop({ type: Types.ObjectId, default: null }) trackerTemplateId?: Types.ObjectId | null;

@@ -29,22 +29,22 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   // ------------------------------------------------------------------ studio
   {
     name: 'Studio head', needs: 'projects', description: 'Oversees every studio project and its tracker.',
-    permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'time.view_all', 'time.team', 'attendance.team', 'reports.cost', 'billing.view', 'users.view', ...SELF],
+    permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.view_all', 'time.team', 'attendance.team', 'reports.cost', 'billing.view', 'users.view', ...SELF, 'deliverables.manage_studio'],
   },
   {
     name: 'Studio lead', needs: 'projects', description: 'Leads the design team: plans projects, assigns deliverables, edits the tracker.',
-    permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'time.team', 'attendance.team', 'attendance.approve', 'leave.approve', 'users.view', ...SELF],
+    permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.team', 'attendance.team', 'attendance.approve', 'leave.approve', 'users.view', ...SELF, 'deliverables.manage_studio'],
   },
   { name: 'Studio', needs: 'projects', description: 'Designer: works on the deliverables assigned to them.', permissions: ['projects.view_assigned', 'deliverables.update', 'projects.comment', ...SELF] },
 
   // ------------------------------------------------------------------ furniture
   {
     name: 'Furniture head', needs: 'inventory', description: 'Oversees the furniture business: stock, purchasing, labour, costs and project trackers.',
-    permissions: ['inventory.view', 'procurement.view', 'labour.view', 'reports.cost', 'billing.view', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'time.view_all', 'users.view', 'attendance.self', 'leave.self'],
+    permissions: ['inventory.view', 'procurement.view', 'labour.view', 'reports.cost', 'billing.view', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.view_all', 'users.view', 'attendance.self', 'leave.self', 'deliverables.manage_furniture'],
   },
   {
     name: 'Furniture plant head', needs: 'inventory', description: 'Approves material requests, vendor quotes, purchase orders and wastage.',
-    permissions: ['inventory.view', 'inventory.approve', 'inventory.adjust_approve', 'procurement.view', 'procurement.allocate', 'procurement.approve', 'labour.view', 'reports.cost', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self'],
+    permissions: ['inventory.view', 'inventory.approve', 'inventory.adjust_approve', 'procurement.view', 'procurement.allocate', 'procurement.approve', 'labour.view', 'reports.cost', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self', 'deliverables.manage_furniture'],
   },
   {
     name: 'Furniture purchase manager', needs: 'procurement', description: 'Vendors, quotes and purchase orders.',
@@ -66,7 +66,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   // ------------------------------------------------------------------ site execution
   {
     name: 'Execution head', needs: 'execution', description: 'Oversees every site: decides requests, assigns people, edits trackers, sees reports.',
-    permissions: ['execution.view_all', 'execution.allocate', 'execution.assign', 'execution.catalog', 'execution.reports', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.manage', 'deliverables.update', 'projects.comment', 'users.view', ...SELF],
+    permissions: ['execution.view_all', 'execution.allocate', 'execution.assign', 'execution.catalog', 'execution.reports', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'users.view', ...SELF, 'deliverables.manage_execution'],
   },
   {
     name: 'Execution site supervisor', needs: 'execution', description: 'Runs a site: raises material requests, receives deliveries, lends to other sites, returns surplus.',
@@ -74,7 +74,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   },
   {
     name: 'Execution project manager', needs: 'execution', description: 'Decides what each site gets and from where; approves returns and purchases.',
-    permissions: ['execution.view_all', 'execution.allocate', 'projects.view_all', 'deliverables.update', 'projects.comment', 'attendance.self', 'leave.self'],
+    permissions: ['execution.view_all', 'execution.allocate', 'projects.view_all', 'deliverables.update', 'projects.comment', 'attendance.self', 'leave.self', 'deliverables.manage_execution'],
   },
   {
     name: 'Execution procurement manager', needs: 'execution', description: 'Buys for the store, collects quotes, handles vendor returns and invoices.',

@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -43,6 +43,7 @@ export class UpdateProjectDto {
 }
 
 export class DeliverableDto {
+  @IsOptional() @IsIn(['studio', 'furniture', 'execution']) kind?: 'studio' | 'furniture' | 'execution';
   @IsString() @IsNotEmpty() name: string;
   @IsOptional() @IsString() code?: string;
   @IsOptional() @IsString() description?: string;
@@ -114,6 +115,7 @@ export class TemplateItemDto {
 }
 
 export class TemplateDto {
+  @IsOptional() @IsIn(['studio', 'furniture', 'execution']) kind?: 'studio' | 'furniture' | 'execution';
   @IsString() @IsNotEmpty() name: string;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsMongoId() workflowId?: string;
@@ -128,4 +130,17 @@ export class TrackerDto {
 
 export class TrackerTemplateDto extends TrackerDto {
   @IsString() @IsNotEmpty() name: string;
+}
+
+export class AllDeliverablesQuery {
+  @IsOptional() @IsIn(['studio', 'furniture', 'execution']) kind?: 'studio' | 'furniture' | 'execution';
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsMongoId() ownerId?: string;
+  @IsOptional() @IsIn(['todo', 'active', 'blocked', 'done', 'cancelled', 'open']) statusCategory?: string;
+  @IsOptional() @IsString() overdue?: string;
+  @IsOptional() @IsString() blocked?: string;
+  @IsOptional() @IsString() mine?: string;
+  @IsOptional() @IsString() q?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
 }
