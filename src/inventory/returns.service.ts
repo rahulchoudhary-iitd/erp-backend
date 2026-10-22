@@ -6,6 +6,7 @@ import { eq, oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { TxService } from '../common/tx.service';
 import { r2, r4 } from '../common/utils/num';
+import { historyEntry } from '../common/history';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
@@ -57,6 +58,7 @@ export class ReturnsService {
     const r = await this.returns.create({
       enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, deliverableId: t.deliverableId, projectId: t.projectId, deliverableName: t.deliverable.name, projectName: t.project?.name,
       fromLocationId: null, returnTo: 'store', toLocationId: store._id, reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending',
+      history: [historyEntry(actor, 'created', `Asked to return ${dto.qty} ${item.unit} of ${item.name} from ${t.deliverable.name}`, dto.reason, { item: item.name, qty: dto.qty, unit: item.unit })],
     });
     await this.notifications.notifyPermission(eid, 'inventory.approve_return', { type: 'inventory.return_requested', title: `Return #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: dto.reason, link: '/inventory/requests?tab=returns' }, actor.sub);
     return r;
@@ -73,6 +75,9 @@ export class ReturnsService {
     if (!eq(r.requestedBy, actor.sub)) throw new ForbiddenException();
     if (!['pending', 'approved'].includes(r.status)) throw new BadRequestException('This return can no longer be cancelled');
     r.status = 'cancelled';
+    r.cancelledBy = oid(actor.sub);
+    r.cancelledAt = new Date();
+    r.history.push(historyEntry(actor, 'cancelled', 'Cancelled by the requester'));
     await r.save();
     return r;
   }
@@ -83,6 +88,7 @@ export class ReturnsService {
     r.status = 'approved';
     r.decidedBy = oid(actor.sub);
     r.decidedAt = new Date();
+    r.history.push(historyEntry(actor, 'approved', 'Approved - send the material back'));
     await r.save();
     await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_approved', title: `Return #${r.number} approved`, body: 'Send the material back and mark it dispatched.', link: '/inventory/requests?tab=returns' });
     return r;
@@ -92,6 +98,7 @@ export class ReturnsService {
     const r = await this.load(eid, id);
     if (r.status !== 'pending') throw new BadRequestException('This return has already been actioned');
     Object.assign(r, { status: 'rejected', decidedBy: oid(actor.sub), decidedAt: new Date(), rejectionReason: reason });
+    r.history.push(historyEntry(actor, 'rejected', 'Rejected', reason));
     await r.save();
     await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_rejected', title: `Return #${r.number} rejected`, body: reason, link: '/inventory/requests?tab=returns' });
     return r;
@@ -104,6 +111,8 @@ export class ReturnsService {
     if (!eq(r.requestedBy, actor.sub)) throw new ForbiddenException('Only the person who requested this return can dispatch it');
     r.status = 'dispatched';
     r.dispatchedAt = new Date();
+    r.dispatchedBy = oid(actor.sub);
+    r.history.push(historyEntry(actor, 'dispatched', `Sent ${r.qty} ${r.unit} of ${r.itemName} back to the store`));
     await r.save();
     await this.notifications.notifyPermission(eid, 'inventory.receive_return', { type: 'inventory.return_dispatched', title: `Return #${r.number} on its way`, body: `${r.qty} ${r.unit} ${r.itemName}`, link: '/inventory/requests?tab=returns' }, actor.sub);
     return r;
@@ -125,6 +134,7 @@ export class ReturnsService {
       r.receivedBy = oid(actor.sub);
       r.receivedAt = new Date();
       r.unitCost = unitCost;
+      r.history.push(historyEntry(actor, 'received', `Store received ${r.qty} ${r.unit} of ${r.itemName}`, undefined, { qty: r.qty, unitCost, value: r.qty * unitCost }));
       await r.save({ session: session ?? undefined });
       await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_received', title: `Return #${r.number} received`, body: 'Credited back to stock', link: '/inventory/requests?tab=returns' });
       this.audit.record(actor, 'inventory.return_received', 'stock_return', r._id, { number: r.number });
@@ -140,9 +150,10 @@ export class ReturnsService {
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.returns.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.returns.countDocuments(filter)]);
-    const people = await this.users.refs(items.map((i) => i.requestedBy));
+    const people = await this.users.refs(items.flatMap((i: any) => [i.requestedBy, i.decidedBy, i.dispatchedBy, i.receivedBy, i.cancelledBy]));
+    const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
-    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null, fromName: r.fromLocationId ? locs.get(String(r.fromLocationId)) : null, toName: r.toLocationId ? locs.get(String(r.toLocationId)) : null })), total, page, limit };
+    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null, fromName: r.fromLocationId ? locs.get(String(r.fromLocationId)) : null, toName: r.toLocationId ? locs.get(String(r.toLocationId)) : null, requestedByName: nm(r.requestedBy), decidedByName: nm(r.decidedBy), dispatchedByName: nm(r.dispatchedBy), receivedByName: nm(r.receivedBy), cancelledByName: nm(r.cancelledBy), value: r.unitCost != null ? r2(r.unitCost * r.qty) : null })), total, page, limit };
   }
 }
 
@@ -177,7 +188,7 @@ export class AdjustmentsService {
     }
     await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
     const number = await this.counters.next(oid(eid), 'STOCK_ADJUSTMENT');
-    const a = await this.adj.create({ enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, locationId: oid(locationId), kind: dto.kind, qty: dto.qty, unitCost: null, reason: dto.reason, deliverableId: dto.deliverableId ? oid(dto.deliverableId) : null, requestedBy: oid(actor.sub), status: 'pending' });
+    const a = await this.adj.create({ enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, locationId: oid(locationId), kind: dto.kind, qty: dto.qty, unitCost: null, reason: dto.reason, deliverableId: dto.deliverableId ? oid(dto.deliverableId) : null, requestedBy: oid(actor.sub), status: 'pending', history: [historyEntry(actor, 'created', `${dto.kind === 'wastage' ? 'Wastage' : dto.kind === 'increase' ? 'Stock increase' : 'Stock decrease'} of ${dto.qty} ${item.unit} of ${item.name} requested`, dto.reason, { item: item.name, qty: dto.qty, kind: dto.kind })] });
     await this.notifications.notifyPermission(eid, 'inventory.adjust_approve', { type: 'inventory.adjustment_requested', title: `${dto.kind === 'wastage' ? 'Wastage' : 'Stock adjustment'} #${number} needs approval`, body: `${dto.qty} ${item.unit} ${item.name} · ${dto.reason}`, link: '/inventory/requests?tab=adjustments' }, actor.sub);
     return a;
   }
@@ -208,6 +219,7 @@ export class AdjustmentsService {
           a.valueImpact = -r2(a.qty * unitCost);
         }
       }
+      a.history.push(historyEntry(actor, a.status === 'approved' ? 'approved' : 'rejected', a.status === 'approved' ? `Approved - stock ${a.valueImpact >= 0 ? 'value up' : 'value down'} by ${Math.abs(a.valueImpact)}` : 'Rejected', approve ? undefined : reason, { valueImpact: a.valueImpact }));
       await a.save({ session: session ?? undefined });
       await this.notifications.notify(eid, [a.requestedBy], { type: `inventory.adjustment_${a.status}`, title: `Adjustment #${a.number} ${a.status}`, body: reason, link: '/inventory/requests?tab=adjustments' });
       this.audit.record(actor, `inventory.adjustment_${a.status}`, 'stock_adjustment', a._id, { number: a.number, value: a.valueImpact });
@@ -221,6 +233,9 @@ export class AdjustmentsService {
     if (!eq(a.requestedBy, actor.sub)) throw new ForbiddenException();
     if (a.status !== 'pending') throw new BadRequestException('Already actioned');
     a.status = 'cancelled';
+    a.cancelledBy = oid(actor.sub);
+    a.cancelledAt = new Date();
+    a.history.push(historyEntry(actor, 'cancelled', 'Cancelled by the requester'));
     await a.save();
     return a;
   }
@@ -232,7 +247,10 @@ export class AdjustmentsService {
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.adj.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.adj.countDocuments(filter)]);
-    const people = await this.users.refs(items.map((i) => i.requestedBy));
-    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null })), total, page, limit };
+    const people = await this.users.refs(items.flatMap((i: any) => [i.requestedBy, i.decidedBy, i.cancelledBy]));
+    const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
+    const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
+    const dels = new Map((await this.projectsSvc.deliverableNames(items.map((i: any) => i.deliverableId).filter(Boolean))).entries());
+    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null, requestedByName: nm(r.requestedBy), decidedByName: nm(r.decidedBy), cancelledByName: nm(r.cancelledBy), locationName: locs.get(String(r.locationId)), deliverableName: r.deliverableId ? dels.get(String(r.deliverableId)) ?? null : null })), total, page, limit };
   }
 }

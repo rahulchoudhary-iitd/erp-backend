@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+import { HistoryEntrySchema } from '../common/history';
 import { baseOptions } from '../common/db/schema-utils';
 
 @Schema({ collection: 'inventory_groups', ...baseOptions })
@@ -167,6 +168,9 @@ export class MaterialRequest {
   @Prop() decidedAt?: Date;
   @Prop() rejectionReason?: string;
   @Prop() neededBy?: string;
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop() cancelledAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const MaterialRequestSchema = SchemaFactory.createForClass(MaterialRequest);
 MaterialRequestSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
@@ -203,6 +207,10 @@ export class StockReturn {
   @Prop() receivedAt?: Date;
   /** cost per unit locked at dispatch (location-origin) */
   @Prop({ type: Number, default: null }) unitCost?: number | null;
+  @Prop({ type: Types.ObjectId }) dispatchedBy?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop() cancelledAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const StockReturnSchema = SchemaFactory.createForClass(StockReturn);
 StockReturnSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
@@ -228,6 +236,9 @@ export class StockAdjustment {
   @Prop() decidedAt?: Date;
   @Prop() rejectionReason?: string;
   @Prop({ default: 0 }) valueImpact: number;
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop() cancelledAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const StockAdjustmentSchema = SchemaFactory.createForClass(StockAdjustment);
 StockAdjustmentSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });

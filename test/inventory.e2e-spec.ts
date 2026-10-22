@@ -115,6 +115,22 @@ describe('projects, inventory and procurement (e2e)', () => {
     const led = (await a.get(`/inventory/ledger?itemId=${item.id}&limit=200`).expect(200)).body;
     const net = led.items.reduce((s: number, r: any) => s + r.qtyDelta, 0);
     expect(Math.round(net * 10000) / 10000).toBe(3);
+    // transactions carry who / when / what for, and can be viewed per deliverable
+    const forDl = (await a.get(`/inventory/ledger?deliverableId=${dlId}`).expect(200)).body;
+    expect(forDl.items.length).toBeGreaterThan(0);
+    expect(forDl.items.every((r: any) => r.deliverableId === dlId)).toBe(true);
+    expect(forDl.items.find((r: any) => r.type === 'issue')).toMatchObject({ byName: expect.any(String), doc: { kind: 'request' }, itemName: 'Plywood 18mm' });
+    expect(forDl.totals.outQty).toBeGreaterThan(0);
+    expect(led.items.find((r: any) => r.type === 'return_in').doc.kind).toBe('return');
+
+    // every document keeps its own timeline
+    expect(full.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(['created', 'approved', 'dispatched', 'received']));
+    expect(full.history[0]).toMatchObject({ byName: expect.any(String), at: expect.anything() });
+    const rets = (await a.get('/inventory/returns').expect(200)).body.items;
+    expect(rets[0].history.map((h: any) => h.action)).toEqual(['created', 'approved', 'dispatched', 'received']);
+    expect(rets[0]).toMatchObject({ requestedByName: expect.any(String), decidedByName: expect.any(String), receivedByName: expect.any(String) });
+    const adjs = (await a.get('/inventory/adjustments').expect(200)).body.items;
+    expect(adjs[0].history.map((h: any) => h.action)).toEqual(['created', 'approved']);
     void projectId;
   });
 });

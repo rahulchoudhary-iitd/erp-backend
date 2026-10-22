@@ -6,6 +6,7 @@ import { eq, oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { TxService } from '../common/tx.service';
 import { r4 } from '../common/utils/num';
+import { historyEntry } from '../common/history';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
@@ -67,6 +68,7 @@ export class RequestsService {
       enterpriseId: oid(eid), number, projectId: t.projectId, deliverableId: t.deliverableId, projectName: t.project?.name, deliverableName: t.deliverable.name,
       destination: { kind: 'work', locationId: null }, requestedBy: oid(actor.sub), notes: dto.notes, neededBy: dto.neededBy,
       lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, requestedQty: l.qty, note: l.note, status: 'pending' })),
+      history: [historyEntry(actor, 'created', `Requested ${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'} for ${t.deliverable.name}`, dto.notes, { needed: dto.neededBy })],
     });
     await this.notifications.notifyPermission(eid, 'inventory.approve', { type: 'inventory.request_created', title: `Material request #${number} needs approval`, body: `${actor.name} · ${t.deliverable.name}`, link: `/inventory/requests/${req._id}` }, actor.sub);
     this.audit.record(actor, 'inventory.request_created', 'material_request', req._id, { number });
@@ -94,7 +96,10 @@ export class RequestsService {
     if (!eq(r.requestedBy, actor.sub)) throw new ForbiddenException('Only the requester can cancel');
     if (r.status !== 'pending') throw new BadRequestException('Only a request awaiting approval can be cancelled');
     r.status = 'cancelled';
+    r.cancelledBy = oid(actor.sub);
+    r.cancelledAt = new Date();
     r.lines.forEach((l) => (l.status = 'cancelled'));
+    r.history.push(historyEntry(actor, 'cancelled', 'Cancelled by the requester'));
     await r.save();
     return r;
   }
@@ -113,6 +118,8 @@ export class RequestsService {
     r.status = r.lines.every((l) => l.approvedQty === 0) ? 'rejected' : 'approved';
     r.decidedBy = oid(actor.sub);
     r.decidedAt = new Date();
+    const cut = r.lines.filter((l) => (l.approvedQty ?? 0) < l.requestedQty - 1e-9);
+    r.history.push(historyEntry(actor, r.status === 'rejected' ? 'rejected' : 'approved', r.status === 'rejected' ? 'Rejected - every line was set to 0' : cut.length ? `Approved with changes (${cut.length} line${cut.length === 1 ? '' : 's'} reduced)` : 'Approved as requested', undefined, { lines: r.lines.map((l) => ({ item: l.itemName, requested: l.requestedQty, approved: l.approvedQty, unit: l.unit })) }));
     await r.save();
     await this.notifications.notify(eid, [r.requestedBy], { type: `inventory.request_${r.status}`, title: `Material request #${r.number} ${r.status}`, body: r.deliverableName ?? r.projectName, link: `/inventory/requests/${r._id}`, email: true });
     if (r.status === 'approved') await this.notifications.notifyPermission(eid, 'inventory.issue', { type: 'inventory.request_approved', title: `Request #${r.number} approved - ready to fulfil`, body: `${r.lines.length} line(s) · ${r.deliverableName ?? r.projectName ?? ''}`, link: `/inventory/requests/${r._id}` }, actor.sub);
@@ -128,6 +135,7 @@ export class RequestsService {
     r.decidedBy = oid(actor.sub);
     r.decidedAt = new Date();
     r.lines.forEach((l) => ((l.approvedQty = 0), (l.status = 'cancelled')));
+    r.history.push(historyEntry(actor, 'rejected', 'Rejected', reason));
     await r.save();
     await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.request_rejected', title: `Material request #${r.number} rejected`, body: reason, link: `/inventory/requests/${r._id}`, email: true });
     return r;
@@ -168,7 +176,7 @@ export class RequestsService {
         [{ enterpriseId: oid(eid), type: 'issue', itemId: line.itemId, qty: dto.qty, unitCost, fromLocationId: store._id, toLocationId: null, projectId: r.projectId ?? null, deliverableId: r.deliverableId ?? null, sourceType: 'request_line', requestId: r._id, lineId: line._id, sourceId: line._id, status: 'dispatched', dispatchedBy: oid(actor.sub), dispatchedAt: new Date() }],
         { session },
       );
-      await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.providedQty': dto.qty } }, { session });
+      await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.providedQty': dto.qty }, $push: { history: historyEntry(actor, 'dispatched', `Issued ${dto.qty} ${line.unit} of ${line.itemName} from the store`, undefined, { item: line.itemName, qty: dto.qty, unit: line.unit, unitCost, value: dto.qty * unitCost, movementId: String(mv._id) }) } }, { session });
       await this.refreshLine(r._id, line._id, session);
       await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.dispatched', title: `${line.itemName} ready for pickup`, body: `${dto.qty} ${line.unit} dispatched for request #${r.number} - please confirm when you receive it`, link: `/inventory/requests/${r._id}` });
       this.audit.record(actor, 'inventory.provided', 'material_request', r._id, { number: r.number, item: line.itemName, qty: dto.qty });
@@ -187,7 +195,8 @@ export class RequestsService {
 
       const claimed = await this.movements.findOneAndUpdate({ _id: mv._id, status: 'dispatched' }, { status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date() }, { new: true, session });
       if (!claimed) throw new BadRequestException('Already received');
-      await this.requests.updateOne({ _id: mv.requestId, 'lines._id': mv.lineId }, { $inc: { 'lines.$.receivedQty': mv.qty } }, { session });
+      const rl = req.lines.find((l) => eq(l._id, mv.lineId));
+      await this.requests.updateOne({ _id: mv.requestId, 'lines._id': mv.lineId }, { $inc: { 'lines.$.receivedQty': mv.qty }, $push: { history: historyEntry(actor, 'received', `Received ${mv.qty} ${rl?.unit ?? ''} of ${rl?.itemName ?? 'material'}`.replace('  ', ' '), undefined, { item: rl?.itemName, qty: mv.qty, movementId: String(mv._id) }) } }, { session });
       await this.refreshLine(mv.requestId!, mv.lineId!, session);
       this.audit.record(actor, 'inventory.received', 'goods_movement', mv._id, { qty: mv.qty });
       return claimed;
@@ -197,14 +206,14 @@ export class RequestsService {
   // ---------------------------------------------------------------- hooks used by procurement
 
   /** Reserve part of a line's shortfall as "out for purchase". */
-  async markPurchaseRequested(eid: string, requestId: string, lineId: string, qty: number, session?: ClientSession) {
+  async markPurchaseRequested(eid: string, requestId: string, lineId: string, qty: number, session?: ClientSession, actor?: AuthUser) {
     const r = await this.load(eid, requestId, session);
     if (r.status !== 'approved') throw new BadRequestException('This request is not approved');
     const line = r.lines.find((l) => String(l._id) === lineId);
     if (!line) throw new NotFoundException('Line not found');
     const remaining = (line.approvedQty ?? 0) - line.providedQty - line.directQty - line.purchaseRequestedQty;
     if (qty > remaining + 1e-9) throw new BadRequestException(`Only ${r4(remaining)} of this line is still unfulfilled`);
-    await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.purchaseRequestedQty': qty } }, { session });
+    await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.purchaseRequestedQty': qty }, $push: { history: historyEntry(actor ?? null, 'purchase_requested', `Raised a purchase request for ${qty} ${line.unit} of ${line.itemName}`, undefined, { item: line.itemName, qty }) } }, { session });
     await this.refreshLine(r._id, line._id, session);
     return { request: r, line };
   }
@@ -215,6 +224,7 @@ export class RequestsService {
     const line = r?.lines.find((l) => eq(l._id, lineId));
     if (!r || !line) return;
     await this.notifications.notifyPermission(eid, 'inventory.issue', { type: 'inventory.stock_arrived', title: `${line.itemName} arrived - request #${r.number} can be fulfilled`, body: `${qty} ${line.unit} received into stock`, link: `/inventory/requests/${r._id}` }, actor.sub);
+    await this.requests.updateOne({ _id: r._id }, { $push: { history: historyEntry(actor, 'stock_arrived', `${qty} ${line.unit} of ${line.itemName} arrived in the store`, undefined, { item: line.itemName, qty }) } }, { session });
     await this.refreshLine(r._id, line._id, session);
   }
 
@@ -233,8 +243,8 @@ export class RequestsService {
     const limit = Math.min(q.limit ?? 30, 100);
     let [items, total] = await Promise.all([this.requests.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.requests.countDocuments(filter)]);
     if (q.actionable) items = items.filter((r) => r.lines.some((l) => (l.approvedQty ?? 0) - l.providedQty - l.directQty > 1e-9));
-    const people = await this.users.refs(items.map((i) => i.requestedBy));
-    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null, lines: r.lines.map((l: any) => ({ ...l, id: String(l._id), _id: undefined })) })), total, page, limit };
+    const people = await this.users.refs(items.flatMap((i: any) => [i.requestedBy, i.decidedBy]));
+    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null, decidedByName: r.decidedBy ? people.get(String(r.decidedBy))?.name ?? null : null, lines: r.lines.map((l: any) => ({ ...l, id: String(l._id), _id: undefined })) })), total, page, limit };
   }
 
   async detail(eid: string, actor: AuthUser, id: string) {
@@ -242,13 +252,15 @@ export class RequestsService {
     const restricted = !actor.permissions.has('inventory.approve') && !actor.permissions.has('inventory.issue');
     if (restricted && !eq(r.requestedBy, actor.sub)) throw new ForbiddenException();
     const mvs = await this.movements.find({ enterpriseId: oid(eid), requestId: r._id }).sort({ createdAt: 1 }).lean();
-    const people = await this.users.refs([r.requestedBy, r.decidedBy, ...mvs.flatMap((m) => [m.dispatchedBy, m.receivedBy])]);
+    const people = await this.users.refs([r.requestedBy, r.decidedBy, r.cancelledBy, ...mvs.flatMap((m) => [m.dispatchedBy, m.receivedBy])]);
+    const locs = new Map((await this.catalog.listLocations(eid, true)).map((l: any) => [String(l._id), l.name]));
     const nameOf = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     return {
       ...r.toJSON(),
       requestedByName: nameOf(r.requestedBy),
       decidedByName: nameOf(r.decidedBy),
-      movements: mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, dispatchedByName: nameOf(m.dispatchedBy), receivedByName: nameOf(m.receivedBy) })),
+      cancelledByName: nameOf(r.cancelledBy),
+      movements: mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, dispatchedByName: nameOf(m.dispatchedBy), receivedByName: nameOf(m.receivedBy), fromName: m.fromLocationId ? locs.get(String(m.fromLocationId)) ?? null : null, toName: m.toLocationId ? locs.get(String(m.toLocationId)) ?? null : null })),
     };
   }
 

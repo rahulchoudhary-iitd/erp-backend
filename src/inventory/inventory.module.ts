@@ -1,6 +1,7 @@
 import { Global, Module, OnModuleInit } from '@nestjs/common';
 import { InjectModel, MongooseModule } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { Deliverable, DeliverableSchema, Project, ProjectSchema } from '../projects/projects.schemas';
 import { ProvisioningRegistry } from '../common/provisioning.registry';
 import { CatalogService } from './catalog.service';
 import { InventoryController } from './inventory.controller';
@@ -8,6 +9,7 @@ import {
   Bom, BomSchema, InventoryCategory, InventoryCategorySchema, InventoryGroup, InventoryGroupSchema, InventoryItem, InventoryItemSchema, LedgerEntry, LedgerEntrySchema, MaterialRequest, MaterialRequestSchema,
   Movement, MovementSchema, StockAdjustment, StockAdjustmentSchema, StockBalance, StockBalanceSchema, StockLocation, StockLocationSchema, StockReturn, StockReturnSchema,
 } from './inventory.schemas';
+import { LedgerService } from './ledger.service';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
 import { StockEngine } from './stock.engine';
@@ -16,6 +18,8 @@ import { StockEngine } from './stock.engine';
 @Module({
   imports: [
     MongooseModule.forFeature([
+      { name: Deliverable.name, schema: DeliverableSchema },
+      { name: Project.name, schema: ProjectSchema },
       { name: InventoryGroup.name, schema: InventoryGroupSchema },
       { name: InventoryCategory.name, schema: InventoryCategorySchema },
       { name: InventoryItem.name, schema: InventoryItemSchema },
@@ -30,7 +34,7 @@ import { StockEngine } from './stock.engine';
     ]),
   ],
   controllers: [InventoryController],
-  providers: [StockEngine, CatalogService, RequestsService, ReturnsService, AdjustmentsService],
+  providers: [StockEngine, LedgerService, CatalogService, RequestsService, ReturnsService, AdjustmentsService],
   exports: [StockEngine, CatalogService, RequestsService, MongooseModule],
 })
 export class InventoryModule implements OnModuleInit {

@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
+import { LedgerService } from './ledger.service';
 import { CatalogService } from './catalog.service';
 import {
   ApproveRequestDto, BomDto, CategoryDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto,
@@ -17,6 +18,7 @@ export class InventoryController {
     private readonly requests: RequestsService,
     private readonly returns: ReturnsService,
     private readonly adjustments: AdjustmentsService,
+    private readonly ledgerSvc: LedgerService,
   ) {}
 
   // ---------------------------------------------------------------- stock & catalog
@@ -35,9 +37,9 @@ export class InventoryController {
     return this.catalog.valueSummary(eid);
   }
 
-  @Get('ledger') @Perm('inventory.view')
-  ledger(@Eid() eid: string, @Query() q: LedgerQuery) {
-    return this.catalog.ledgerFor(eid, q);
+  @Get('ledger') @Perm('inventory.view', 'inventory.request')
+  ledger(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: LedgerQuery) {
+    return this.ledgerSvc.list(eid, q, u);
   }
 
   @Get('tree') @Perm('inventory.view', 'inventory.catalog', 'inventory.request', 'inventory.adjust')

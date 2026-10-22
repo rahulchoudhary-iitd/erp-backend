@@ -115,7 +115,7 @@ export class ProcurementService {
   /** Raise a purchase request for the unfulfilled part of a material-request line. */
   async createFromRequestLine(eid: string, actor: AuthUser, dto: { requestId: string; lineId: string; qty: number }) {
     return this.tx.run(async (session) => {
-      const { request, line } = await this.requestsSvc.markPurchaseRequested(eid, dto.requestId, dto.lineId, dto.qty, session);
+      const { request, line } = await this.requestsSvc.markPurchaseRequested(eid, dto.requestId, dto.lineId, dto.qty, session, actor);
       const deliverTo = (await this.catalog.defaultLocation(eid))._id;
       const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST', session);
       const [pr] = await this.prs.create(

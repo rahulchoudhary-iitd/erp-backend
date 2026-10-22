@@ -510,6 +510,12 @@ export class ProjectsService {
   }
 
   /** Used by other modules to validate and label a work target. */
+  /** deliverable id -> name, for screens that list documents tied to deliverables */
+  async deliverableNames(ids: Array<Types.ObjectId | string>) {
+    const rows = ids.length ? await this.deliverables.find({ _id: { $in: ids.map((i) => oid(String(i))) } }).select('name').lean() : [];
+    return new Map(rows.map((d: any) => [String(d._id), d.name as string]));
+  }
+
   async resolveTarget(eid: string, deliverableId?: string | null, projectId?: string | null) {
     if (deliverableId) {
       const d = await this.deliverables.findOne({ _id: oid(deliverableId), enterpriseId: oid(eid) }).lean();

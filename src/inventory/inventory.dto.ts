@@ -48,6 +48,8 @@ export class LedgerQuery extends PageQuery {
   @IsOptional() @IsMongoId() deliverableId?: string;
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsString() type?: string;
+  @IsOptional() @IsString() from?: string;
+  @IsOptional() @IsString() to?: string;
 }
 
 export class ImportRowDto {
