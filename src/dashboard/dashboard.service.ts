@@ -12,6 +12,8 @@ import { WorkCalendarService } from '../hr/attendance/calendar.service';
 import { LeaveRequest } from '../hr/leave/leave.schemas';
 import { Regularisation } from '../hr/attendance/attendance.schemas';
 import { InventoryItem, MaterialRequest, StockAdjustment, StockBalance, StockReturn } from '../inventory/inventory.schemas';
+import { ExecRequest } from '../execution/execution.schemas';
+import { LINES, canManageLine, lineEnabled } from '../projects/lines';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { TimeEntry } from '../timetracking/time.schemas';
@@ -31,6 +33,7 @@ export class DashboardService {
     @InjectModel(StockBalance.name) private readonly balances: Model<StockBalance>,
     @InjectModel(InventoryItem.name) private readonly items: Model<InventoryItem>,
     @InjectModel(PurchaseOrder.name) private readonly pos: Model<PurchaseOrder>,
+    @InjectModel(ExecRequest.name) private readonly execRequests: Model<ExecRequest>,
     @InjectModel(Invoice.name) private readonly invoices: Model<Invoice>,
     @InjectModel(TimeEntry.name) private readonly timers: Model<TimeEntry>,
     private readonly attendance: AttendanceService,
@@ -104,6 +107,48 @@ export class DashboardService {
       const due = open.reduce((a, i) => a + i.totalAmount - i.paidAmount, 0);
       const overdue = open.filter((i) => i.dueDate && i.dueDate < today).reduce((a, i) => a + i.totalAmount - i.paidAmount, 0);
       return { open: open.length, due: r2(due), overdue: r2(overdue) };
+    });
+
+    await Promise.all(jobs);
+    // one block per business line: deliverable health plus that line's own queues
+    if (has('projects') && can('projects.view_all', 'projects.view_assigned')) add('lines', async () => {
+      const mine = oid(u.sub);
+      const scope: any = { enterpriseId: E, isHidden: { $ne: true } };
+      if (!can('projects.view_all')) {
+        const ids = await this.projects.find({ enterpriseId: E, $or: [{ ownerId: mine }, { memberIds: mine }] }).distinct('_id');
+        scope.projectId = { $in: ids };
+      }
+      const rows = await this.deliverables.aggregate([
+        { $match: scope },
+        { $group: { _id: { kind: '$kind', cat: '$statusCategory' }, n: { $sum: 1 }, overdue: { $sum: { $cond: [{ $and: [{ $ne: ['$statusCategory', 'done'] }, { $lt: ['$dueDate', today] }, { $ne: ['$dueDate', null] }] }, 1, 0] } } } },
+      ]);
+      const myOpen = await this.deliverables.aggregate([
+        { $match: { ...scope, statusCategory: { $in: ['todo', 'active', 'blocked'] }, $or: [{ ownerId: mine }, { collaboratorIds: mine }] } },
+        { $group: { _id: '$kind', n: { $sum: 1 } } },
+      ]);
+      const result: any[] = [];
+      for (const L of LINES) {
+        if (!lineEnabled(u, L.key)) continue;
+        const mineRows = rows.filter((r) => (r._id.kind ?? 'studio') === L.key);
+        const c = (cat: string) => mineRows.filter((r) => r._id.cat === cat).reduce((a, r) => a + r.n, 0);
+        const total = mineRows.reduce((a, r) => a + r.n, 0);
+        const block: any = {
+          key: L.key, canManage: canManageLine(u, L.key), total,
+          todo: c('todo'), active: c('active'), blocked: c('blocked'), done: c('done'),
+          overdue: mineRows.reduce((a, r) => a + r.overdue, 0),
+          mine: myOpen.find((m) => (m._id ?? 'studio') === L.key)?.n ?? 0,
+        };
+        if (L.key === 'furniture' && can('inventory.view', 'inventory.approve', 'inventory.issue')) {
+          block.pendingApproval = out.approvals?.materialRequests ?? null;
+          block.toFulfil = out.approvals?.toFulfil ?? null;
+          block.lowStock = out.stock?.lowCount ?? null;
+        }
+        if (L.key === 'execution' && can('execution.view_all', 'execution.allocate', 'execution.store', 'execution.request')) {
+          block.requestsToDecide = await this.execRequests.countDocuments({ enterpriseId: E, 'lines.status': 'created' });
+        }
+        result.push(block);
+      }
+      return result;
     });
     await Promise.all(jobs);
     return out;

@@ -27,5 +27,6 @@ import { ExecRequestsService } from './requests.service';
   ],
   controllers: [ExecutionController],
   providers: [ExecCatalogService, ExecRequestsService, ExecPurchasingService, ExecReturnsService, ExecReportsService],
+  exports: [MongooseModule],
 })
 export class ExecutionModule {}

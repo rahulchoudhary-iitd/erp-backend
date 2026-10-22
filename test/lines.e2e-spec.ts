@@ -61,6 +61,9 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     expect(filtered.items[0].project.name).toBe('Villa 12');
     expect(filtered.counts.execution).toBe(1);
 
+    const dash = (await admin.get('/dashboard').expect(200)).body;
+    expect(dash.lines.map((l: any) => [l.key, l.total])).toEqual([['studio', 1], ['furniture', 1], ['execution', 2]]);
+
     // material and labour belong to furniture deliverables only
     const owned = (await admin.post(`/projects/${pid}/deliverables`, { name: 'Sofa', kind: 'studio', ownerId: adminId }).expect(201)).body;
     const item = await (async () => {
