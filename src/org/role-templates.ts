@@ -20,7 +20,6 @@ const SELF = ['attendance.self', 'attendance.checkin', 'leave.self', 'time.self'
 export const ROLE_TEMPLATES: RoleTemplate[] = [
   // ------------------------------------------------------------------ everyone
   { name: 'Employee', always: true, description: 'Everyday self-service access.', permissions: [...SELF, 'projects.view_assigned', 'projects.comment', 'deliverables.update', 'content.view'] },
-  { name: 'Manager', always: true, description: 'Approves leave & regularisation and sees the team.', permissions: ['users.view', ...SELF, 'attendance.team', 'attendance.approve', 'leave.approve', 'time.team', 'projects.view_assigned', 'projects.comment', 'deliverables.update'] },
   {
     name: 'HR', always: true, description: 'People, attendance, leave and holidays.',
     permissions: ['users.view', 'users.manage', 'departments.manage', 'attendance.self', 'attendance.view_all', 'attendance.adjust', 'attendance.approve', 'attendance.configure', 'attendance.export', 'holidays.manage', 'leave.self', 'leave.approve', 'leave.view_all', 'leave.configure', 'leave.adjust', 'time.view_all'],
