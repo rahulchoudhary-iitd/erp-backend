@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { ANY_MANAGE } from './lines';
+import { ANY_MANAGE, LINE_KEYS, LineKey } from './lines';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
 import { AllDeliverablesQuery, CommentDto, DeliverableDto, ProjectDto, ReorderDto, SetStatusDto, TemplateDto, TrackerDto, TrackerTemplateDto, UpdateDeliverableDto, UpdateProjectDto, WorkflowDto } from './projects.dto';
 import { ProjectsService } from './projects.service';
@@ -66,8 +66,8 @@ export class ProjectsController {
   }
 
   @Get('projects/:id/tracker') @Perm(...VIEW)
-  tracker(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
-    return this.tpl.getTracker(eid, u, id);
+  tracker(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Query('kind') kind?: LineKey) {
+    return this.tpl.getTracker(eid, u, id, LINE_KEYS.includes(kind as LineKey) ? kind : undefined);
   }
 
   @Put('projects/:id/tracker') @Perm('projects.manage', ...ANY_MANAGE, 'deliverables.update')
@@ -148,8 +148,8 @@ export class ProjectsController {
   }
 
   @Get('project-setup/templates') @Perm(...VIEW, 'projects.templates', 'projects.manage')
-  templates(@Eid() eid: string) {
-    return this.tpl.list(eid);
+  templates(@Eid() eid: string, @Query('kind') kind?: string) {
+    return this.tpl.list(eid, LINE_KEYS.includes(kind as LineKey) ? kind : undefined);
   }
 
   @Get('project-setup/template-library') @Perm('projects.templates')
@@ -188,8 +188,8 @@ export class ProjectsController {
   }
 
   @Get('project-setup/tracker-templates') @Perm(...VIEW, 'projects.templates')
-  trackerTemplates(@Eid() eid: string) {
-    return this.tpl.listTrackerTemplates(eid);
+  trackerTemplates(@Eid() eid: string, @Query('kind') kind?: string) {
+    return this.tpl.listTrackerTemplates(eid, LINE_KEYS.includes(kind as LineKey) ? kind : undefined);
   }
 
   @Post('project-setup/tracker-templates') @Perm('projects.templates')

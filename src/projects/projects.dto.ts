@@ -124,6 +124,7 @@ export class TemplateDto {
 }
 
 export class TrackerDto {
+  @IsOptional() @IsIn(['studio', 'furniture', 'execution']) kind?: 'studio' | 'furniture' | 'execution';
   @IsArray() @IsString({ each: true }) statusOptions: string[];
   @IsArray() @IsObject({ each: true }) stages: any[];
 }

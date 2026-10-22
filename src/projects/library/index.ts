@@ -16,6 +16,7 @@ export const TEMPLATE_LIBRARY: LibraryTemplate[] = [architectureStudio as Librar
 
 export interface LibraryTracker {
   key: string;
+  kind: 'studio' | 'furniture' | 'execution';
   name: string;
   description: string;
   statusOptions: string[];
@@ -23,4 +24,4 @@ export interface LibraryTracker {
 }
 
 /** Ready-made tracker (stage / section / item checklist) templates. */
-export const TRACKER_LIBRARY: LibraryTracker[] = [studioTracker];
+export const TRACKER_LIBRARY: LibraryTracker[] = [{ ...studioTracker, kind: 'studio' as const }];

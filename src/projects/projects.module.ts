@@ -31,12 +31,20 @@ export class ProjectsModule implements OnModuleInit {
     @InjectModel(Workflow.name) private readonly workflows: Model<Workflow>,
     @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
     @InjectModel(ProjectTemplate.name) private readonly templates: Model<ProjectTemplate>,
+    @InjectModel(TrackerTemplate.name) private readonly trackerTemplates: Model<TrackerTemplate>,
+    @InjectModel(ProjectTracker.name) private readonly projectTrackers: Model<ProjectTracker>,
   ) {}
 
   async onModuleInit() {
     // deliverables made before business lines existed: ones with material / labour history are furniture, the rest studio
     await this.deliverables.updateMany({ kind: { $exists: false } }, [{ $set: { kind: { $cond: [{ $or: [{ $gt: ['$materialCost', 0] }, { $gt: ['$laborCost', 0] }, { $ne: [{ $ifNull: ['$bomId', null] }, null] }] }, 'furniture', 'studio'] } } }]).catch(() => undefined);
     await this.templates.updateMany({ kind: { $exists: false } }, { $set: { kind: 'studio' } }).catch(() => undefined);
+    // trackers are kept per business line: existing ones are studio's, and the one-per-project / one-name-per-enterprise indexes widen
+    await this.trackerTemplates.updateMany({ kind: { $exists: false } }, { $set: { kind: 'studio' } }).catch(() => undefined);
+    await this.projectTrackers.updateMany({ kind: { $exists: false } }, { $set: { kind: 'studio' } }).catch(() => undefined);
+    await this.trackerTemplates.collection.dropIndex('enterpriseId_1_name_1').catch(() => undefined);
+    await this.projectTrackers.collection.dropIndex('projectId_1').catch(() => undefined);
+    await Promise.all([this.trackerTemplates.syncIndexes(), this.projectTrackers.syncIndexes()]).catch(() => undefined);
     this.provisioning.register('projects', async (eid: Types.ObjectId) => {
       if (await this.workflows.exists({ enterpriseId: eid })) return;
       await this.workflows.create({ enterpriseId: eid, name: 'Standard', isDefault: true, statuses: DEFAULT_STATUSES as any });

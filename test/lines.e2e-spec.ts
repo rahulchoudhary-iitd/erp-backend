@@ -102,4 +102,25 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     await exec.post(`/projects/from-template/${id(tpl)}`, { name: 'New from studio template' }).expect(403);
     expect((await studio.post(`/projects/from-template/${id(tpl)}`, { name: 'New from studio template' }).expect(201)).body.name).toBe('New from studio template');
   });
+
+  it('trackers and tracker templates are kept separately for each line', async () => {
+    const { adminToken } = await h.createEnterprise('Trk Co', ['projects', 'inventory', 'execution'], 'admin@trk.test');
+    const a = h.api(adminToken);
+    const stages = (t: string) => [{ title: t, subSections: [{ title: null, items: [{ name: `${t} item`, status: [], remarks: '', dependencies: [] }] }] }];
+    const ts = (await a.post('/project-setup/tracker-templates').send({ name: 'Std', kind: 'studio', statusOptions: ['A'], stages: stages('S') }).expect(201)).body;
+    const tf = (await a.post('/project-setup/tracker-templates').send({ name: 'Std', kind: 'furniture', statusOptions: ['B'], stages: stages('F') }).expect(201)).body; // same name, different line
+    expect((await a.get('/project-setup/tracker-templates?kind=furniture').expect(200)).body.map((t: any) => t.id)).toEqual([tf.id ?? tf._id]);
+    expect((await a.get('/project-setup/tracker-templates?kind=studio').expect(200)).body).toHaveLength(1);
+
+    const pid = (await a.post('/projects', { name: 'P' }).expect(201)).body.id;
+    await a.post(`/projects/${pid}/tracker/apply/${ts.id ?? ts._id}`).expect(201);
+    await a.post(`/projects/${pid}/tracker/apply/${tf.id ?? tf._id}`).expect(201);
+    expect((await a.get(`/projects/${pid}/tracker?kind=studio`).expect(200)).body.stages[0].title).toBe('S');
+    expect((await a.get(`/projects/${pid}/tracker?kind=furniture`).expect(200)).body.stages[0].title).toBe('F');
+    expect((await a.get(`/projects/${pid}/tracker?kind=execution`).expect(200)).body.stages).toEqual([]);
+
+    // a project template can only carry a tracker of its own line
+    await a.post('/project-setup/templates').send({ name: 'T1', kind: 'execution', trackerTemplateId: ts.id ?? ts._id, items: [] }).expect(400);
+    await a.post('/project-setup/templates').send({ name: 'T2', kind: 'furniture', trackerTemplateId: tf.id ?? tf._id, items: [] }).expect(201);
+  });
 });

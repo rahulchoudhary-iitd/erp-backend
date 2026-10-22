@@ -1,5 +1,5 @@
 import { defined } from '../common/utils/pagination';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
 import { Model, Types } from 'mongoose';
@@ -7,6 +7,7 @@ import { AuthUser } from '../common/decorators';
 import { oid } from '../common/db/objectid';
 import { addDays } from '../common/utils/dates';
 import { AuditService } from '../audit/audit.service';
+import { LineKey, canManageLine, lineEnabled, lineLabel } from './lines';
 import { ProjectsService } from './projects.service';
 import { TEMPLATE_LIBRARY, TRACKER_LIBRARY } from './library';
 import { Deliverable, Project, ProjectTemplate, ProjectTracker, TrackerTemplate } from './projects.schemas';
@@ -23,8 +24,8 @@ export class TemplatesService {
     private readonly audit: AuditService,
   ) {}
 
-  list(eid: string) {
-    return this.templates.find({ enterpriseId: oid(eid) }).sort({ name: 1 });
+  list(eid: string, kind?: string) {
+    return this.templates.find({ enterpriseId: oid(eid), ...(kind ? { kind } : {}) }).sort({ name: 1 });
   }
 
   private validateItems(items: Array<{ key: string; dependsOn?: string[] }>) {
@@ -51,6 +52,13 @@ export class TemplatesService {
 
   async save(eid: string, id: string | null, dto: any, actor: AuthUser) {
     this.validateItems(dto.items ?? []);
+    // a template's tracker has to be one of the same business line
+    if (dto.trackerTemplateId) {
+      const kind = dto.kind ?? (id ? (await this.templates.findOne({ _id: oid(id), enterpriseId: oid(eid) }).lean())?.kind : undefined) ?? 'studio';
+      const tr = await this.trackerTemplates.findOne({ _id: oid(dto.trackerTemplateId), enterpriseId: oid(eid) }).lean();
+      if (!tr) throw new NotFoundException('Tracker template not found');
+      if ((tr.kind ?? 'studio') !== kind) throw new BadRequestException(`That tracker belongs to ${lineLabel(tr.kind ?? 'studio')}, not ${lineLabel(kind)}`);
+    }
     if (id) {
       const t = await this.templates.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, defined(dto), { new: true });
       if (!t) throw new NotFoundException('Template not found');
@@ -63,7 +71,7 @@ export class TemplatesService {
   }
 
   library() {
-    return TEMPLATE_LIBRARY.map((t) => ({ key: t.key, name: t.name, description: t.description, itemCount: t.items.length }));
+    return TEMPLATE_LIBRARY.map((t) => ({ key: t.key, kind: t.kind, name: t.name, description: t.description, itemCount: t.items.length }));
   }
 
   async installFromLibrary(eid: string, key: string, actor: AuthUser) {
@@ -76,20 +84,20 @@ export class TemplatesService {
   }
 
   trackerLibrary() {
-    return TRACKER_LIBRARY.map((t) => ({ key: t.key, name: t.name, description: t.description, itemCount: t.stages.reduce((n, st) => n + st.subSections.reduce((m: number, ss: any) => m + ss.items.length, 0), 0) }));
+    return TRACKER_LIBRARY.map((t) => ({ key: t.key, kind: t.kind, name: t.name, description: t.description, itemCount: t.stages.reduce((n, st) => n + st.subSections.reduce((m: number, ss: any) => m + ss.items.length, 0), 0) }));
   }
 
   private async ensureLibraryTracker(eid: string, key: string) {
     const t = TRACKER_LIBRARY.find((x) => x.key === key);
     if (!t) throw new NotFoundException('Unknown library tracker');
-    const existing = await this.trackerTemplates.findOne({ enterpriseId: oid(eid), name: t.name });
-    return existing ?? (await this.trackerTemplates.create({ enterpriseId: oid(eid), name: t.name, statusOptions: t.statusOptions, stages: this.normaliseStages(JSON.parse(JSON.stringify(t.stages))) }));
+    const existing = await this.trackerTemplates.findOne({ enterpriseId: oid(eid), kind: t.kind, name: t.name });
+    return existing ?? (await this.trackerTemplates.create({ enterpriseId: oid(eid), kind: t.kind, name: t.name, statusOptions: t.statusOptions, stages: this.normaliseStages(JSON.parse(JSON.stringify(t.stages))) }));
   }
 
   async installTrackerFromLibrary(eid: string, key: string) {
     const t = TRACKER_LIBRARY.find((x) => x.key === key);
     if (!t) throw new NotFoundException('Unknown library tracker');
-    if (await this.trackerTemplates.exists({ enterpriseId: oid(eid), name: t.name })) throw new ConflictException('This tracker template is already installed');
+    if (await this.trackerTemplates.exists({ enterpriseId: oid(eid), kind: t.kind, name: t.name })) throw new ConflictException('This tracker template is already installed');
     const tracker = await this.ensureLibraryTracker(eid, key);
     // library project templates that were installed earlier without a tracker get linked to it
     const names = TEMPLATE_LIBRARY.filter((x) => x.trackerKey === key).map((x) => x.name);
@@ -124,7 +132,7 @@ export class TemplatesService {
     const r = await this.addItems(eid, actor, project, t);
     let tracker = false;
     if (t.trackerTemplateId) {
-      const current = await this.trackers.findOne({ projectId: project._id }).lean();
+      const current = await this.trackers.findOne({ projectId: project._id, kind: t.kind ?? 'studio' }).lean();
       const empty = !current?.stages?.length;
       if (empty) tracker = !!(await this.applyTrackerTemplate(eid, String(project._id), String(t.trackerTemplateId), actor).catch(() => null));
     }
@@ -159,8 +167,8 @@ export class TemplatesService {
 
   // ---------------------------------------------------------------- tracker
 
-  listTrackerTemplates(eid: string) {
-    return this.trackerTemplates.find({ enterpriseId: oid(eid) }).sort({ name: 1 });
+  listTrackerTemplates(eid: string, kind?: string) {
+    return this.trackerTemplates.find({ enterpriseId: oid(eid), ...(kind ? { kind } : {}) }).sort({ name: 1 });
   }
 
   private normaliseStages(stages: any[]): any[] {
@@ -182,8 +190,8 @@ export class TemplatesService {
     }));
   }
 
-  async saveTrackerTemplate(eid: string, id: string | null, dto: { name: string; statusOptions: string[]; stages: any[] }) {
-    const data = { name: dto.name, statusOptions: dto.statusOptions, stages: this.normaliseStages(dto.stages) };
+  async saveTrackerTemplate(eid: string, id: string | null, dto: { name: string; kind?: LineKey; statusOptions: string[]; stages: any[] }) {
+    const data = { name: dto.name, ...(dto.kind ? { kind: dto.kind } : {}), statusOptions: dto.statusOptions, stages: this.normaliseStages(dto.stages) };
     if (id) {
       const t = await this.trackerTemplates.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, data, { new: true });
       if (!t) throw new NotFoundException();
@@ -197,15 +205,24 @@ export class TemplatesService {
     return { ok: true };
   }
 
-  async getTracker(eid: string, actor: AuthUser, projectId: string) {
-    const p = await this.svc.assertProjectAccess(eid, actor, projectId);
-    return (await this.trackers.findOne({ projectId: p._id })) ?? { projectId: String(p._id), statusOptions: [], stages: [] };
+  /** a project keeps one tracker per business line; people see and edit only the lines they work in */
+  private trackerLine(actor: AuthUser, kind: LineKey = 'studio', edit = false) {
+    if (!lineEnabled(actor, kind)) throw new BadRequestException(`${lineLabel(kind)} is not switched on for this enterprise`);
+    if (edit && !canManageLine(actor, kind) && !actor.permissions.has('projects.manage') && !actor.permissions.has('deliverables.update')) throw new ForbiddenException(`You can't change the ${lineLabel(kind)} tracker`);
+    return kind;
   }
 
-  async saveTracker(eid: string, actor: AuthUser, projectId: string, dto: { statusOptions: string[]; stages: any[] }) {
+  async getTracker(eid: string, actor: AuthUser, projectId: string, kind?: LineKey) {
     const p = await this.svc.assertProjectAccess(eid, actor, projectId);
+    const k = this.trackerLine(actor, kind);
+    return (await this.trackers.findOne({ projectId: p._id, kind: k })) ?? { projectId: String(p._id), kind: k, statusOptions: [], stages: [] };
+  }
+
+  async saveTracker(eid: string, actor: AuthUser, projectId: string, dto: { kind?: LineKey; statusOptions: string[]; stages: any[] }) {
+    const p = await this.svc.assertProjectAccess(eid, actor, projectId);
+    const k = this.trackerLine(actor, dto.kind, true);
     return this.trackers.findOneAndUpdate(
-      { projectId: p._id },
+      { projectId: p._id, kind: k },
       { enterpriseId: oid(eid), statusOptions: dto.statusOptions, stages: this.normaliseStages(dto.stages), updatedBy: oid(actor.sub) },
       { upsert: true, new: true },
     );
@@ -214,6 +231,6 @@ export class TemplatesService {
   async applyTrackerTemplate(eid: string, projectId: string, templateId: string, actor: AuthUser) {
     const t = await this.trackerTemplates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) });
     if (!t) throw new NotFoundException('Tracker template not found');
-    return this.saveTracker(eid, actor, projectId, { statusOptions: t.statusOptions, stages: JSON.parse(JSON.stringify(t.stages)) });
+    return this.saveTracker(eid, actor, projectId, { kind: t.kind ?? 'studio', statusOptions: t.statusOptions, stages: JSON.parse(JSON.stringify(t.stages)) });
   }
 }

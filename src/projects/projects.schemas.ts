@@ -158,18 +158,23 @@ ProjectTemplateSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
 export class TrackerTemplate {
   @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
   @Prop({ required: true }) name: string;
+  /** the business line this tracker is for - studio, furniture and execution each keep their own */
+  @Prop({ enum: ['studio', 'furniture', 'execution'], default: 'studio', index: true }) kind: 'studio' | 'furniture' | 'execution';
   @Prop({ type: [String], default: [] }) statusOptions: string[];
   @Prop({ type: Object, default: [] }) stages: any[];
 }
 export const TrackerTemplateSchema = SchemaFactory.createForClass(TrackerTemplate);
-TrackerTemplateSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
+TrackerTemplateSchema.index({ enterpriseId: 1, kind: 1, name: 1 }, { unique: true });
 
 @Schema({ collection: 'project_trackers', ...baseOptions })
 export class ProjectTracker {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
-  @Prop({ type: Types.ObjectId, required: true, unique: true }) projectId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  /** a project keeps one tracker per business line */
+  @Prop({ enum: ['studio', 'furniture', 'execution'], default: 'studio' }) kind: 'studio' | 'furniture' | 'execution';
   @Prop({ type: [String], default: [] }) statusOptions: string[];
   @Prop({ type: Object, default: [] }) stages: any[];
   @Prop({ type: Types.ObjectId }) updatedBy?: Types.ObjectId;
 }
 export const ProjectTrackerSchema = SchemaFactory.createForClass(ProjectTracker);
+ProjectTrackerSchema.index({ projectId: 1, kind: 1 }, { unique: true });
