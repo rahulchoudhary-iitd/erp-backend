@@ -79,6 +79,10 @@ describe('attendance, eSSL push, regularisation and leave (e2e)', () => {
     expect(((await asha.get(`/leave/balances?year=${y}`)).body as any[]).find((b) => b.code === 'CL').pending).toBe(1);
     await admin.post(`/leave/requests/${lr.body.id}/approve`, {}).expect(201);
     expect(((await asha.get(`/leave/balances?year=${y}`)).body as any[]).find((b) => b.code === 'CL')).toMatchObject({ used: 1, pending: 0, available: 11 });
+    const det = (await admin.get(`/leave/requests/${lr.body.id}`).expect(200)).body;
+    expect(det.history.map((h: any) => h.action)).toEqual(['created', 'approved']);
+    expect(det).toMatchObject({ user: { name: expect.any(String) }, decidedByName: expect.any(String), balance: { code: 'CL', used: 1 } });
+    expect(det.history[0].byName).toBeTruthy();
     month = (await asha.get(`/attendance/me?year=${y}&month=${m}`).expect(200)).body;
     expect(dayOf(month, thu).status).toBe('leave');
 

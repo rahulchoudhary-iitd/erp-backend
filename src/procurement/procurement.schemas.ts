@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+import { HistoryEntrySchema } from '../common/history';
 import { baseOptions } from '../common/db/schema-utils';
 import { Attachment } from '../projects/projects.schemas';
 
@@ -79,6 +80,8 @@ export class PurchaseRequest {
   @Prop({ enum: ['open', 'partially_approved', 'fully_approved', 'closed', 'cancelled'], default: 'open' }) status: string;
   @Prop() notes?: string;
   @Prop({ type: [PrLineSchema], default: [] }) lines: PrLine[];
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const PurchaseRequestSchema = SchemaFactory.createForClass(PurchaseRequest);
 PurchaseRequestSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
@@ -123,6 +126,9 @@ export class PurchaseOrder {
   @Prop() approvedAt?: Date;
   @Prop() cancelReason?: string;
   @Prop({ type: [Attachment], default: [] }) attachments: Attachment[];
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop() cancelledAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const PurchaseOrderSchema = SchemaFactory.createForClass(PurchaseOrder);
 PurchaseOrderSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });

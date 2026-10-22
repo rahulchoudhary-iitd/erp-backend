@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+import { HistoryEntrySchema } from '../../common/history';
 import { baseOptions } from '../../common/db/schema-utils';
 
 @Schema({ collection: 'leave_types', ...baseOptions })
@@ -61,6 +62,9 @@ export class LeaveRequest {
   @Prop() decisionNote?: string;
   /** Per-day breakdown so attendance can grade each date precisely: { "2026-10-21": 1 | 0.5 } */
   @Prop({ type: Object, default: {} }) breakdown: Record<string, number>;
+  @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
+  @Prop() cancelledAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
 }
 export const LeaveRequestSchema = SchemaFactory.createForClass(LeaveRequest);
 LeaveRequestSchema.index({ enterpriseId: 1, userId: 1, startDate: 1, endDate: 1 });

@@ -7,6 +7,7 @@ import { CounterService } from '../common/counter.service';
 import { TxService } from '../common/tx.service';
 import { escapeRegex, defined } from '../common/utils/pagination';
 import { r2, r4 } from '../common/utils/num';
+import { historyEntry } from '../common/history';
 import { AuditService } from '../audit/audit.service';
 import { CatalogService } from '../inventory/catalog.service';
 import { InventoryItem, Movement, StockLocation } from '../inventory/inventory.schemas';
@@ -107,6 +108,7 @@ export class ProcurementService {
     const pr = await this.prs.create({
       enterpriseId: oid(eid), number, initiation: 'standalone', createdBy: oid(actor.sub), notes: dto.notes,
       lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: by.get(l.itemId)!.name, unit: by.get(l.itemId)!.unit, quantity: l.qty, deliverToLocationId: def._id, quotes: [], status: 'open' })),
+      history: [historyEntry(actor, 'created', `Raised a purchase request for ${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'}`, dto.notes)],
     });
     this.audit.record(actor, 'procurement.pr_created', 'purchase_request', pr._id, { number });
     return pr;
@@ -119,7 +121,7 @@ export class ProcurementService {
       const deliverTo = (await this.catalog.defaultLocation(eid))._id;
       const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST', session);
       const [pr] = await this.prs.create(
-        [{ enterpriseId: oid(eid), number, initiation: 'material_request', createdBy: oid(actor.sub), lines: [{ itemId: line.itemId, itemName: line.itemName, unit: line.unit, quantity: dto.qty, deliverToLocationId: deliverTo, originRequestId: request._id, originLineId: line._id, originNumber: request.number, quotes: [], status: 'open' }] }],
+        [{ enterpriseId: oid(eid), number, initiation: 'material_request', createdBy: oid(actor.sub), lines: [{ itemId: line.itemId, itemName: line.itemName, unit: line.unit, quantity: dto.qty, deliverToLocationId: deliverTo, originRequestId: request._id, originLineId: line._id, originNumber: request.number, quotes: [], status: 'open' }], history: [historyEntry(actor, 'created', `Raised from material request #${request.number} for ${dto.qty} ${line.unit} of ${line.itemName}`, undefined, { item: line.itemName, qty: dto.qty, request: request.number })] }],
         { session },
       );
       this.audit.record(actor, 'procurement.pr_from_request', 'purchase_request', pr._id, { number, request: request.number });
@@ -134,17 +136,19 @@ export class ProcurementService {
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.prs.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.prs.countDocuments(filter)]);
     const people = await this.users.refs(items.map((i) => i.createdBy));
-    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, createdByUser: people.get(String(p.createdBy)) ?? null, lines: p.lines.map(this.lineOut) })), total, page, limit };
+    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, createdByUser: people.get(String(p.createdBy)) ?? null, createdByName: people.get(String(p.createdBy))?.name ?? null, lines: p.lines.map(this.lineOut) })), total, page, limit };
   }
 
   private lineOut = (l: any) => ({ ...l, id: String(l._id), _id: undefined, quotes: (l.quotes ?? []).map((q: any) => ({ ...q, id: String(q._id), _id: undefined })) });
 
   async getPr(eid: string, id: string) {
     const pr = await this.loadPr(eid, id);
-    const people = await this.users.refs([pr.createdBy, ...pr.lines.flatMap((l) => l.quotes.map((q) => q.quotedBy))]);
+    const people = await this.users.refs([pr.createdBy, pr.cancelledBy, ...pr.lines.flatMap((l) => l.quotes.flatMap((q) => [q.quotedBy, q.allocation?.approvedBy]))]);
+    const poIds = [...new Set(pr.lines.flatMap((l) => l.quotes.map((q) => q.allocation?.poId)).filter(Boolean).map(String))];
+    const poNums = new Map((poIds.length ? await this.pos.find({ _id: { $in: poIds.map(oid) } }).select('poNumber status').lean() : []).map((p: any) => [String(p._id), p]));
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
     const o: any = pr.toJSON();
-    return { ...o, createdByName: people.get(String(pr.createdBy))?.name, lines: o.lines.map((l: any) => ({ ...l, deliverToName: l.deliverToLocationId ? locs.get(String(l.deliverToLocationId)) : null, quotes: l.quotes.map((q: any) => ({ ...q, quotedByName: people.get(String(q.quotedBy))?.name })) })) };
+    return { ...o, createdByName: people.get(String(pr.createdBy))?.name, lines: o.lines.map((l: any) => ({ ...l, deliverToName: l.deliverToLocationId ? locs.get(String(l.deliverToLocationId)) : null, quotes: l.quotes.map((q: any) => ({ ...q, quotedByName: people.get(String(q.quotedBy))?.name, allocation: q.allocation ? { ...q.allocation, approvedByName: people.get(String(q.allocation.approvedBy))?.name ?? null, poNumber: q.allocation.poId ? (poNums.get(String(q.allocation.poId)) as any)?.poNumber ?? null : null } : q.allocation })) })) };
   }
 
   async cancelLine(eid: string, actor: AuthUser, prId: string, lineId: string) {
@@ -155,6 +159,7 @@ export class ProcurementService {
       if (line.quotes.some((q) => q.allocation?.status === 'locked')) throw new BadRequestException('This line is already on a purchase order');
       line.status = 'cancelled';
       pr.status = prHeaderStatus(pr.lines.map((l) => l.status));
+      pr.history.push(historyEntry(actor, 'cancelled', `Cancelled the line for ${line.itemName}`, undefined, { item: line.itemName, qty: line.quantity }));
       await pr.save({ session: session ?? undefined });
       if (line.originRequestId && line.originLineId) {
         // give the shortfall back to the requester's line so it can be fulfilled another way
@@ -177,6 +182,7 @@ export class ProcurementService {
       if (!line || line.status === 'cancelled') throw new NotFoundException('Line not found');
       if (line.quotes.some((q) => !q.cancelled && eq(q.vendorId, vendor._id))) throw new ConflictException('This vendor has already quoted for the line - edit that quote instead');
       line.quotes.push({ vendorId: vendor._id, vendorName: vendor.name, unitPrice: dto.unitPrice, quantityOffered: dto.quantityOffered, quotedBy: oid(actor.sub), quotedAt: new Date(), validUntil: dto.validUntil, leadTimeDays: dto.leadTimeDays, notes: dto.notes, allocation: null, cancelled: false } as any);
+      pr.history.push(historyEntry(actor, 'quoted', `${vendor.name} quoted ${dto.quantityOffered} ${line.unit} of ${line.itemName} at ${dto.unitPrice}`, dto.notes, { vendor: vendor.name, item: line.itemName, unitPrice: dto.unitPrice, qty: dto.quantityOffered, leadTimeDays: dto.leadTimeDays }));
       await pr.save({ session: session ?? undefined });
     });
     return this.getPr(eid, prId);
@@ -188,6 +194,7 @@ export class ProcurementService {
     if (!q) throw new NotFoundException('Quote not found');
     if (q.allocation && q.allocation.status !== 'unapproved') throw new BadRequestException('Un-approve the allocation before changing this quote');
     Object.assign(q, defined(dto));
+    pr.history.push(historyEntry(actor, 'quote_edited', `Changed ${q.vendorName}'s quote`, undefined, { vendor: q.vendorName, unitPrice: q.unitPrice, qty: q.quantityOffered }));
     await pr.save();
     return this.getPr(eid, prId);
   }
@@ -201,6 +208,7 @@ export class ProcurementService {
       if (q.allocation?.status === 'locked') throw new BadRequestException('This quote is already on a purchase order');
       q.cancelled = true;
       if (q.allocation) q.allocation.status = 'unapproved';
+      pr.history.push(historyEntry(actor, 'cancelled', `Withdrew ${q.vendorName}'s quote for ${line.itemName}`));
       this.recompute(pr);
       await pr.save({ session: session ?? undefined });
     });
@@ -218,6 +226,7 @@ export class ProcurementService {
       const others = line.quotes.filter((x) => String(x._id) !== quoteId && !x.cancelled && x.allocation && x.allocation.status !== 'unapproved').reduce((a, x) => a + (x.allocation?.qty ?? 0), 0);
       if (qty > line.quantity - others + 1e-9) throw new BadRequestException(`Only ${r4(line.quantity - others)} is left to allocate`);
       q.allocation = { qty, status: 'approved', approvedBy: oid(actor.sub), approvedAt: new Date() } as any;
+      pr.history.push(historyEntry(actor, 'approved', `Chose ${q.vendorName} for ${qty} ${line.unit} of ${line.itemName}`, undefined, { vendor: q.vendorName, item: line.itemName, qty, unitPrice: q.unitPrice, value: r2(qty * q.unitPrice) }));
       this.recompute(pr);
       await pr.save({ session: session ?? undefined });
       this.audit.record(actor, 'procurement.allocated', 'purchase_request', pr._id, { vendor: q.vendorName, qty });
@@ -232,6 +241,7 @@ export class ProcurementService {
       if (!q?.allocation) throw new NotFoundException('Nothing allocated');
       if (q.allocation.status === 'locked') throw new ForbiddenException('Already on a purchase order');
       q.allocation.status = 'unapproved';
+      pr.history.push(historyEntry(actor, 'unapproved', `Withdrew the choice of ${q.vendorName}`));
       this.recompute(pr);
       await pr.save({ session: session ?? undefined });
     });
@@ -283,6 +293,7 @@ export class ProcurementService {
           enterpriseSnapshot: { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, country: ent.country, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone },
           status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total,
           createdBy: oid(actor.sub),
+          history: [historyEntry(actor, 'created', `Created ${prefix}-${String(number).padStart(5, '0')} for ${vendor.name} (${lines.length} line${lines.length === 1 ? '' : 's'}, total ${total})`, dto.notes, { vendor: vendor.name, total, expectedDate: dto.expectedDate })],
           lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
         }],
         { session },
@@ -292,6 +303,7 @@ export class ProcurementService {
         q.allocation.poId = po._id;
       }
       for (const pr of cache.values()) {
+        pr.history.push(historyEntry(actor, 'ordered', `Placed on ${po.poNumber} with ${vendor.name}`, undefined, { po: po.poNumber, vendor: vendor.name }));
         this.recompute(pr);
         await pr.save({ session: session ?? undefined });
       }
@@ -309,14 +321,18 @@ export class ProcurementService {
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.pos.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.pos.countDocuments(filter)]);
-    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, vendorName: p.vendorSnapshot?.name, lines: p.lines.map(this.lineOut) })), total, page, limit };
+    const people = await this.users.refs(items.flatMap((p: any) => [p.createdBy, p.approvedBy, p.cancelledBy]));
+    const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
+    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, vendorName: p.vendorSnapshot?.name, createdByName: nm(p.createdBy), approvedByName: nm(p.approvedBy), cancelledByName: nm(p.cancelledBy), lines: p.lines.map(this.lineOut) })), total, page, limit };
   }
 
   async getPo(eid: string, id: string) {
     const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!po) throw new NotFoundException('Purchase order not found');
-    const people = await this.users.refs([po.createdBy, po.approvedBy]);
-    return { ...po.toJSON(), createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null };
+    const people = await this.users.refs([po.createdBy, po.approvedBy, po.cancelledBy]);
+    const prs = new Map((await this.prs.find({ _id: { $in: [...new Set(po.lines.map((l) => String(l.prId)))].map(oid) } }).select('number').lean()).map((p: any) => [String(p._id), p.number]));
+    const o: any = po.toJSON();
+    return { ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null, lines: o.lines.map((l: any) => ({ ...l, prNumber: prs.get(String(l.prId)) ?? null, pending: r4(l.qty - l.receivedQty) })) };
   }
 
   async approvePo(eid: string, actor: AuthUser, id: string) {
@@ -326,6 +342,7 @@ export class ProcurementService {
     po.status = 'approved';
     po.approvedBy = oid(actor.sub);
     po.approvedAt = new Date();
+    po.history.push(historyEntry(actor, 'approved', `Approved ${po.poNumber} (${po.totalAmount})`, undefined, { total: po.totalAmount }));
     await po.save();
     await this.notifications.notify(eid, [po.createdBy], { type: 'procurement.po_approved', title: `${po.poNumber} approved`, link: `/procurement/orders/${po._id}`, email: true });
     this.audit.record(actor, 'procurement.po_approved', 'purchase_order', po._id, { poNumber: po.poNumber });
@@ -340,6 +357,9 @@ export class ProcurementService {
       if (po.lines.some((l) => l.receivedQty > 0)) throw new BadRequestException('Goods have already been received against this order');
       po.status = 'cancelled';
       po.cancelReason = reason;
+      po.cancelledBy = oid(actor.sub);
+      po.cancelledAt = new Date();
+      po.history.push(historyEntry(actor, 'cancelled', `Cancelled ${po.poNumber}`, reason));
       po.lines.forEach((l) => (l.status = 'cancelled'));
       await po.save({ session: session ?? undefined });
       // allocations return to the pool so the lines can be ordered again
@@ -384,6 +404,8 @@ export class ProcurementService {
         }
       }
       po.status = po.lines.every((l) => l.status === 'fully_received') ? 'fully_received' : 'partially_received';
+      const got = dto.lines.map((r) => { const l = po.lines.find((x) => String(x._id) === r.lineId)!; return { item: l.itemName, qty: r.qty, unit: l.unit, value: r2(r.qty * l.unitPrice) }; });
+      po.history.push(historyEntry(actor, 'received', `Received ${got.map((g) => `${g.qty} ${g.unit} ${g.item}`).join(', ')} into ${po.deliverToName ?? 'the store'}`, dto.note, { invoiceNo: dto.invoiceNo, lines: got, value: r2(got.reduce((a, g) => a + g.value, 0)) }));
       await po.save({ session: session ?? undefined });
       for (const pr of prCache.values()) {
         this.recompute(pr);

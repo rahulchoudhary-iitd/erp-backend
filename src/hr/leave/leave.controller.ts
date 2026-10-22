@@ -45,6 +45,11 @@ export class LeaveController {
     return this.svc.list(eid, u, scope, status, year ? Number(year) : undefined);
   }
 
+  @Get('requests/:id') @Perm('leave.self', 'leave.approve', 'leave.view_all')
+  detail(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.svc.detail(eid, u, id);
+  }
+
   @Post('requests') @Perm('leave.self')
   request(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: LeaveRequestDto) {
     return this.svc.request(eid, u, b);

@@ -72,7 +72,14 @@ describe('projects, inventory and procurement (e2e)', () => {
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 3 }], invoiceNo: 'TT-1' }).expect(201);
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 3 }] }).expect(400); // only 2 due
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 2 }] }).expect(201);
-    expect(((await a.get(`/procurement/orders/${poId}`).expect(200)).body as any).status).toBe('fully_received');
+    const poFull = (await a.get(`/procurement/orders/${poId}`).expect(200)).body as any;
+    expect(poFull.status).toBe('fully_received');
+    expect(poFull.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'received', 'received']);
+    expect(poFull).toMatchObject({ createdByName: expect.any(String), approvedByName: expect.any(String) });
+    expect(poFull.history[2].data).toMatchObject({ invoiceNo: 'TT-1' });
+    const prFull = (await a.get(`/procurement/requests/${prId}`).expect(200)).body as any;
+    expect(prFull.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(['created', 'quoted', 'approved', 'ordered']));
+    expect(prFull.lines[0].quotes[0].allocation).toMatchObject({ approvedByName: expect.any(String), poNumber: poFull.poNumber });
     stock = (await a.get('/inventory/stock').expect(200)).body;
     const ply = stock.items.find((i: any) => i.name === 'Plywood 18mm');
     expect(ply).toMatchObject({ qty: 5, avgCost: 1200 });

@@ -5,6 +5,7 @@ import { AuthUser } from '../../common/decorators';
 import { eq, oid } from '../../common/db/objectid';
 import { addDays, eachDay, todayIn } from '../../common/utils/dates';
 import { r2 } from '../../common/utils/num';
+import { historyEntry } from '../../common/history';
 import { AuditService } from '../../audit/audit.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { User } from '../../org/org.schemas';
@@ -159,6 +160,10 @@ export class LeaveService {
       startDate: dto.startDate, endDate: dto.endDate, halfDay: dto.halfDay ?? null, days, reason: dto.reason,
       status: auto ? 'approved' : 'pending', approverId: user.managerId ?? null, breakdown,
       ...(auto ? { decidedAt: new Date(), decidedBy: user._id } : {}),
+      history: [
+        historyEntry(actor, 'created', `Applied for ${days} day${days === 1 ? '' : 's'} of ${type.name} (${dto.startDate}${dto.startDate === dto.endDate ? '' : ` to ${dto.endDate}`}${dto.halfDay ? `, ${dto.halfDay} half` : ''})`, dto.reason, { days, available: type.unlimited ? null : r2(bal.allocated + bal.carriedForward + bal.adjustment - bal.used - bal.pending), approverId: user.managerId ? String(user.managerId) : null }),
+        ...(auto ? [historyEntry(actor, 'approved', `${type.name} does not need approval - approved automatically`)] : []),
+      ],
     });
     await this.balances.updateOne({ _id: bal._id }, { $inc: auto ? { used: days } : { pending: days } });
 
@@ -180,7 +185,7 @@ export class LeaveService {
     if (!r) throw new NotFoundException('Request not found');
     if (r.status !== 'pending') throw new BadRequestException(`Request is already ${r.status}`);
     if (!this.canDecide(r, actor)) throw new ForbiddenException('You cannot decide this request');
-    const claimed = await this.requests.findOneAndUpdate({ _id: r._id, status: 'pending' }, { status: approve ? 'approved' : 'rejected', decidedBy: oid(actor.sub), decidedAt: new Date(), decisionNote: note }, { new: true });
+    const claimed = await this.requests.findOneAndUpdate({ _id: r._id, status: 'pending' }, { status: approve ? 'approved' : 'rejected', decidedBy: oid(actor.sub), decidedAt: new Date(), decisionNote: note, $push: { history: historyEntry(actor, approve ? 'approved' : 'rejected', `${approve ? 'Approved' : 'Rejected'} ${r.days} day${r.days === 1 ? '' : 's'} of ${r.leaveTypeName}${eq(r.approverId, actor.sub) ? '' : ' (not the assigned approver)'}`, note, { days: r.days }) } }, { new: true });
     if (!claimed) throw new ConflictException('Someone else just decided this request');
     const year = Number(r.startDate.slice(0, 4));
     await this.balances.updateOne({ enterpriseId: oid(eid), userId: r.userId, leaveTypeId: r.leaveTypeId, year }, { $inc: { pending: -r.days, ...(approve ? { used: r.days } : {}) } });
@@ -196,7 +201,7 @@ export class LeaveService {
     const today = todayIn(await this.cal.timezone(eid));
     if (r.status === 'approved' && r.startDate <= today) throw new BadRequestException('Leave that has already started cannot be cancelled - ask your manager');
     const was = r.status;
-    const claimed = await this.requests.findOneAndUpdate({ _id: r._id, status: was }, { status: 'cancelled' }, { new: true });
+    const claimed = await this.requests.findOneAndUpdate({ _id: r._id, status: was }, { status: 'cancelled', cancelledBy: oid(actor.sub), cancelledAt: new Date(), $push: { history: historyEntry(actor, 'cancelled', `Cancelled ${was === 'approved' ? 'approved' : 'pending'} leave - ${r.days} day${r.days === 1 ? '' : 's'} given back`) } }, { new: true });
     if (!claimed) throw new ConflictException('The request changed - refresh and retry');
     const year = Number(r.startDate.slice(0, 4));
     await this.balances.updateOne({ enterpriseId: oid(eid), userId: r.userId, leaveTypeId: r.leaveTypeId, year }, { $inc: was === 'pending' ? { pending: -r.days } : { used: -r.days } });
@@ -216,9 +221,35 @@ export class LeaveService {
       filter.userId = { $in: (await this.usersSvc.reportIds(eid, actor.sub)).map(oid) };
     } else if (!actor.permissions.has('leave.view_all')) throw new ForbiddenException();
     const items = await this.requests.find(filter).sort({ createdAt: -1 }).limit(500).lean();
-    const people = await this.users.find({ _id: { $in: items.map((i) => i.userId) } }).select('name designation').lean();
+    const people = await this.users.find({ _id: { $in: items.flatMap((i: any) => [i.userId, i.approverId, i.decidedBy, i.cancelledBy].filter(Boolean)) } }).select('name designation').lean();
     const m = new Map(people.map((p) => [String(p._id), p]));
-    return items.map((i: any) => ({ ...i, id: String(i._id), _id: undefined, user: { id: String(i.userId), name: m.get(String(i.userId))?.name, designation: m.get(String(i.userId))?.designation } }));
+    const nm = (x: any) => (x ? m.get(String(x))?.name ?? null : null);
+    return items.map((i: any) => ({ ...i, id: String(i._id), _id: undefined, user: { id: String(i.userId), name: m.get(String(i.userId))?.name, designation: m.get(String(i.userId))?.designation }, approverName: nm(i.approverId), decidedByName: nm(i.decidedBy), cancelledByName: nm(i.cancelledBy) }));
+  }
+
+  /** One request with everything an approver needs: balance, who else is away on those dates, and the full history. */
+  async detail(eid: string, actor: AuthUser, id: string) {
+    const r = await this.requests.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!r) throw new NotFoundException('Request not found');
+    const mine = eq(r.userId, actor.sub);
+    const reports = mine ? [] : (await this.usersSvc.reportIds(eid, actor.sub)).map(String);
+    if (!mine && !eq(r.approverId, actor.sub) && !actor.permissions.has('leave.view_all') && !actor.permissions.has('leave.approve') && !reports.includes(String(r.userId))) throw new ForbiddenException();
+    const requester: any = await this.users.findById(r.userId).select('name designation managerId departmentId').lean();
+    const people = await this.users.find({ _id: { $in: [r.approverId, r.decidedBy, r.cancelledBy, requester?.managerId].filter(Boolean) } }).select('name').lean();
+    const nm = new Map(people.map((p: any) => [String(p._id), p.name]));
+    const year = Number(r.startDate.slice(0, 4));
+    const bal = (await this.balancesFor(eid, String(r.userId), year)).find((b) => b.leaveTypeId === String(r.leaveTypeId)) ?? null;
+    const clashFilter: any = { enterpriseId: oid(eid), status: { $in: ['approved', 'pending'] }, _id: { $ne: r._id }, startDate: { $lte: r.endDate }, endDate: { $gte: r.startDate } };
+    if (requester?.managerId) clashFilter.userId = { $in: (await this.users.find({ enterpriseId: oid(eid), managerId: requester.managerId, _id: { $ne: r.userId } }).select('_id').lean()).map((u: any) => u._id) };
+    else clashFilter.userId = { $in: [] };
+    const clashes = await this.requests.find(clashFilter).limit(20).lean();
+    const cp = new Map((await this.users.find({ _id: { $in: clashes.map((c: any) => c.userId) } }).select('name').lean()).map((p: any) => [String(p._id), p.name]));
+    const o: any = r.toJSON();
+    return {
+      ...o, user: { id: String(r.userId), name: requester?.name, designation: requester?.designation }, managerName: requester?.managerId ? nm.get(String(requester.managerId)) ?? null : null,
+      approverName: r.approverId ? nm.get(String(r.approverId)) ?? null : null, decidedByName: r.decidedBy ? nm.get(String(r.decidedBy)) ?? null : null, cancelledByName: r.cancelledBy ? nm.get(String(r.cancelledBy)) ?? null : null,
+      balance: bal, clashes: clashes.map((c: any) => ({ id: String(c._id), name: cp.get(String(c.userId)), status: c.status, startDate: c.startDate, endDate: c.endDate, type: c.leaveTypeName })),
+    };
   }
 
   /** Who is out in [from, to]? Respects the viewer's reporting scope. */
