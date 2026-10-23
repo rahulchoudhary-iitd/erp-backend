@@ -33,7 +33,7 @@ async function main() {
     sa,
   );
   const eid = String(created.enterprise._id);
-  const admin: AuthUser = { sub: created.admin.id, kind: 'user', eid, name: 'Demo Admin', permissions: new Set(['*']), modules: new Set(ALL_MODULE_KEYS) };
+  const admin: AuthUser = { sub: created.admin.id, kind: 'user', eid, name: 'Demo Admin', permissions: new Set(['*', 'deliverables.manage', 'billing.manage', 'projects.view_all', 'inventory.view', 'deliverables.view_all_lines']), modules: new Set(ALL_MODULE_KEYS) };
   const users = app.get(UsersService);
   const roles = await app.get(RolesService).list(eid);
   const role = (n: string) => roles.find((r: any) => r.name === n)!.id;
@@ -44,10 +44,10 @@ async function main() {
     return r.user;
   };
   await app.get(getModelToken(User.name)).updateOne({ _id: created.admin.id }, { passwordHash: await bcrypt.hash(PASSWORD, 10), status: 'active' });
-  const manager = await mk('Meera Manager', 'manager@example.com', 'Manager', { designation: 'Operations Manager', biometricId: '2' });
+  const manager = await mk('Meera Manager', 'manager@example.com', 'Furniture head', { designation: 'Operations Manager', biometricId: '2' });
   await mk('Ravi Employee', 'employee@example.com', 'Employee', { designation: 'Designer', managerId: String(manager._id), biometricId: '3' });
-  await mk('Sana Store', 'store@example.com', 'Store keeper', { designation: 'Store keeper', managerId: String(manager._id) });
-  await mk('Pooja Purchase', 'purchase@example.com', 'Purchase manager', { designation: 'Purchase manager' });
+  await mk('Sana Store', 'store@example.com', 'Furniture store manager', { designation: 'Store keeper', managerId: String(manager._id) });
+  await mk('Pooja Purchase', 'purchase@example.com', 'Furniture purchase manager', { designation: 'Purchase manager' });
 
   const cal = app.get(WorkCalendarService);
   const year = new Date().getFullYear();

@@ -15,6 +15,12 @@ export class InvoiceLine {
   @Prop({ type: Number, default: null }) taxPercent?: number | null;
   @Prop({ required: true }) lineTotal: number;
   @Prop({ default: 0 }) taxAmount: number;
+  /** priced from the deliverable's booked cost: the cost per unit and what wastage, overhead and profit added on top of it */
+  @Prop({ default: false }) fromCost?: boolean;
+  @Prop({ type: Number, default: null }) costBase?: number | null;
+  @Prop({ type: Number, default: null }) wastageAmount?: number | null;
+  @Prop({ type: Number, default: null }) overheadAmount?: number | null;
+  @Prop({ type: Number, default: null }) profitAmount?: number | null;
 }
 const InvoiceLineSchema = SchemaFactory.createForClass(InvoiceLine);
 
@@ -46,6 +52,10 @@ export class Invoice {
   @Prop() customerAddress?: string;
   @Prop({ enum: ['intra_state', 'inter_state'], default: 'intra_state' }) taxTreatment: 'intra_state' | 'inter_state';
   @Prop({ default: 18 }) taxRatePercent: number;
+  /** markups applied to deliverable cost to arrive at the selling price (wastage, then overhead, then profit) */
+  @Prop({ default: 0 }) wastagePercent: number;
+  @Prop({ default: 0 }) overheadPercent: number;
+  @Prop({ default: 0 }) profitPercent: number;
   @Prop({ type: [InvoiceLineSchema], default: [] }) lines: InvoiceLine[];
   @Prop({ default: 0 }) subtotal: number;
   @Prop({ default: 0 }) cgst: number;

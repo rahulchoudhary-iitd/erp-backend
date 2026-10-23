@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
 import { PageQuery } from '../common/utils/pagination';
 
 export class InvoiceLineDto {
@@ -9,6 +9,8 @@ export class InvoiceLineDto {
   @IsNumber() @Min(0) unitPrice: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) taxPercent?: number;
   @IsOptional() @IsMongoId() deliverableId?: string;
+  /** price this line from the deliverable's cost plus the invoice's wastage / overhead / profit percentages */
+  @IsOptional() @IsBoolean() fromCost?: boolean;
 }
 
 export class CreateInvoiceDto {
@@ -20,6 +22,9 @@ export class CreateInvoiceDto {
   @IsOptional() @IsString() customerAddress?: string;
   @IsOptional() @IsIn(['intra_state', 'inter_state']) taxTreatment?: 'intra_state' | 'inter_state';
   @IsOptional() @IsNumber() @Min(0) @Max(100) taxRatePercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(1000) wastagePercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(1000) overheadPercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(1000) profitPercent?: number;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) dueDate?: string;
   @IsOptional() @IsString() notes?: string;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => InvoiceLineDto) lines: InvoiceLineDto[];
@@ -32,6 +37,9 @@ export class UpdateInvoiceDto {
   @IsOptional() @IsString() customerAddress?: string;
   @IsOptional() @IsIn(['intra_state', 'inter_state']) taxTreatment?: 'intra_state' | 'inter_state';
   @IsOptional() @IsNumber() @Min(0) @Max(100) taxRatePercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(1000) wastagePercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(1000) overheadPercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(1000) profitPercent?: number;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) dueDate?: string;
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => InvoiceLineDto) lines?: InvoiceLineDto[];

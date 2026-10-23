@@ -87,6 +87,19 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 10, method: 'cash' }).expect(400); // not issued
     const issued = (await a.post(`/billing/invoices/${inv._id ?? inv.id}/issue`).expect(201)).body;
     expect(issued.invoiceNumber).toBe('INV-FUR-00001');
+
+    // price from the deliverable's booked cost: wastage on cost, overhead on that, profit on that
+    const unitCost0 = (await a.get(`/deliverables/${dl2Id}`).expect(200)).body.totalCost;
+    expect(unitCost0).toBeGreaterThan(0);
+    const priced = (await a.post('/billing/invoices', { projectId: pid, kind: 'furniture', taxRatePercent: 0, wastagePercent: 5, overheadPercent: 10, profitPercent: 20, lines: [{ description: 'Wardrobe', qty: 2, unitPrice: 1, deliverableId: dl2Id, fromCost: true }] }).expect(201)).body;
+    const wst = Math.round(unitCost0 * 5) / 100;
+    const ovh = Math.round((unitCost0 + wst) * 10) / 100;
+    const prf = Math.round((unitCost0 + wst + ovh) * 20) / 100;
+    expect(priced.lines[0]).toMatchObject({ fromCost: true, costBase: unitCost0, unitPrice: Math.round((unitCost0 + wst + ovh + prf) * 100) / 100 });
+    expect(priced).toMatchObject({ wastagePercent: 5, overheadPercent: 10, profitPercent: 20 });
+    expect(priced.subtotal).toBeCloseTo(2 * priced.lines[0].unitPrice, 2);
+    const plain = (await a.get(`/billing/billable/${pid}?kind=furniture`).expect(200)).body;
+    expect(plain.project.customer === null || typeof plain.project.customer === 'string').toBe(true);
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 5000, method: 'upi', reference: 'UTR1' }).expect(201);
     await a.post(`/billing/invoices/${inv._id ?? inv.id}/payments`, { amount: 9000, method: 'upi' }).expect(400); // more than balance
     const part = (await a.get(`/billing/invoices/${inv._id ?? inv.id}`).expect(200)).body;
