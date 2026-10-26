@@ -140,4 +140,56 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(adjs[0].history.map((h: any) => h.action)).toEqual(['created', 'approved']);
     void projectId;
   });
+
+  it('closing the approved balance that is no longer needed: never touches what is out for purchase, frees it once the purchase is cancelled', async () => {
+    const { adminToken, adminId } = await h.createEnterprise('Shortclose Co', ['inventory', 'procurement'], 'admin@short.test');
+    const a = h.api(adminToken);
+    const g = (await a.post('/inventory/groups', { name: 'Wood' }).expect(201)).body;
+    const c = (await a.post('/inventory/categories', { groupId: g.id, name: 'Boards' }).expect(201)).body;
+    const item = (await a.post('/inventory/items', { categoryId: c.id, name: 'Plywood 12mm', unit: 'sheet', openingQty: 100, openingUnitCost: 500 }).expect(201)).body;
+    const project = (await a.post('/projects', { name: 'Office fit-out', customer: { name: 'Acme' } }).expect(201)).body;
+    const dl = (await a.post(`/projects/${project._id ?? project.id}/deliverables`, { name: 'Reception desk', kind: 'furniture' }).expect(201)).body;
+    const dlId = dl._id ?? dl.id;
+    await a.patch(`/deliverables/${dlId}`, { ownerId: adminId }).expect(200);
+
+    // approved 100, 60 issued, 30 sent to purchasing -> only 10 can be closed
+    const req = (await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: item.id, qty: 100 }] }).expect(201)).body;
+    const rid = req._id ?? req.id;
+    const lineId = req.lines[0]._id ?? req.lines[0].id;
+    await a.post(`/inventory/requests/${rid}/close-balance`, {}).expect(400); // not approved yet
+    await a.post(`/inventory/requests/${rid}/approve`, { lines: [{ lineId, approvedQty: 100 }] }).expect(201);
+    await a.post(`/inventory/requests/${rid}/lines/${lineId}/provide`, { qty: 60 }).expect(201);
+    const pr = (await a.post('/procurement/requests/from-material-request', { requestId: rid, lineId, qty: 30 }).expect(201)).body;
+
+    // someone who can request material but did not raise this request may not close it
+    const roleId = (await a.post('/roles', { name: 'Floor', permissions: ['inventory.request'] }).expect(201)).body.id;
+    const other = await a.post('/users', { name: 'Fay', email: 'fay@short.test', roleId }).expect(201);
+    await h.http().post('/api/v1/auth/set-password').send({ token: new URL(other.body.setPasswordUrl).searchParams.get('token'), password: 'password1234' }).expect(200);
+    const fay = h.api(await h.login('fay@short.test', 'password1234'));
+    await fay.post(`/inventory/requests/${rid}/lines/${lineId}/close-balance`, {}).expect(403);
+
+    let line = (await a.post(`/inventory/requests/${rid}/lines/${lineId}/close-balance`, { reason: 'Design changed' }).expect(201)).body.lines[0];
+    expect(line).toMatchObject({ approvedQty: 100, closedQty: 10, providedQty: 60, purchaseRequestedQty: 30, closedReason: 'Design changed', status: 'partially_provided' });
+    const again = await a.post(`/inventory/requests/${rid}/lines/${lineId}/close-balance`, {}).expect(400);
+    expect(again.body.message).toMatch(/purchase request \(30\)/);
+    await a.post(`/inventory/requests/${rid}/lines/${lineId}/provide`, { qty: 31 }).expect(400); // the store now owes 30, not 40
+
+    // procurement cancels the purchase line: its 30 comes back to the line and can be closed too
+    await a.del(`/procurement/requests/${pr._id ?? pr.id}/lines/${pr.lines[0]._id ?? pr.lines[0].id}`).expect(200);
+    const closed = (await a.post(`/inventory/requests/${rid}/close-balance`, { reason: 'Not needed' }).expect(201)).body;
+    line = closed.lines[0];
+    expect(line).toMatchObject({ closedQty: 40, purchaseRequestedQty: 0, status: 'fully_provided' });
+    await a.post(`/inventory/requests/${rid}/lines/${lineId}/provide`, { qty: 1 }).expect(400);
+    expect(closed.history.filter((x: any) => x.action === 'balance_closed')).toHaveLength(2);
+    const queue = (await a.get('/inventory/requests?actionable=true').expect(200)).body.items;
+    expect(queue.map((x: any) => x.id)).not.toContain(rid);
+
+    // nothing issued at all and the whole balance closed -> "closed"; the 60 issued earlier stays booked (stock 100 - 60)
+    const r2 = (await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: item.id, qty: 5 }] }).expect(201)).body;
+    const r2Id = r2._id ?? r2.id;
+    await a.post(`/inventory/requests/${r2Id}/approve`, { lines: [{ lineId: r2.lines[0]._id ?? r2.lines[0].id, approvedQty: 5 }] }).expect(201);
+    expect((await a.post(`/inventory/requests/${r2Id}/close-balance`, {}).expect(201)).body.lines[0]).toMatchObject({ closedQty: 5, status: 'closed' });
+    const stock = (await a.get('/inventory/stock').expect(200)).body.items.find((x: any) => x.itemId === item.id || x.id === item.id);
+    expect(stock?.qty ?? stock?.onHand).toBe(40);
+  });
 });

@@ -139,6 +139,11 @@ export class RequestLine {
   @Prop({ default: 0 }) directQty: number;
   @Prop({ default: 0 }) receivedQty: number;
   @Prop({ default: 0 }) returnedQty: number;
+  /** approved balance the requester no longer needs ("short-closed"); approvedQty is kept as decided */
+  @Prop({ default: 0 }) closedQty: number;
+  @Prop({ type: Types.ObjectId, default: null }) closedBy?: Types.ObjectId | null;
+  @Prop() closedAt?: Date;
+  @Prop() closedReason?: string;
   @Prop({ default: 'pending' }) status: string;
   @Prop() note?: string;
 }

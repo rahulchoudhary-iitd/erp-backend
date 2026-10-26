@@ -131,6 +131,15 @@ export class InventoryController {
   provide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ProvideDto) {
     return this.requests.provide(eid, u, id, lineId, b);
   }
+  // the requester (own requests) or the store: the approved balance that was never issued is no longer needed
+  @Post('requests/:id/lines/:lineId/close-balance') @Perm('inventory.request', 'inventory.issue')
+  closeLineBalance(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ReasonDto) {
+    return this.requests.closeBalance(eid, u, id, lineId, b.reason);
+  }
+  @Post('requests/:id/close-balance') @Perm('inventory.request', 'inventory.issue')
+  closeBalance(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReasonDto) {
+    return this.requests.closeBalance(eid, u, id, null, b.reason);
+  }
 
   // ---------------------------------------------------------------- movements
   @Get('movements/pending') @Perm('inventory.request')
