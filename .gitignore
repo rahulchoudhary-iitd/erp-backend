@@ -5,5 +5,7 @@ uploads
 coverage
 *.log
 .lambda/
-.lambda-packaged.yaml
+.lambda-layer/
+.lambda-app.zip
+.lambda-layer.zip
 .env.lambda

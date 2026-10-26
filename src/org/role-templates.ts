@@ -28,14 +28,14 @@ const RAW_TEMPLATES: RoleTemplate[] = [
 
   // ------------------------------------------------------------------ studio
   {
-    name: 'Studio head', needs: 'projects', description: 'Oversees every studio project and its tracker.',
+    name: 'Studio head', needs: 'studio', description: 'Oversees every studio project and its tracker.',
     permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.view_all', 'time.team', 'attendance.team', 'reports.cost', 'billing.view', 'users.view', ...SELF, 'deliverables.manage_studio'],
   },
   {
-    name: 'Studio lead', needs: 'projects', description: 'Leads the design team: plans projects, assigns deliverables, edits the tracker.',
+    name: 'Studio lead', needs: 'studio', description: 'Leads the design team: plans projects, assigns deliverables, edits the tracker.',
     permissions: ['projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.team', 'attendance.team', 'attendance.approve', 'leave.approve', 'users.view', ...SELF, 'deliverables.manage_studio'],
   },
-  { name: 'Studio', needs: 'projects', description: 'Designer: works on the deliverables assigned to them.', permissions: ['projects.view_assigned', 'deliverables.update', 'projects.comment', ...SELF] },
+  { name: 'Studio', needs: 'studio', description: 'Designer: works on the deliverables assigned to them.', permissions: ['projects.view_assigned', 'deliverables.update', 'projects.comment', ...SELF] },
 
   // ------------------------------------------------------------------ furniture
   {
@@ -116,7 +116,10 @@ export const ROLE_TEMPLATES: RoleTemplate[] = RAW_TEMPLATES.map((raw) => {
 
 export function starterRolePlan(existingNames: string[], enabledModules: string[], opts: { all?: boolean; justEnabled?: string[] } = {}) {
   const allowed = new Set(permissionsOfModules(enabledModules).map((p) => p.key));
-  const fresh = new Set(permissionsOfModules(opts.justEnabled ?? []).map((p) => p.key));
+  // newly available = allowed now but not without the just-enabled modules (this also catches permissions that `need`
+  // one of them, like studio invoices living in Billing)
+  const before = new Set(permissionsOfModules(enabledModules.filter((m) => !(opts.justEnabled ?? []).includes(m))).map((p) => p.key));
+  const fresh = new Set([...allowed].filter((p) => opts.justEnabled?.length && !before.has(p)));
   const have = new Set(existingNames);
   const create: RoleTemplate[] = [];
   const extend: Array<{ name: string; add: string[] }> = [];

@@ -60,6 +60,12 @@ export class ProjectsModule implements OnModuleInit {
       await roles.updateMany({ isSystem: { $ne: true }, permissions: 'projects.view_assigned', name: /^execution/i }, { $addToSet: { permissions: 'deliverables.view_execution' } });
       await db.collection('_migrations').insertOne({ key: 'line-view-v1', at: new Date() });
     } catch { /* retried on the next start */ }
+    // Studio became its own module (it used to come with Projects): once, keep it on wherever Projects was on, so nothing
+    // changes until a super admin switches it off for an enterprise that does no studio work
+    if (!(await db.collection('_migrations').findOne({ key: 'studio-module-v1' }).catch(() => ({ skip: true })))) try {
+      await db.collection('enterprises').updateMany({ enabledModules: 'projects' }, { $addToSet: { enabledModules: 'studio' } });
+      await db.collection('_migrations').insertOne({ key: 'studio-module-v1', at: new Date() });
+    } catch { /* retried on the next start */ }
     this.provisioning.register('projects', async (eid: Types.ObjectId) => {
       if (await this.workflows.exists({ enterpriseId: eid })) return;
       await this.workflows.create({ enterpriseId: eid, name: 'Standard', isDefault: true, statuses: DEFAULT_STATUSES as any });

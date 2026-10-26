@@ -1,4 +1,4 @@
-import { canViewLine, viewableLines, ANY_MANAGE, LINE_KEYS, LineKey, canManageLine, lineEnabled, lineLabel, manageableLines } from './lines';
+import { ANY_MANAGE, LINE_KEYS, LineKey, canManageLine, canViewLine, defaultLine, lineEnabled, lineLabel, manageableLines, viewableLines } from './lines';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
@@ -326,7 +326,7 @@ export class ProjectsService {
     const p = await this.assertProjectAccess(eid, actor, projectId);
     // the line is the person's choice; if they manage only one, that is the default
     const mine = manageableLines(actor);
-    const kind: LineKey = dto.kind ?? mine[0] ?? 'studio';
+    const kind: LineKey = dto.kind ?? defaultLine(actor, mine);
     this.assertCanManage(actor, kind);
     const wf = await this.workflowFor(eid, p.workflowId);
     const initial = wf.statuses.find((s) => s.category === 'todo')!;

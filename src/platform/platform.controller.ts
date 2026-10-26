@@ -86,7 +86,7 @@ export class PlatformController {
     return resolveModules(keys).map((k) => ({
       module: k,
       name: MODULES.find((m) => m.key === k)!.name,
-      permissions: permissionsOfModules([k]),
+      permissions: permissionsOfModules([k], keys),
     }));
   }
 }

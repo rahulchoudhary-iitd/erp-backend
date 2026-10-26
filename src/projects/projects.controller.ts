@@ -153,8 +153,8 @@ export class ProjectsController {
   }
 
   @Get('project-setup/template-library') @Perm('projects.templates')
-  templateLibrary() {
-    return this.tpl.library();
+  templateLibrary(@CurrentUser() u: AuthUser) {
+    return this.tpl.library(u);
   }
 
   @Post('project-setup/template-library/:key/install') @Perm('projects.templates')
@@ -163,13 +163,13 @@ export class ProjectsController {
   }
 
   @Get('project-setup/tracker-library') @Perm('projects.templates')
-  trackerLibrary() {
-    return this.tpl.trackerLibrary();
+  trackerLibrary(@CurrentUser() u: AuthUser) {
+    return this.tpl.trackerLibrary(u);
   }
 
   @Post('project-setup/tracker-library/:key/install') @Perm('projects.templates')
-  trackerInstall(@Eid() eid: string, @Param('key') key: string) {
-    return this.tpl.installTrackerFromLibrary(eid, key);
+  trackerInstall(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('key') key: string) {
+    return this.tpl.installTrackerFromLibrary(eid, key, u);
   }
 
   @Post('project-setup/templates') @Perm('projects.templates')
@@ -193,13 +193,13 @@ export class ProjectsController {
   }
 
   @Post('project-setup/tracker-templates') @Perm('projects.templates')
-  trackerTemplateCreate(@Eid() eid: string, @Body() b: TrackerTemplateDto) {
-    return this.tpl.saveTrackerTemplate(eid, null, b);
+  trackerTemplateCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: TrackerTemplateDto) {
+    return this.tpl.saveTrackerTemplate(eid, null, b, u);
   }
 
   @Put('project-setup/tracker-templates/:id') @Perm('projects.templates')
-  trackerTemplateUpdate(@Eid() eid: string, @Param('id') id: string, @Body() b: TrackerTemplateDto) {
-    return this.tpl.saveTrackerTemplate(eid, id, b);
+  trackerTemplateUpdate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: TrackerTemplateDto) {
+    return this.tpl.saveTrackerTemplate(eid, id, b, u);
   }
 
   @Delete('project-setup/tracker-templates/:id') @Perm('projects.templates')

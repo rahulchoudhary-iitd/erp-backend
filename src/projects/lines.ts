@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { AuthUser } from '../common/decorators';
 
 /**
@@ -8,7 +9,7 @@ import { AuthUser } from '../common/decorators';
 export type LineKey = 'studio' | 'furniture' | 'execution';
 
 export const LINES: Array<{ key: LineKey; label: string; module: string; perm: string; view: string }> = [
-  { key: 'studio', label: 'Studio', module: 'projects', perm: 'deliverables.manage_studio', view: 'deliverables.view_studio' },
+  { key: 'studio', label: 'Studio', module: 'studio', perm: 'deliverables.manage_studio', view: 'deliverables.view_studio' },
   { key: 'furniture', label: 'Furniture', module: 'inventory', perm: 'deliverables.manage_furniture', view: 'deliverables.view_furniture' },
   { key: 'execution', label: 'Execution', module: 'execution', perm: 'deliverables.manage_execution', view: 'deliverables.view_execution' },
 ];
@@ -40,6 +41,15 @@ export function canManageLine(actor: AuthUser, k: LineKey) {
 export function canViewLine(actor: AuthUser, k: LineKey) {
   const p = actor.permissions;
   return lineEnabled(actor, k) && (p.has(VIEW_ALL_LINES) || p.has(MANAGE_ALL) || p.has(lineOf(k).view) || p.has(lineOf(k).perm));
+}
+
+/** The business lines switched on for this person's enterprise (may be none: projects can run without any). */
+export const enabledLines = (actor: AuthUser): LineKey[] => LINE_KEYS.filter((k) => lineEnabled(actor, k));
+
+/** The line to use when none was chosen: the first of `candidates` (default: every enabled line), or a clear error. */
+export function defaultLine(actor: AuthUser, candidates: LineKey[] = enabledLines(actor)): LineKey {
+  if (candidates.length) return candidates[0];
+  throw new BadRequestException(enabledLines(actor).length ? 'You do not manage any business line' : 'No business line (Studio, Furniture or Execution) is switched on for your enterprise');
 }
 
 export function viewableLines(actor: AuthUser): LineKey[] {

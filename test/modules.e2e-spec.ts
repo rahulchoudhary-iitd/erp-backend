@@ -9,7 +9,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
   afterAll(async () => h.close());
 
   it('everything lights up for an enterprise with all modules, and costs roll up to deliverables', async () => {
-    const mods = ['attendance', 'leave', 'projects', 'timetracking', 'inventory', 'procurement', 'labour', 'billing', 'costing', 'content'];
+    const mods = ['attendance', 'leave', 'projects', 'studio', 'timetracking', 'inventory', 'procurement', 'labour', 'billing', 'costing', 'content'];
     const { adminToken, adminId } = await h.createEnterprise('Everything Ltd', mods, 'admin@all.test');
     const a = h.api(adminToken);
     const boot = (await a.get('/me/bootstrap').expect(200)).body;
@@ -138,7 +138,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
   });
 
   it('installs the studio design library as a template and instantiates it with dependencies', async () => {
-    const { adminToken } = await h.createEnterprise('Studio Ltd', ['projects'], 'admin@studio.test');
+    const { adminToken } = await h.createEnterprise('Studio Ltd', ['studio'], 'admin@studio.test');
     const a = h.api(adminToken);
     const lib = (await a.get('/project-setup/template-library').expect(200)).body;
     expect(lib[0]).toMatchObject({ key: 'architecture-studio', itemCount: 122 });
@@ -183,6 +183,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     let names = (await roles()).map((r) => r.name);
     for (const n of ['Administrator', 'Employee', 'HR', 'Furniture head', 'Furniture plant head', 'Furniture purchase manager', 'Furniture store manager', 'Furniture floor in-charge', 'Furniture accounts']) expect(names).toContain(n);
     expect(names).not.toContain('Execution site supervisor'); // no execution module yet
+    expect(names).not.toContain('Studio head'); // furniture brings Projects along, but not the Studio line
     expect(names).not.toContain('Social media head');
     expect(names).not.toContain('Support');
 
@@ -193,7 +194,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(plant.permissions).toEqual(expect.arrayContaining(['inventory.approve', 'procurement.approve', 'procurement.allocate', 'inventory.adjust_approve']));
 
     // switching modules on later brings the matching roles in
-    await h.api(h.superToken).put(`/platform/enterprises/${enterpriseId}/modules`, { modules: ['inventory', 'procurement', 'execution', 'content', 'projects'] }).expect(200);
+    await h.api(h.superToken).put(`/platform/enterprises/${enterpriseId}/modules`, { modules: ['inventory', 'procurement', 'execution', 'content', 'studio'] }).expect(200);
     const after = await roles();
     names = after.map((r) => r.name);
     for (const n of ['Execution head', 'Execution site supervisor', 'Execution project manager', 'Execution procurement manager', 'Execution store manager', 'Social media team member', 'Social media team lead', 'Social media head', 'Studio head', 'Studio lead', 'Studio']) expect(names).toContain(n);

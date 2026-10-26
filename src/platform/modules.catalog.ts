@@ -9,6 +9,8 @@
 export interface PermissionDef {
   key: string;
   label: string;
+  /** only offered (and effective) when this other module is enabled too - e.g. "studio invoices" needs Studio */
+  needs?: string;
 }
 
 export interface NavDef {
@@ -33,7 +35,7 @@ export interface ModuleManifest {
   nav: NavDef[];
 }
 
-const P = (key: string, label: string): PermissionDef => ({ key, label });
+const P = (key: string, label: string, needs?: string): PermissionDef => (needs ? { key, label, needs } : { key, label });
 
 export const MODULES: ModuleManifest[] = [
   {
@@ -105,7 +107,7 @@ export const MODULES: ModuleManifest[] = [
   {
     key: 'projects',
     name: 'Projects & deliverables',
-    description: 'Projects, deliverables with dependencies, custom workflows, templates and discussion threads.',
+    description: 'Projects, deliverables with dependencies, custom workflows, templates and discussion threads. The shared base of the Studio, Furniture and Execution business lines.',
     group: 'Operations',
     permissions: [
       P('projects.view_all', 'View all projects'),
@@ -113,8 +115,6 @@ export const MODULES: ModuleManifest[] = [
       P('projects.manage', 'Create & edit projects'),
       P('deliverables.manage', 'Manage deliverables of every business line'),
       P('deliverables.view_all_lines', 'See the deliverables, trackers and templates of every business line'),
-      P('deliverables.view_studio', 'See studio deliverables, trackers and templates'),
-      P('deliverables.manage_studio', 'Create & manage studio deliverables'),
       P('deliverables.update', 'Update status of deliverables assigned to me'),
       P('projects.comment', 'Comment on deliverables'),
       P('projects.templates', 'Manage workflows and project templates'),
@@ -124,6 +124,19 @@ export const MODULES: ModuleManifest[] = [
       { key: 'all-deliverables', label: 'All deliverables', path: '/deliverables', icon: 'ListChecks', perms: ['projects.view_all', 'projects.view_assigned'], section: 'Work' },
       { key: 'project-setup', label: 'Workflows & templates', path: '/projects/setup', icon: 'Workflow', perms: ['projects.templates'], section: 'Work' },
     ],
+  },
+  {
+    // a business line like Furniture (inventory) and Execution: switch it off and projects run without studio work
+    key: 'studio',
+    name: 'Studio',
+    description: 'The design studio business line: studio deliverables, trackers and templates (including the design checklist library) and studio invoices.',
+    group: 'Operations',
+    dependsOn: ['projects'],
+    permissions: [
+      P('deliverables.view_studio', 'See studio deliverables, trackers and templates'),
+      P('deliverables.manage_studio', 'Create & manage studio deliverables'),
+    ],
+    nav: [],
   },
   {
     key: 'timetracking',
@@ -238,12 +251,12 @@ export const MODULES: ModuleManifest[] = [
       P('billing.view', 'View invoices & payments of every business line'),
       P('billing.manage', 'Create & issue invoices of every business line'),
       P('billing.payments', 'Record payments (on the invoices you can see)'),
-      P('billing.view_studio', 'View studio invoices'),
-      P('billing.manage_studio', 'Create & issue studio invoices'),
-      P('billing.view_furniture', 'View furniture invoices'),
-      P('billing.manage_furniture', 'Create & issue furniture invoices'),
-      P('billing.view_execution', 'View execution invoices'),
-      P('billing.manage_execution', 'Create & issue execution invoices'),
+      P('billing.view_studio', 'View studio invoices', 'studio'),
+      P('billing.manage_studio', 'Create & issue studio invoices', 'studio'),
+      P('billing.view_furniture', 'View furniture invoices', 'inventory'),
+      P('billing.manage_furniture', 'Create & issue furniture invoices', 'inventory'),
+      P('billing.view_execution', 'View execution invoices', 'execution'),
+      P('billing.manage_execution', 'Create & issue execution invoices', 'execution'),
     ],
     nav: [{ key: 'billing', label: 'Invoices', path: '/billing', icon: 'ReceiptIndianRupee', perms: ['billing.view', 'billing.manage', 'billing.view_studio', 'billing.view_furniture', 'billing.view_execution', 'billing.manage_studio', 'billing.manage_furniture', 'billing.manage_execution'], section: 'Finance' }],
   },
@@ -289,11 +302,18 @@ export function resolveModules(requested: string[]): string[] {
   return [...out];
 }
 
-export function permissionsOfModules(moduleKeys: Iterable<string>): PermissionDef[] {
+/**
+ * The permissions the given modules introduce. `enabled` is everything the enterprise has switched on (defaults to the
+ * given modules): a permission that `needs` another module is left out unless that module is enabled too.
+ */
+export function permissionsOfModules(moduleKeys: Iterable<string>, enabled?: Iterable<string>): PermissionDef[] {
+  const keys = [...moduleKeys];
+  const on = new Set(enabled ?? keys);
   const seen = new Set<string>();
   const out: Array<PermissionDef & { module: string }> = [];
-  for (const k of moduleKeys) {
+  for (const k of keys) {
     for (const p of MODULE_MAP.get(k)?.permissions ?? []) {
+      if (p.needs && !on.has(p.needs)) continue;
       if (!seen.has(p.key)) {
         seen.add(p.key);
         out.push({ ...p, module: k });

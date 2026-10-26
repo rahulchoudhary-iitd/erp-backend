@@ -9,7 +9,7 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
   const id = (x: any) => x.id ?? x._id;
 
   it('each line is created and managed only by the people who run it', async () => {
-    const { adminToken, adminId } = await h.createEnterprise('Lines Co', ['projects', 'inventory', 'execution'], 'admin@lines.test');
+    const { adminToken, adminId } = await h.createEnterprise('Lines Co', ['projects', 'studio', 'inventory', 'execution'], 'admin@lines.test');
     const admin = h.api(adminToken);
     const person = async (name: string, permissions: string[]) => {
       const role = (await admin.post('/roles', { name: `${name} role`, description: name, permissions: ['projects.view_all', 'projects.comment', 'deliverables.update', ...permissions] }).expect(201)).body;
@@ -88,7 +88,7 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     await admin.post('/inventory/requests', { deliverableId: id(owned), lines: [{ itemId: id(item), qty: 1 }] }).expect(400);
 
     // a line that is not enabled does not exist
-    const { adminToken: t2 } = await h.createEnterprise('Studio Only', ['projects'], 'admin@so.test');
+    const { adminToken: t2 } = await h.createEnterprise('Studio Only', ['studio'], 'admin@so.test');
     const so = h.api(t2);
     const p2 = (await so.post('/projects', { name: 'P' }).expect(201)).body;
     await so.post(`/projects/${id(p2)}/deliverables`, { name: 'X', kind: 'execution' }).expect(400);
@@ -96,7 +96,7 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
   });
 
   it('applying a template needs the permission of the template\'s line', async () => {
-    const { adminToken } = await h.createEnterprise('Tpl Co', ['projects', 'execution'], 'admin@tpl.test');
+    const { adminToken } = await h.createEnterprise('Tpl Co', ['projects', 'studio', 'execution'], 'admin@tpl.test');
     const admin = h.api(adminToken);
     const role = async (name: string, permissions: string[]) => {
       const r = (await admin.post('/roles', { name, description: name, permissions: ['projects.view_all', 'projects.manage', ...permissions] }).expect(201)).body;
@@ -118,7 +118,7 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
   });
 
   it('trackers and tracker templates are kept separately for each line', async () => {
-    const { adminToken } = await h.createEnterprise('Trk Co', ['projects', 'inventory', 'execution'], 'admin@trk.test');
+    const { adminToken } = await h.createEnterprise('Trk Co', ['projects', 'studio', 'inventory', 'execution'], 'admin@trk.test');
     const a = h.api(adminToken);
     const stages = (t: string) => [{ title: t, subSections: [{ title: null, items: [{ name: `${t} item`, status: [], remarks: '', dependencies: [] }] }] }];
     const ts = (await a.post('/project-setup/tracker-templates').send({ name: 'Std', kind: 'studio', statusOptions: ['A'], stages: stages('S') }).expect(201)).body;
@@ -139,7 +139,7 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
   });
 
   it('invoices are separate per business line: numbering, people and receivables', async () => {
-    const { adminToken } = await h.createEnterprise('Inv Co', ['projects', 'inventory', 'execution', 'billing'], 'admin@inv.test');
+    const { adminToken } = await h.createEnterprise('Inv Co', ['projects', 'studio', 'inventory', 'execution', 'billing'], 'admin@inv.test');
     const admin = h.api(adminToken);
     const id2 = (x: any) => x.id ?? x._id;
     const person = async (name: string, permissions: string[]) => {
@@ -182,5 +182,41 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     expect((await admin.get('/billing/receivables').expect(200)).body.total).toBe(1860);
     expect((await admin.get('/billing/receivables?kind=furniture').expect(200)).body.total).toBe(680);
     expect((await admin.get(`/billing/billable/${pid}?kind=furniture`).expect(200)).body.deliverables.map((d: any) => d.name)).toEqual(['Wardrobe']);
+  });
+  it('Studio is a line of its own: projects can run with furniture only, or with no business line at all', async () => {
+    // furniture brings Projects along, but not Studio
+    const fur = await h.createEnterprise('Furniture Only', ['inventory', 'billing'], 'admin@furonly.test');
+    const a = h.api(fur.adminToken);
+    const boot = (await a.get('/me/bootstrap').expect(200)).body;
+    expect(boot.modules.map((m: any) => m.key)).toEqual(expect.arrayContaining(['projects', 'inventory']));
+    expect(boot.modules.map((m: any) => m.key)).not.toContain('studio');
+    expect(boot.permissions).not.toContain('deliverables.manage_studio');
+    expect(boot.permissions).not.toContain('billing.view_studio'); // studio invoices need Studio, even with Billing on
+    expect(boot.permissions).toContain('billing.view_furniture');
+    const perms = (await a.get('/catalog/permissions').expect(200)).body.flatMap((g: any) => g.permissions.map((p: any) => p.key));
+    expect(perms).not.toContain('billing.manage_studio');
+    expect(perms).toContain('billing.manage_furniture');
+    const pid = (await a.post('/projects', { name: 'Wardrobes', customer: { name: 'Iyer' } }).expect(201)).body.id;
+    expect((await a.post(`/projects/${pid}/deliverables`, { name: 'Wardrobe' }).expect(201)).body.kind).toBe('furniture'); // the only line
+    await a.post(`/projects/${pid}/deliverables`, { name: 'Moodboard', kind: 'studio' }).expect(400);
+    expect((await a.get(`/projects/${pid}/deliverables`).expect(200)).body.lines.map((l: any) => l.key)).toEqual(['furniture']);
+    expect((await a.get('/project-setup/template-library').expect(200)).body).toEqual([]); // the studio design library is hidden
+    await a.post('/project-setup/template-library/architecture-studio/install').expect(400);
+    expect((await a.post('/project-setup/templates', { name: 'Wardrobe kit', items: [] }).expect(201)).body.kind).toBe('furniture');
+
+    // switching Studio on later brings the line, its permissions and its starter roles
+    await h.api(h.superToken).put(`/platform/enterprises/${fur.enterpriseId}/modules`, { modules: ['inventory', 'billing', 'studio'] }).expect(200);
+    expect((await a.get('/roles').expect(200)).body.map((r: any) => r.name)).toEqual(expect.arrayContaining(['Studio head', 'Studio lead', 'Studio']));
+    expect((await a.get('/me/bootstrap').expect(200)).body.permissions).toEqual(expect.arrayContaining(['deliverables.manage_studio', 'billing.view_studio']));
+    expect((await a.post(`/projects/${pid}/deliverables`, { name: 'Moodboard', kind: 'studio' }).expect(201)).body.kind).toBe('studio');
+
+    // Projects on its own is allowed: projects work, deliverables need a line first
+    const bare = await h.createEnterprise('Projects Only', ['projects'], 'admin@bare.test');
+    const b = h.api(bare.adminToken);
+    const bp = (await b.post('/projects', { name: 'Planning', customer: { name: 'Rao' } }).expect(201)).body.id;
+    const no = await b.post(`/projects/${bp}/deliverables`, { name: 'Anything' }).expect(400);
+    expect(no.body.message).toMatch(/No business line/);
+    expect((await b.get(`/projects/${bp}/deliverables`).expect(200)).body).toMatchObject({ deliverables: [], lines: [] });
+    await b.post('/project-setup/templates', { name: 'x', items: [] }).expect(400);
   });
 });

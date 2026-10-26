@@ -11,7 +11,7 @@ import { UsersService } from '../org/users.service';
 import { AuditService } from '../audit/audit.service';
 import { Enterprise } from '../platform/enterprise.schema';
 import { Deliverable, Project } from '../projects/projects.schemas';
-import { LINE_CODE, LINE_KEYS, LineKey, billManageableLines, billViewableLines, canBillManage, canBillView, lineLabel } from '../projects/lines';
+import { LINE_CODE, LINE_KEYS, LineKey, billManageableLines, billViewableLines, canBillManage, canBillView, defaultLine, lineLabel } from '../projects/lines';
 import { Invoice } from './billing.schemas';
 
 export interface Markups { wastagePercent: number; overheadPercent: number; profitPercent: number }
@@ -149,7 +149,7 @@ export class BillingService {
   async create(eid: string, actor: AuthUser, dto: any) {
     const p = await this.projects.findOne({ _id: oid(dto.projectId), enterpriseId: oid(eid) });
     if (!p) throw new NotFoundException('Project not found');
-    const kind: LineKey = dto.kind ?? billManageableLines(actor)[0] ?? 'studio';
+    const kind: LineKey = dto.kind ?? defaultLine(actor, billManageableLines(actor));
     this.assertManage(actor, kind);
     await this.validateLines(eid, p._id, dto.lines, kind);
     const ent = await this.enterprises.findById(oid(eid)).lean();

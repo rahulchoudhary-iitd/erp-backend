@@ -7,7 +7,7 @@ import { AuthUser } from '../common/decorators';
 import { oid } from '../common/db/objectid';
 import { addDays } from '../common/utils/dates';
 import { AuditService } from '../audit/audit.service';
-import { LineKey, canManageLine, canViewLine, lineEnabled, lineLabel, viewableLines } from './lines';
+import { LineKey, canManageLine, canViewLine, defaultLine, lineEnabled, lineLabel, viewableLines } from './lines';
 import { ProjectsService } from './projects.service';
 import { TEMPLATE_LIBRARY, TRACKER_LIBRARY } from './library';
 import { Deliverable, Project, ProjectTemplate, ProjectTracker, TrackerTemplate } from './projects.schemas';
@@ -52,6 +52,8 @@ export class TemplatesService {
 
   async save(eid: string, id: string | null, dto: any, actor: AuthUser) {
     this.validateItems(dto.items ?? []);
+    if (!id && !dto.kind) dto = { ...dto, kind: defaultLine(actor) }; // a new template belongs to a line that is switched on
+    if (dto.kind && !lineEnabled(actor, dto.kind)) throw new BadRequestException(`${lineLabel(dto.kind)} is not enabled for your enterprise`);
     // a template's tracker has to be one of the same business line
     if (dto.trackerTemplateId) {
       const kind = dto.kind ?? (id ? (await this.templates.findOne({ _id: oid(id), enterpriseId: oid(eid) }).lean())?.kind : undefined) ?? 'studio';
@@ -70,21 +72,23 @@ export class TemplatesService {
     return t;
   }
 
-  library() {
-    return TEMPLATE_LIBRARY.map((t) => ({ key: t.key, kind: t.kind, name: t.name, description: t.description, itemCount: t.items.length }));
+  /** Ready-made templates, limited to the business lines this enterprise has switched on. */
+  library(actor: AuthUser) {
+    return TEMPLATE_LIBRARY.filter((t) => lineEnabled(actor, t.kind)).map((t) => ({ key: t.key, kind: t.kind, name: t.name, description: t.description, itemCount: t.items.length }));
   }
 
   async installFromLibrary(eid: string, key: string, actor: AuthUser) {
     const t = TEMPLATE_LIBRARY.find((x) => x.key === key);
     if (!t) throw new NotFoundException('Unknown library template');
+    if (!lineEnabled(actor, t.kind)) throw new BadRequestException(`${lineLabel(t.kind)} is not enabled for your enterprise`);
     if (await this.templates.exists({ enterpriseId: oid(eid), name: t.name })) throw new ConflictException('This template is already installed');
     // a project template can come with its own tracker; install that too (or reuse it) and link the two
     const tracker = t.trackerKey ? await this.ensureLibraryTracker(eid, t.trackerKey) : null;
     return this.save(eid, null, { name: t.name, description: t.description, kind: t.kind, items: t.items.map((i) => ({ ...i })), ...(tracker ? { trackerTemplateId: String(tracker._id) } : {}) }, actor);
   }
 
-  trackerLibrary() {
-    return TRACKER_LIBRARY.map((t) => ({ key: t.key, kind: t.kind, name: t.name, description: t.description, itemCount: t.stages.reduce((n, st) => n + st.subSections.reduce((m: number, ss: any) => m + ss.items.length, 0), 0) }));
+  trackerLibrary(actor: AuthUser) {
+    return TRACKER_LIBRARY.filter((t) => lineEnabled(actor, t.kind)).map((t) => ({ key: t.key, kind: t.kind, name: t.name, description: t.description, itemCount: t.stages.reduce((n, st) => n + st.subSections.reduce((m: number, ss: any) => m + ss.items.length, 0), 0) }));
   }
 
   private async ensureLibraryTracker(eid: string, key: string) {
@@ -94,9 +98,10 @@ export class TemplatesService {
     return existing ?? (await this.trackerTemplates.create({ enterpriseId: oid(eid), kind: t.kind, name: t.name, statusOptions: t.statusOptions, stages: this.normaliseStages(JSON.parse(JSON.stringify(t.stages))) }));
   }
 
-  async installTrackerFromLibrary(eid: string, key: string) {
+  async installTrackerFromLibrary(eid: string, key: string, actor: AuthUser) {
     const t = TRACKER_LIBRARY.find((x) => x.key === key);
     if (!t) throw new NotFoundException('Unknown library tracker');
+    if (!lineEnabled(actor, t.kind)) throw new BadRequestException(`${lineLabel(t.kind)} is not enabled for your enterprise`);
     if (await this.trackerTemplates.exists({ enterpriseId: oid(eid), kind: t.kind, name: t.name })) throw new ConflictException('This tracker template is already installed');
     const tracker = await this.ensureLibraryTracker(eid, key);
     // library project templates that were installed earlier without a tracker get linked to it
@@ -190,8 +195,10 @@ export class TemplatesService {
     }));
   }
 
-  async saveTrackerTemplate(eid: string, id: string | null, dto: { name: string; kind?: LineKey; statusOptions: string[]; stages: any[] }) {
-    const data = { name: dto.name, ...(dto.kind ? { kind: dto.kind } : {}), statusOptions: dto.statusOptions, stages: this.normaliseStages(dto.stages) };
+  async saveTrackerTemplate(eid: string, id: string | null, dto: { name: string; kind?: LineKey; statusOptions: string[]; stages: any[] }, actor: AuthUser) {
+    if (dto.kind && !lineEnabled(actor, dto.kind)) throw new BadRequestException(`${lineLabel(dto.kind)} is not enabled for your enterprise`);
+    const kind = dto.kind ?? (id ? undefined : defaultLine(actor));
+    const data = { name: dto.name, ...(kind ? { kind } : {}), statusOptions: dto.statusOptions, stages: this.normaliseStages(dto.stages) };
     if (id) {
       const t = await this.trackerTemplates.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, data, { new: true });
       if (!t) throw new NotFoundException();

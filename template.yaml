@@ -1,8 +1,16 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Plinth API on AWS Lambda (Function URL + hourly schedule + S3 file storage). Deploy with scripts/deploy-lambda.sh.
+Description: Plinth API on AWS Lambda (Function URL + hourly schedule + S3 file storage, dependencies in a layer). Deploy with scripts/deploy-lambda.sh.
 
 Parameters:
+  # set by scripts/deploy-lambda.sh: the app code and the node_modules layer are uploaded separately, so a deploy only
+  # re-sends the dependencies when package-lock.json changes
+  ArtifactBucket:
+    Type: String
+  CodeS3Key:
+    Type: String
+  DepsLayerS3Key:
+    Type: String
   MongoUri:
     Type: String
     NoEcho: true
@@ -59,11 +67,26 @@ Resources:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
 
+  DepsLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub ${AWS::StackName}-deps
+      Description: Production node_modules of the API (served from /opt/nodejs/node_modules)
+      Content:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref DepsLayerS3Key
+      CompatibleRuntimes: [nodejs22.x]
+      CompatibleArchitectures: [arm64]
+
   ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Ref AWS::StackName
-      CodeUri: .lambda/
+      CodeUri:
+        Bucket: !Ref ArtifactBucket
+        Key: !Ref CodeS3Key
+      Layers:
+        - !Ref DepsLayer
       Handler: dist/lambda.handler
       Runtime: nodejs22.x
       Architectures: [arm64]
