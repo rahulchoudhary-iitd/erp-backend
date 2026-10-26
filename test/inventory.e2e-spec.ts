@@ -192,4 +192,76 @@ describe('projects, inventory and procurement (e2e)', () => {
     const stock = (await a.get('/inventory/stock').expect(200)).body.items.find((x: any) => x.itemId === item.id || x.id === item.id);
     expect(stock?.qty ?? stock?.onHand).toBe(40);
   });
+
+  it('closes one line of a partly received purchase order while the other line is still expected: "not needed" and "order again"', async () => {
+    const { adminToken, adminId } = await h.createEnterprise('PO Close Co', ['inventory', 'procurement', 'costing'], 'admin@poclose.test');
+    const a = h.api(adminToken);
+    const g = (await a.post('/inventory/groups', { name: 'Raw' }).expect(201)).body;
+    const c = (await a.post('/inventory/categories', { groupId: g.id, name: 'Misc' }).expect(201)).body;
+    const ply = (await a.post('/inventory/items', { categoryId: c.id, name: 'Plywood 18mm', unit: 'sheet' }).expect(201)).body;
+    const hinge = (await a.post('/inventory/items', { categoryId: c.id, name: 'Hinge', unit: 'pcs' }).expect(201)).body;
+    const project = (await a.post('/projects', { name: 'Kitchen', customer: { name: 'Mehta' } }).expect(201)).body;
+    const dl = (await a.post(`/projects/${project._id ?? project.id}/deliverables`, { name: 'Modular kitchen', kind: 'furniture' }).expect(201)).body;
+    const dlId = dl._id ?? dl.id;
+    await a.patch(`/deliverables/${dlId}`, { ownerId: adminId }).expect(200);
+    const id = (x: any) => x._id ?? x.id;
+
+    // the floor asks for 50 plywood + 200 hinges; the store has none, so both go to purchasing on one order
+    const mr = (await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: ply.id, qty: 50 }, { itemId: hinge.id, qty: 200 }] }).expect(201)).body;
+    const [mrPly, mrHinge] = mr.lines.map(id);
+    await a.post(`/inventory/requests/${id(mr)}/approve`, { lines: [{ lineId: mrPly, approvedQty: 50 }, { lineId: mrHinge, approvedQty: 200 }] }).expect(201);
+    const v1 = (await a.post('/procurement/vendors', { name: 'Vendor One' }).expect(201)).body;
+    const v2 = (await a.post('/procurement/vendors', { name: 'Vendor Two' }).expect(201)).body;
+    const prPly = (await a.post('/procurement/requests/from-material-request', { requestId: id(mr), lineId: mrPly, qty: 50 }).expect(201)).body;
+    const prHinge = (await a.post('/procurement/requests/from-material-request', { requestId: id(mr), lineId: mrHinge, qty: 200 }).expect(201)).body;
+    const allocs: any[] = [];
+    for (const [pr, qty, price] of [[prPly, 50, 1500], [prHinge, 200, 40]] as const) {
+      const ln = id(pr.lines[0]);
+      const qd = (await a.post(`/procurement/requests/${id(pr)}/lines/${ln}/quotes`, { vendorId: id(v1), unitPrice: price, quantityOffered: qty }).expect(201)).body;
+      const quoteId = id(qd.lines[0].quotes[0]);
+      await a.post(`/procurement/requests/${id(pr)}/lines/${ln}/quotes/${quoteId}/allocate`, { qty }).expect(201);
+      allocs.push({ prId: id(pr), lineId: ln, quoteId });
+    }
+    const po = (await a.post('/procurement/orders', { vendorId: id(v1), allocations: allocs }).expect(201)).body;
+    const poId = id(po);
+    const [poPly, poHinge] = po.lines.map(id);
+    await a.post(`/procurement/orders/${poId}/lines/${poPly}/close`, { mode: 'not_needed' }).expect(400); // not approved yet
+    await a.post(`/procurement/orders/${poId}/approve`).expect(201);
+    await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poPly, qty: 30 }, { lineId: poHinge, qty: 50 }] }).expect(201);
+    await a.post(`/procurement/orders/${poId}/lines/${poPly}/close`, { mode: 'later' }).expect(400);
+
+    // plywood: 20 never coming and not needed - the hinges are still expected, so the order stays open
+    let o = (await a.post(`/procurement/orders/${poId}/lines/${poPly}/close`, { mode: 'not_needed', reason: 'Design changed' }).expect(201)).body;
+    expect(o.status).toBe('partially_received');
+    expect(o.lines[0]).toMatchObject({ qty: 50, receivedQty: 30, closedQty: 20, closedMode: 'not_needed', closedReason: 'Design changed', status: 'closed' });
+    await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poPly, qty: 1 }] }).expect(400);
+    await a.post(`/procurement/orders/${poId}/lines/${poPly}/close`, { mode: 'not_needed' }).expect(400); // nothing more due
+    await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poHinge, qty: 10 }] }).expect(201); // the other line carries on
+    let prl = (await a.get(`/procurement/requests/${id(prPly)}`).expect(200)).body;
+    expect(prl.lines[0]).toMatchObject({ quantity: 50, closedQty: 20, receivedQty: 30, status: 'fully_received' });
+    expect(prl.status).toBe('closed');
+    // ...and the floor's line stops waiting for those 20: they can now be closed there (or issued from stock)
+    let req = (await a.get(`/inventory/requests/${id(mr)}`).expect(200)).body;
+    expect(req.lines[0].purchaseRequestedQty).toBe(30);
+    req = (await a.post(`/inventory/requests/${id(mr)}/lines/${mrPly}/close-balance`, { reason: 'Design changed' }).expect(201)).body;
+    expect(req.lines[0].closedQty).toBe(20);
+
+    // hinges: 140 still due, vendor cannot supply - order them again elsewhere
+    o = (await a.post(`/procurement/orders/${poId}/lines/${poHinge}/close`, { mode: 'reorder', reason: 'Out of stock at vendor' }).expect(201)).body;
+    expect(o.status).toBe('closed'); // nothing due, but not everything arrived
+    expect(o.lines[1]).toMatchObject({ receivedQty: 60, closedQty: 140, closedMode: 'reorder' });
+    prl = (await a.get(`/procurement/requests/${id(prHinge)}`).expect(200)).body;
+    expect(prl.lines[0]).toMatchObject({ quantity: 200, closedQty: 0, allocatedQty: 60, receivedQty: 60, status: 'partially_received' });
+    const hingeLine = id(prl.lines[0]);
+    const q2 = (await a.post(`/procurement/requests/${id(prHinge)}/lines/${hingeLine}/quotes`, { vendorId: id(v2), unitPrice: 45, quantityOffered: 500 }).expect(201)).body.lines[0].quotes[1];
+    await a.post(`/procurement/requests/${id(prHinge)}/lines/${hingeLine}/quotes/${id(q2)}/allocate`, { qty: 141 }).expect(400);
+    await a.post(`/procurement/requests/${id(prHinge)}/lines/${hingeLine}/quotes/${id(q2)}/allocate`, { qty: 140 }).expect(201);
+    req = (await a.get(`/inventory/requests/${id(mr)}`).expect(200)).body;
+    expect(req.lines[1].purchaseRequestedQty).toBe(200); // still out for purchase - nothing was dropped
+
+    // nothing from this order shows as due from the vendor any more
+    const due = (await a.get('/reports/pending-receipts').expect(200)).body.vendorDue;
+    expect(due.filter((x: any) => x.poNumber === o.poNumber)).toHaveLength(0);
+    expect(o.history.map((x: any) => x.action)).toEqual(['created', 'approved', 'received', 'line_closed', 'received', 'line_closed']);
+  });
 });

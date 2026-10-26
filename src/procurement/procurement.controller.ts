@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
-import { AllocateDto, AttachDto, CancelPoDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, StandalonePrDto, VendorDto } from './procurement.dto';
+import { AllocateDto, AttachDto, CancelPoDto, ClosePoLineDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, StandalonePrDto, VendorDto } from './procurement.dto';
 import { ProcurementService } from './procurement.service';
 
 @ApiTags('procurement')
@@ -92,6 +92,10 @@ export class ProcurementController {
   @Post('orders/:id/cancel') @Perm('procurement.approve', 'procurement.order')
   poCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: CancelPoDto) {
     return this.svc.cancelPo(eid, u, id, b.reason);
+  }
+  @Post('orders/:id/lines/:lineId/close') @Perm('procurement.approve', 'procurement.order')
+  poCloseLine(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ClosePoLineDto) {
+    return this.svc.closePoLine(eid, u, id, lineId, b);
   }
   @Post('orders/:id/receive') @Perm('procurement.receive')
   poReceive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReceivePoDto) {

@@ -90,7 +90,8 @@ export class ReportsService {
   /** What is still due from vendors, and what has been dispatched but not yet received. */
   async pendingReceipts(eid: string) {
     const pos = await this.pos.find({ enterpriseId: oid(eid), status: { $in: ['approved', 'partially_received'] } }).lean();
-    const vendorDue = pos.flatMap((po) => po.lines.filter((l) => l.qty - l.receivedQty > 1e-9).map((l) => ({ poNumber: po.poNumber, vendor: po.vendorSnapshot?.name, item: l.itemName, unit: l.unit, ordered: l.qty, received: l.receivedQty, due: r4(l.qty - l.receivedQty), value: r2((l.qty - l.receivedQty) * l.unitPrice), expectedDate: po.expectedDate ?? null, deliverTo: po.deliverToName })));
+    const dueOf = (l: { qty: number; receivedQty: number; closedQty?: number }) => l.qty - l.receivedQty - (l.closedQty ?? 0);
+    const vendorDue = pos.flatMap((po) => po.lines.filter((l) => dueOf(l) > 1e-9).map((l) => ({ poNumber: po.poNumber, vendor: po.vendorSnapshot?.name, item: l.itemName, unit: l.unit, ordered: l.qty, received: l.receivedQty, due: r4(dueOf(l)), value: r2(dueOf(l) * l.unitPrice), expectedDate: po.expectedDate ?? null, deliverTo: po.deliverToName })));
     const mvs = await this.movements.find({ enterpriseId: oid(eid), status: 'dispatched' }).lean();
     const items = new Map((await this.items.find({ _id: { $in: mvs.map((m) => m.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));

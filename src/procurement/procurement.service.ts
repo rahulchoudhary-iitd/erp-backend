@@ -26,6 +26,18 @@ export function prLineStatus(quantity: number, allocated: number, received: numb
   return 'open';
 }
 
+/** What a purchase request line still has to buy: its quantity less what was closed as not needed. */
+export const prLineNeed = (l: { quantity: number; closedQty?: number }) => l.quantity - (l.closedQty ?? 0);
+
+/** Still expected from the vendor on a purchase order line. */
+export const poLineDue = (l: { qty: number; receivedQty: number; closedQty?: number }) => l.qty - l.receivedQty - (l.closedQty ?? 0);
+
+/** Header status from the lines: "closed" (rather than fully received) once anything was closed short. */
+export function poStatus(lines: Array<{ qty: number; receivedQty: number; closedQty?: number }>): string {
+  if (lines.some((l) => poLineDue(l) > 1e-9)) return lines.some((l) => l.receivedQty > 0) ? 'partially_received' : 'approved';
+  return lines.some((l) => (l.closedQty ?? 0) > 0) ? 'closed' : 'fully_received';
+}
+
 export function prHeaderStatus(lineStatuses: string[]): string {
   if (lineStatuses.every((s) => s === 'cancelled')) return 'cancelled';
   if (lineStatuses.every((s) => s === 'fully_received' || s === 'cancelled')) return 'closed';
@@ -93,7 +105,9 @@ export class ProcurementService {
     for (const l of pr.lines) {
       if (l.status === 'cancelled') continue;
       l.allocatedQty = r4(l.quotes.filter((q) => !q.cancelled && q.allocation && q.allocation.status !== 'unapproved').reduce((a, q) => a + (q.allocation?.qty ?? 0), 0));
-      l.status = prLineStatus(l.quantity, l.allocatedQty, l.receivedQty);
+      const need = prLineNeed(l);
+      // everything left on the line was closed as not needed and nothing arrived: nothing to buy any more
+      l.status = need <= 1e-9 && l.receivedQty <= 1e-9 ? 'cancelled' : prLineStatus(need, l.allocatedQty, l.receivedQty);
     }
     pr.status = prHeaderStatus(pr.lines.map((l) => l.status));
   }
@@ -163,7 +177,7 @@ export class ProcurementService {
       await pr.save({ session: session ?? undefined });
       if (line.originRequestId && line.originLineId) {
         // give the shortfall back to the requester's line so it can be fulfilled another way
-        await this.requestsSvc.requests.updateOne({ _id: line.originRequestId, 'lines._id': line.originLineId }, { $inc: { 'lines.$.purchaseRequestedQty': -(line.quantity - line.receivedQty) } }, { session });
+        await this.requestsSvc.requests.updateOne({ _id: line.originRequestId, 'lines._id': line.originLineId }, { $inc: { 'lines.$.purchaseRequestedQty': -(prLineNeed(line) - line.receivedQty) } }, { session });
         await this.requestsSvc.refreshLine(line.originRequestId, line.originLineId, session);
       }
       this.audit.record(actor, 'procurement.pr_line_cancelled', 'purchase_request', pr._id);
@@ -224,7 +238,7 @@ export class ProcurementService {
       if (q.allocation?.status === 'locked') throw new ForbiddenException('This allocation is already on a purchase order');
       if (qty > q.quantityOffered + 1e-9) throw new BadRequestException(`The vendor only offered ${q.quantityOffered}`);
       const others = line.quotes.filter((x) => String(x._id) !== quoteId && !x.cancelled && x.allocation && x.allocation.status !== 'unapproved').reduce((a, x) => a + (x.allocation?.qty ?? 0), 0);
-      if (qty > line.quantity - others + 1e-9) throw new BadRequestException(`Only ${r4(line.quantity - others)} is left to allocate`);
+      if (qty > prLineNeed(line) - others + 1e-9) throw new BadRequestException(`Only ${r4(prLineNeed(line) - others)} is left to allocate`);
       q.allocation = { qty, status: 'approved', approvedBy: oid(actor.sub), approvedAt: new Date() } as any;
       pr.history.push(historyEntry(actor, 'approved', `Chose ${q.vendorName} for ${qty} ${line.unit} of ${line.itemName}`, undefined, { vendor: q.vendorName, item: line.itemName, qty, unitPrice: q.unitPrice, value: r2(qty * q.unitPrice) }));
       this.recompute(pr);
@@ -329,10 +343,10 @@ export class ProcurementService {
   async getPo(eid: string, id: string) {
     const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!po) throw new NotFoundException('Purchase order not found');
-    const people = await this.users.refs([po.createdBy, po.approvedBy, po.cancelledBy]);
+    const people = await this.users.refs([po.createdBy, po.approvedBy, po.cancelledBy, ...po.lines.map((l) => l.closedBy)]);
     const prs = new Map((await this.prs.find({ _id: { $in: [...new Set(po.lines.map((l) => String(l.prId)))].map(oid) } }).select('number').lean()).map((p: any) => [String(p._id), p.number]));
     const o: any = po.toJSON();
-    return { ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null, lines: o.lines.map((l: any) => ({ ...l, prNumber: prs.get(String(l.prId)) ?? null, pending: r4(l.qty - l.receivedQty) })) };
+    return { ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null, lines: o.lines.map((l: any) => ({ ...l, prNumber: prs.get(String(l.prId)) ?? null, pending: r4(Math.max(0, poLineDue(l))), closedByName: l.closedBy ? people.get(String(l.closedBy))?.name ?? null : null })) };
   }
 
   async approvePo(eid: string, actor: AuthUser, id: string) {
@@ -377,6 +391,61 @@ export class ProcurementService {
     });
   }
 
+  /**
+   * Close what is still due on one line of an approved order while the other lines carry on. The order line keeps its
+   * ordered quantity and records closedQty. On the purchase request the vendor's locked allocation shrinks to what
+   * arrived; then either
+   *   reorder    - the shortfall is open on the purchase request again, to be bought (from this or another vendor), or
+   *   not_needed - it is closed there too and handed back to the originating material request line, which the store can
+   *                then issue from stock or the requester can close.
+   * Stock and cost are untouched - nothing closed ever arrived.
+   */
+  async closePoLine(eid: string, actor: AuthUser, id: string, lineId: string, dto: { mode: 'reorder' | 'not_needed'; reason?: string }) {
+    return this.tx.run(async (session) => {
+      const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
+      if (!po) throw new NotFoundException('Purchase order not found');
+      if (!['approved', 'partially_received'].includes(po.status)) throw new BadRequestException(po.status === 'pending_approval' ? 'This order is not approved yet - change or cancel it instead' : 'Nothing is due on this order any more');
+      const line = po.lines.find((l) => String(l._id) === lineId);
+      if (!line) throw new NotFoundException('Line not found on this order');
+      const qty = r4(poLineDue(line));
+      if (qty <= 1e-9) throw new BadRequestException(`Nothing more is due for ${line.itemName}`);
+
+      line.closedQty = r4((line.closedQty ?? 0) + qty);
+      line.closedMode = dto.mode;
+      line.closedReason = dto.reason;
+      line.closedBy = oid(actor.sub);
+      line.closedAt = new Date();
+      line.status = 'closed';
+      po.status = poStatus(po.lines);
+      const what = `${qty} ${line.unit} of ${line.itemName}`;
+      po.history.push(historyEntry(actor, 'line_closed', `Closed ${what} that will not be received - ${dto.mode === 'reorder' ? 'to be ordered again' : 'no longer needed'}`, dto.reason, { item: line.itemName, qty, unit: line.unit, mode: dto.mode, value: r2(qty * line.unitPrice) }));
+      await po.save({ session: session ?? undefined });
+
+      const pr = await this.loadPr(eid, String(line.prId), session);
+      const prl = pr.lines.find((l) => eq(l._id, line.prLineId));
+      const q = prl?.quotes.find((x) => eq(x._id, line.quoteId));
+      if (q?.allocation) {
+        const left = r4(q.allocation.qty - qty);
+        q.allocation = left > 1e-9 ? ({ ...(q.allocation as any).toObject?.() ?? q.allocation, qty: left } as any) : null;
+      }
+      if (prl && dto.mode === 'not_needed') prl.closedQty = r4((prl.closedQty ?? 0) + qty);
+      pr.history.push(historyEntry(actor, dto.mode === 'reorder' ? 'reopened' : 'line_closed', dto.mode === 'reorder' ? `${what} not delivered on ${po.poNumber} - open to order again` : `${what} not delivered on ${po.poNumber} - no longer needed`, dto.reason, { po: po.poNumber, item: line.itemName, qty }));
+      this.recompute(pr);
+      await pr.save({ session: session ?? undefined });
+
+      if (dto.mode === 'not_needed' && prl?.originRequestId && prl.originLineId) {
+        // the requester's line stops waiting for this purchase: the store can issue it from stock, or the requester can close it
+        await this.requestsSvc.requests.updateOne({ _id: prl.originRequestId, 'lines._id': prl.originLineId }, { $inc: { 'lines.$.purchaseRequestedQty': -qty } }, { session });
+        await this.requestsSvc.refreshLine(prl.originRequestId, prl.originLineId, session);
+        await this.notifications.notifyPermission(eid, 'inventory.issue', { type: 'procurement.po_line_closed', title: `${what} will not be purchased`, body: `Closed on ${po.poNumber}${dto.reason ? ` - ${dto.reason}` : ''}. Request #${prl.originNumber ?? ''} can be issued from stock or closed.`.replace(' #.', '.'), link: `/inventory/requests/${prl.originRequestId}` }, actor.sub);
+      } else if (dto.mode === 'reorder') {
+        await this.notifications.notifyPermission(eid, 'procurement.allocate', { type: 'procurement.po_line_reorder', title: `Order ${what} again`, body: `Not delivered on ${po.poNumber}${dto.reason ? ` - ${dto.reason}` : ''}`, link: `/procurement/requests/${pr._id}` }, actor.sub);
+      }
+      this.audit.record(actor, 'procurement.po_line_closed', 'purchase_order', po._id, { poNumber: po.poNumber, item: line.itemName, qty, mode: dto.mode });
+      return po;
+    });
+  }
+
   async receivePo(eid: string, actor: AuthUser, id: string, dto: { lines: Array<{ lineId: string; qty: number }>; invoiceNo?: string; note?: string }) {
     return this.tx.run(async (session) => {
       const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
@@ -388,12 +457,12 @@ export class ProcurementService {
       for (const r of dto.lines) {
         const line = po.lines.find((l) => String(l._id) === r.lineId);
         if (!line) throw new NotFoundException('Line not found on this order');
-        const remaining = line.qty - line.receivedQty;
-        if (r.qty > remaining + 1e-9) throw new BadRequestException(`Only ${r4(remaining)} ${line.unit} of ${line.itemName} is still due`);
+        const remaining = poLineDue(line);
+        if (r.qty > remaining + 1e-9) throw new BadRequestException(remaining > 1e-9 ? `Only ${r4(remaining)} ${line.unit} of ${line.itemName} is still due` : `Nothing more is due for ${line.itemName}`);
         await this.engine.increase(eid, { itemId: line.itemId, locationId: po.deliverToLocationId, qty: r.qty, type: 'purchase_receipt', refType: 'po_line', refId: line._id, userId: actor.sub, note: [po.poNumber, dto.invoiceNo, dto.note].filter(Boolean).join(' · ') }, line.unitPrice, session);
         await this.movements.create([{ enterpriseId: oid(eid), type: 'receipt', itemId: line.itemId, qty: r.qty, unitCost: line.unitPrice, toLocationId: po.deliverToLocationId, sourceType: 'purchase_order', sourceId: po._id, requestId: line.originRequestId, lineId: line.originLineId, status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date(), dispatchedAt: new Date(), note: po.poNumber }], { session });
         line.receivedQty = r4(line.receivedQty + r.qty);
-        line.status = line.receivedQty >= line.qty - 1e-9 ? 'fully_received' : 'partially_received';
+        line.status = poLineDue(line) <= 1e-9 ? 'fully_received' : 'partially_received';
 
         const pr = prCache.get(String(line.prId)) ?? (await this.loadPr(eid, String(line.prId), session));
         prCache.set(String(line.prId), pr);
@@ -403,7 +472,7 @@ export class ProcurementService {
           await this.requestsSvc.onPurchaseReceived(eid, line.originRequestId, line.originLineId, r.qty, actor, session);
         }
       }
-      po.status = po.lines.every((l) => l.status === 'fully_received') ? 'fully_received' : 'partially_received';
+      po.status = poStatus(po.lines);
       const got = dto.lines.map((r) => { const l = po.lines.find((x) => String(x._id) === r.lineId)!; return { item: l.itemName, qty: r.qty, unit: l.unit, value: r2(r.qty * l.unitPrice) }; });
       po.history.push(historyEntry(actor, 'received', `Received ${got.map((g) => `${g.qty} ${g.unit} ${g.item}`).join(', ')} into ${po.deliverToName ?? 'the store'}`, dto.note, { invoiceNo: dto.invoiceNo, lines: got, value: r2(got.reduce((a, g) => a + g.value, 0)) }));
       await po.save({ session: session ?? undefined });

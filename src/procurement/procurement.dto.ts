@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
 import { PageQuery } from '../common/utils/pagination';
 
 export class VendorDto {
@@ -70,6 +70,11 @@ export class ReceivePoDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ReceiveLineDto) lines: ReceiveLineDto[];
   @IsOptional() @IsString() invoiceNo?: string;
   @IsOptional() @IsString() note?: string;
+}
+export class ClosePoLineDto {
+  /** reorder: the shortfall goes back to the purchase request to be bought again; not_needed: it is dropped there too */
+  @IsIn(['reorder', 'not_needed']) mode: 'reorder' | 'not_needed';
+  @IsOptional() @IsString() reason?: string;
 }
 export class CancelPoDto {
   @IsOptional() @IsString() reason?: string;

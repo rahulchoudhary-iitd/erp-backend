@@ -68,6 +68,8 @@ export class PrLine {
   @Prop({ default: 'open' }) status: string;
   @Prop({ default: 0 }) allocatedQty: number;
   @Prop({ default: 0 }) receivedQty: number;
+  /** no longer needed: closed short on a purchase order ("not needed") - the line only has to buy quantity - closedQty */
+  @Prop({ default: 0 }) closedQty: number;
 }
 const PrLineSchema = SchemaFactory.createForClass(PrLine);
 
@@ -100,6 +102,12 @@ export class PoLine {
   @Prop({ required: true }) unitPrice: number;
   @Prop({ required: true }) lineTotal: number;
   @Prop({ default: 0 }) receivedQty: number;
+  /** ordered but will not be received: closed short while the rest of the order carries on */
+  @Prop({ default: 0 }) closedQty: number;
+  @Prop({ enum: ['reorder', 'not_needed'] }) closedMode?: 'reorder' | 'not_needed';
+  @Prop() closedReason?: string;
+  @Prop({ type: Types.ObjectId }) closedBy?: Types.ObjectId;
+  @Prop() closedAt?: Date;
   @Prop({ default: 'pending' }) status: string;
   @Prop({ type: Types.ObjectId }) originRequestId?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) originLineId?: Types.ObjectId;
@@ -114,7 +122,8 @@ export class PurchaseOrder {
   @Prop({ type: Types.ObjectId, required: true }) vendorId: Types.ObjectId;
   @Prop({ type: Object }) vendorSnapshot: Record<string, any>;
   @Prop({ type: Object }) enterpriseSnapshot: Record<string, any>;
-  @Prop({ enum: ['pending_approval', 'approved', 'partially_received', 'fully_received', 'cancelled'], default: 'pending_approval' }) status: string;
+  /** closed = nothing more is due and at least one line was closed short (so not "fully received") */
+  @Prop({ enum: ['pending_approval', 'approved', 'partially_received', 'fully_received', 'closed', 'cancelled'], default: 'pending_approval' }) status: string;
   @Prop({ type: Types.ObjectId, required: true }) deliverToLocationId: Types.ObjectId;
   @Prop() deliverToName?: string;
   @Prop() expectedDate?: string;
