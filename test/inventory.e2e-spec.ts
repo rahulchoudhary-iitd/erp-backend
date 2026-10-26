@@ -222,8 +222,18 @@ describe('projects, inventory and procurement (e2e)', () => {
       await a.post(`/procurement/requests/${id(pr)}/lines/${ln}/quotes/${quoteId}/allocate`, { qty }).expect(201);
       allocs.push({ prId: id(pr), lineId: ln, quoteId });
     }
+    // every line raised from a material request says which project and deliverable it is for
+    const origin = { requestId: id(mr), requestNumber: mr.number, projectId: id(project), projectName: 'Kitchen', deliverableId: dlId, deliverableName: 'Modular kitchen' };
+    expect((await a.get('/procurement/allocations').expect(200)).body.map((x: any) => x.origin)).toEqual([origin, origin]);
     const po = (await a.post('/procurement/orders', { vendorId: id(v1), allocations: allocs }).expect(201)).body;
     const poId = id(po);
+    expect((await a.get(`/procurement/orders/${poId}`).expect(200)).body.lines.map((l: any) => l.origin)).toEqual([origin, origin]);
+    expect((await a.get('/procurement/orders').expect(200)).body.items.find((x: any) => x.id === poId).lines[0].origin).toEqual(origin);
+    expect((await a.get(`/procurement/requests/${id(prPly)}`).expect(200)).body.lines[0].origin).toEqual(origin);
+    const standalone = (await a.post('/procurement/requests', { lines: [{ itemId: ply.id, qty: 1 }] }).expect(201)).body;
+    const prList = (await a.get('/procurement/requests').expect(200)).body.items;
+    expect(prList.find((x: any) => x.id === id(prHinge)).lines[0].origin).toEqual(origin);
+    expect(prList.find((x: any) => x.id === id(standalone)).lines[0].origin).toBeNull();
     const [poPly, poHinge] = po.lines.map(id);
     await a.post(`/procurement/orders/${poId}/lines/${poPly}/close`, { mode: 'not_needed' }).expect(400); // not approved yet
     await a.post(`/procurement/orders/${poId}/approve`).expect(201);

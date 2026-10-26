@@ -150,10 +150,19 @@ export class ProcurementService {
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.prs.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.prs.countDocuments(filter)]);
     const people = await this.users.refs(items.map((i) => i.createdBy));
-    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, createdByUser: people.get(String(p.createdBy)) ?? null, createdByName: people.get(String(p.createdBy))?.name ?? null, lines: p.lines.map(this.lineOut) })), total, page, limit };
+    const originOf = await this.origins(eid, items.flatMap((p) => p.lines));
+    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, createdByUser: people.get(String(p.createdBy)) ?? null, createdByName: people.get(String(p.createdBy))?.name ?? null, lines: p.lines.map((l: any) => ({ ...this.lineOut(l), origin: originOf(l) })) })), total, page, limit };
   }
 
   private lineOut = (l: any) => ({ ...l, id: String(l._id), _id: undefined, quotes: (l.quotes ?? []).map((q: any) => ({ ...q, id: String(q._id), _id: undefined })) });
+
+  /** For lines raised from a material request: which request, project and deliverable they are for (null on standalone lines). */
+  private async origins(eid: string, lines: Array<{ originRequestId?: Types.ObjectId | null }>) {
+    const ids = [...new Set(lines.map((l) => l.originRequestId).filter(Boolean).map(String))];
+    const reqs = ids.length ? await this.requestsSvc.requests.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid) }).select('number projectId projectName deliverableId deliverableName').lean() : [];
+    const by = new Map(reqs.map((r: any) => [String(r._id), { requestId: String(r._id), requestNumber: r.number, projectId: r.projectId ? String(r.projectId) : null, projectName: r.projectName ?? null, deliverableId: r.deliverableId ? String(r.deliverableId) : null, deliverableName: r.deliverableName ?? null }]));
+    return (l: { originRequestId?: Types.ObjectId | null }) => (l.originRequestId ? by.get(String(l.originRequestId)) ?? null : null);
+  }
 
   async getPr(eid: string, id: string) {
     const pr = await this.loadPr(eid, id);
@@ -162,7 +171,8 @@ export class ProcurementService {
     const poNums = new Map((poIds.length ? await this.pos.find({ _id: { $in: poIds.map(oid) } }).select('poNumber status').lean() : []).map((p: any) => [String(p._id), p]));
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
     const o: any = pr.toJSON();
-    return { ...o, createdByName: people.get(String(pr.createdBy))?.name, lines: o.lines.map((l: any) => ({ ...l, deliverToName: l.deliverToLocationId ? locs.get(String(l.deliverToLocationId)) : null, quotes: l.quotes.map((q: any) => ({ ...q, quotedByName: people.get(String(q.quotedBy))?.name, allocation: q.allocation ? { ...q.allocation, approvedByName: people.get(String(q.allocation.approvedBy))?.name ?? null, poNumber: q.allocation.poId ? (poNums.get(String(q.allocation.poId)) as any)?.poNumber ?? null : null } : q.allocation })) })) };
+    const originOf = await this.origins(eid, pr.lines);
+    return { ...o, createdByName: people.get(String(pr.createdBy))?.name, lines: o.lines.map((l: any) => ({ ...l, origin: originOf(l), deliverToName: l.deliverToLocationId ? locs.get(String(l.deliverToLocationId)) : null, quotes: l.quotes.map((q: any) => ({ ...q, quotedByName: people.get(String(q.quotedBy))?.name, allocation: q.allocation ? { ...q.allocation, approvedByName: people.get(String(q.allocation.approvedBy))?.name ?? null, poNumber: q.allocation.poId ? (poNums.get(String(q.allocation.poId)) as any)?.poNumber ?? null : null } : q.allocation })) })) };
   }
 
   async cancelLine(eid: string, actor: AuthUser, prId: string, lineId: string) {
@@ -265,11 +275,12 @@ export class ProcurementService {
   /** Approved, not-yet-ordered allocations across all requests - what a PO can be assembled from. */
   async openAllocations(eid: string, vendorId?: string) {
     const prs = await this.prs.find({ enterpriseId: oid(eid), status: { $in: ['partially_approved', 'fully_approved'] } }).lean();
+    const originOf = await this.origins(eid, prs.flatMap((p) => p.lines));
     const out: any[] = [];
     for (const p of prs) for (const l of p.lines) for (const q of l.quotes) {
       if (q.cancelled || q.allocation?.status !== 'approved') continue;
       if (vendorId && String(q.vendorId) !== vendorId) continue;
-      out.push({ prId: String(p._id), prNumber: p.number, lineId: String(l._id), quoteId: String(q._id), itemId: String(l.itemId), itemName: l.itemName, unit: l.unit, qty: q.allocation!.qty, unitPrice: q.unitPrice, vendorId: String(q.vendorId), vendorName: q.vendorName, deliverToLocationId: l.deliverToLocationId ? String(l.deliverToLocationId) : null, originNumber: l.originNumber });
+      out.push({ origin: originOf(l), prId: String(p._id), prNumber: p.number, lineId: String(l._id), quoteId: String(q._id), itemId: String(l.itemId), itemName: l.itemName, unit: l.unit, qty: q.allocation!.qty, unitPrice: q.unitPrice, vendorId: String(q.vendorId), vendorName: q.vendorName, deliverToLocationId: l.deliverToLocationId ? String(l.deliverToLocationId) : null, originNumber: l.originNumber });
     }
     return out;
   }
@@ -337,7 +348,8 @@ export class ProcurementService {
     const [items, total] = await Promise.all([this.pos.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.pos.countDocuments(filter)]);
     const people = await this.users.refs(items.flatMap((p: any) => [p.createdBy, p.approvedBy, p.cancelledBy]));
     const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
-    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, vendorName: p.vendorSnapshot?.name, createdByName: nm(p.createdBy), approvedByName: nm(p.approvedBy), cancelledByName: nm(p.cancelledBy), lines: p.lines.map(this.lineOut) })), total, page, limit };
+    const originOf = await this.origins(eid, items.flatMap((p) => p.lines));
+    return { items: items.map((p: any) => ({ ...p, id: String(p._id), _id: undefined, vendorName: p.vendorSnapshot?.name, createdByName: nm(p.createdBy), approvedByName: nm(p.approvedBy), cancelledByName: nm(p.cancelledBy), lines: p.lines.map((l: any) => ({ ...this.lineOut(l), origin: originOf(l) })) })), total, page, limit };
   }
 
   async getPo(eid: string, id: string) {
@@ -346,7 +358,8 @@ export class ProcurementService {
     const people = await this.users.refs([po.createdBy, po.approvedBy, po.cancelledBy, ...po.lines.map((l) => l.closedBy)]);
     const prs = new Map((await this.prs.find({ _id: { $in: [...new Set(po.lines.map((l) => String(l.prId)))].map(oid) } }).select('number').lean()).map((p: any) => [String(p._id), p.number]));
     const o: any = po.toJSON();
-    return { ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null, lines: o.lines.map((l: any) => ({ ...l, prNumber: prs.get(String(l.prId)) ?? null, pending: r4(Math.max(0, poLineDue(l))), closedByName: l.closedBy ? people.get(String(l.closedBy))?.name ?? null : null })) };
+    const originOf = await this.origins(eid, po.lines);
+    return { ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null, lines: o.lines.map((l: any) => ({ ...l, prNumber: prs.get(String(l.prId)) ?? null, origin: originOf(l), pending: r4(Math.max(0, poLineDue(l))), closedByName: l.closedBy ? people.get(String(l.closedBy))?.name ?? null : null })) };
   }
 
   async approvePo(eid: string, actor: AuthUser, id: string) {
