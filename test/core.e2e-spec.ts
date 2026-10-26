@@ -35,6 +35,9 @@ describe('platform, auth and people (e2e)', () => {
     const emp = await h.api(adminToken).post('/users', { name: 'Eli', email: 'eli@typo.test', roleId: roles.find((x) => x.name === 'Employee').id }).expect(201);
     await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${emp.body.user.id}`, { email: 'eli2@typo.test' }).expect(400);
     await h.api(adminToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { email: 'hijack@typo.test' }).expect(403);
+    // a super admin's e-mail is taken too: login checks super admins first, so such a user could never sign in
+    await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { email: 'root@platform.test' }).expect(409);
+    await h.api(adminToken).post('/users', { name: 'Root twin', email: 'Root@Platform.test', roleId: roles.find((x) => x.name === 'Employee').id }).expect(409);
   });
 
   it('refuses a second setup and unauthenticated access', async () => {

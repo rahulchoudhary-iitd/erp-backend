@@ -160,7 +160,7 @@ export class PlatformService {
     if (!(await this.roles.exists({ _id: user.roleId, enterpriseId: ent._id, isSystem: true }))) throw new BadRequestException('This person is not an administrator of the enterprise');
     const email = dto.email?.trim().toLowerCase();
     const emailChanged = !!email && email !== user.email;
-    if (emailChanged && (await this.users.exists({ email, _id: { $ne: user._id } }))) throw new ConflictException('A user with this e-mail already exists');
+    if (emailChanged && ((await this.users.exists({ email, _id: { $ne: user._id } })) || (await this.supers.exists({ email })))) throw new ConflictException('A user with this e-mail already exists');
     const before = { name: user.name, email: user.email };
     if (dto.name?.trim()) user.name = dto.name.trim();
     if (emailChanged) {

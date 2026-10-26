@@ -9,7 +9,7 @@ import { escapeRegex, sortSpec, defined } from '../common/utils/pagination';
 import { AuditService } from '../audit/audit.service';
 import { AuthContextService } from '../auth/auth-context.service';
 import { AuthService } from '../auth/auth.service';
-import { Enterprise } from '../platform/enterprise.schema';
+import { Enterprise, SuperAdmin } from '../platform/enterprise.schema';
 import { CreateUserDto, UpdateUserDto, UserQuery } from './org.dto';
 import { Department, Role, User } from './org.schemas';
 
@@ -22,6 +22,7 @@ export class UsersService {
     @InjectModel(Role.name) private readonly roles: Model<Role>,
     @InjectModel(Department.name) private readonly depts: Model<Department>,
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
+    @InjectModel(SuperAdmin.name) private readonly supers: Model<SuperAdmin>,
     private readonly auth: AuthService,
     private readonly ctx: AuthContextService,
     private readonly audit: AuditService,
@@ -82,7 +83,7 @@ export class UsersService {
   async create(eid: string, dto: CreateUserDto, actor: AuthUser) {
     await this.assertRefs(eid, dto);
     const email = dto.email.trim().toLowerCase();
-    if (await this.users.exists({ email })) throw new ConflictException('A user with this e-mail already exists');
+    if ((await this.users.exists({ email })) || (await this.supers.exists({ email }))) throw new ConflictException('A user with this e-mail already exists');
     const { sendInvite, roleId, departmentId, managerId, shiftId, ...rest } = dto;
     const user = await this.users.create({
       ...rest,
