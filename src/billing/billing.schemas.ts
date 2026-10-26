@@ -52,7 +52,7 @@ export class Invoice {
   @Prop() customerAddress?: string;
   @Prop({ enum: ['intra_state', 'inter_state'], default: 'intra_state' }) taxTreatment: 'intra_state' | 'inter_state';
   @Prop({ default: 18 }) taxRatePercent: number;
-  /** markups applied to deliverable cost to arrive at the selling price (wastage, then overhead, then profit) */
+  /** markups applied to deliverable cost to arrive at the selling price (wastage and overhead on cost, profit on all three) */
   @Prop({ default: 0 }) wastagePercent: number;
   @Prop({ default: 0 }) overheadPercent: number;
   @Prop({ default: 0 }) profitPercent: number;

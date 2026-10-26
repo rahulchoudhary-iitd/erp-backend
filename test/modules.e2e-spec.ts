@@ -93,9 +93,9 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(unitCost0).toBeGreaterThan(0);
     const priced = (await a.post('/billing/invoices', { projectId: pid, kind: 'furniture', taxRatePercent: 0, wastagePercent: 5, overheadPercent: 10, profitPercent: 20, lines: [{ description: 'Wardrobe', qty: 2, unitPrice: 1, deliverableId: dl2Id, fromCost: true }] }).expect(201)).body;
     const wst = Math.round(unitCost0 * 5) / 100;
-    const ovh = Math.round((unitCost0 + wst) * 10) / 100;
+    const ovh = Math.round(unitCost0 * 10) / 100; // overhead is on the cost only, never on wastage
     const prf = Math.round((unitCost0 + wst + ovh) * 20) / 100;
-    expect(priced.lines[0]).toMatchObject({ fromCost: true, costBase: unitCost0, unitPrice: Math.round((unitCost0 + wst + ovh + prf) * 100) / 100 });
+    expect(priced.lines[0]).toMatchObject({ fromCost: true, costBase: unitCost0, wastageAmount: wst, overheadAmount: ovh, profitAmount: prf, unitPrice: Math.round((unitCost0 + wst + ovh + prf) * 100) / 100 });
     expect(priced).toMatchObject({ wastagePercent: 5, overheadPercent: 10, profitPercent: 20 });
     expect(priced.subtotal).toBeCloseTo(2 * priced.lines[0].unitPrice, 2);
     const plain = (await a.get(`/billing/billable/${pid}?kind=furniture`).expect(200)).body;

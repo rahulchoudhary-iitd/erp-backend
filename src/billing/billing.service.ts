@@ -17,12 +17,13 @@ import { Invoice } from './billing.schemas';
 export interface Markups { wastagePercent: number; overheadPercent: number; profitPercent: number }
 
 /**
- * Cost -> selling price: wastage is added on the cost, overhead on cost + wastage, profit on cost + wastage + overhead.
+ * Cost -> selling price: wastage and overhead are each a percentage of the cost alone (no overhead on wastage);
+ * profit is on everything before it - cost + wastage + overhead.
  * Everything is returned so the invoice can show exactly how the price was built.
  */
 export function priceFromCost(cost: number, m: Markups) {
   const wastage = r2((cost * m.wastagePercent) / 100);
-  const overhead = r2(((cost + wastage) * m.overheadPercent) / 100);
+  const overhead = r2((cost * m.overheadPercent) / 100);
   const profit = r2(((cost + wastage + overhead) * m.profitPercent) / 100);
   return { cost: r2(cost), wastage, overhead, profit, price: r2(cost + wastage + overhead + profit) };
 }
