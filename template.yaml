@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Plinth API on AWS Lambda (Function URL + hourly schedule + S3 file storage, dependencies in a layer). Deploy with scripts/deploy-lambda.sh.
+Description: Spine Infratech API on AWS Lambda (Function URL + hourly schedule + S3 file storage, dependencies in a layer). Deploy with scripts/deploy-lambda.sh.
 
 Parameters:
   # set by scripts/deploy-lambda.sh: the app code and the node_modules layer are uploaded separately, so a deploy only
@@ -49,7 +49,7 @@ Parameters:
     Default: ''
   MailFrom:
     Type: String
-    Default: 'Plinth <no-reply@example.com>'
+    Default: 'Spine Infratech <no-reply@example.com>'
   # custom domain for the HTTP API; leave both empty to skip it. The ACM certificate must be in this stack's region and
   # already validated (it is requested outside the stack because GoDaddy DNS cannot be validated automatically).
   ApiDomain:

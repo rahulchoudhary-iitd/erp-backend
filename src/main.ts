@@ -7,6 +7,6 @@ async function bootstrap() {
   app.enableShutdownHooks();
   await app.listen(env.port);
   // eslint-disable-next-line no-console
-  console.log(`Plinth API listening on :${env.port}  (docs: /docs)`);
+  console.log(`Spine Infratech API listening on :${env.port}  (docs: /docs)`);
 }
 bootstrap();
