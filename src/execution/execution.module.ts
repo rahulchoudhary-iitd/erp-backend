@@ -11,6 +11,7 @@ import {
   ExecPurchase, ExecPurchaseSchema, ExecRequest, ExecRequestSchema, ExecReturn, ExecReturnSchema, ExecSettings, ExecSettingsSchema, ExecSite, ExecSiteSchema, ExecSiteStock, ExecSiteStockSchema,
   ExecStockTxn, ExecStockTxnSchema, ExecVendor, ExecVendorSchema, ExecWorkOrder, ExecWorkOrderSchema,
 } from './execution.schemas';
+import { ExecAnalysisService } from './analysis.service';
 import { ExecInsightsService } from './insights.service';
 import { ExecLoansService } from './loans.service';
 import { ExecPoService } from './po.service';
@@ -42,7 +43,7 @@ import { ExecRequestsService } from './requests.service';
     ]),
   ],
   controllers: [ExecutionController],
-  providers: [ExecCatalogService, ExecCostService, ExecBoqService, ExecPoService, ExecLoansService, ExecRequestsService, ExecPurchasingService, ExecReturnsService, ExecWorkOrdersService, ExecReportsService, ExecInsightsService],
+  providers: [ExecAnalysisService, ExecCatalogService, ExecCostService, ExecBoqService, ExecPoService, ExecLoansService, ExecRequestsService, ExecPurchasingService, ExecReturnsService, ExecWorkOrdersService, ExecReportsService, ExecInsightsService],
   exports: [MongooseModule, ExecCostService, ExecInsightsService],
 })
 export class ExecutionModule implements OnModuleInit {

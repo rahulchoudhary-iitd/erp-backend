@@ -165,6 +165,23 @@ describe('site execution: BOQ, two-level approval, costing, loans, POs, work ord
     const rec = (await proc.api.get(`/execution/sites/${A}/reconciliation`).expect(200)).body.rows[0];
     expect(rec).toMatchObject({ name: 'Cement', boqQty: 80, totalIn: 50, held: 46, in: { fromStore: 20, borrowed: 10, localPurchase: 5, vendorPurchase: 15 }, out: { loanReturnedOut: 4 } });
     expect(rec.actualAmount).toBe(18800);
+
+    // ---- BOQ against actuals: original vs current BOQ, quantity / rate / amount, estimate at completion
+    await sup.api.get(`/execution/sites/${A}/analysis`).expect(403);
+    const an = (await proc.api.get(`/execution/sites/${A}/analysis`).expect(200)).body;
+    expect(an.totals).toMatchObject({ boqAmount: 37800, originalBoqAmount: 29600, actual: 18800 + 550 });
+    expect(an.boq).toMatchObject({ version: 2, changes: 1 });
+    const cem = an.lines.find((l: any) => l.kind === 'material');
+    expect(cem).toMatchObject({ boqQty: 80, originalQty: 60, actualQty: 46, actualAmount: 18800 });
+    expect(cem.sources.map((s: any) => s.source).sort()).toEqual(expect.arrayContaining(['loan_in', 'local_purchase', 'store_issue', 'vendor_purchase']));
+    const lab = an.lines.find((l: any) => l.kind === 'labour');
+    expect(lab).toMatchObject({ contractedQty: 40, actualQty: 10, actualAmount: 550, committedAmount: 1650, avgRate: 55, rateVariance: -200, eac: 2200 + 60 * 50 });
+    expect(an.categories.find((c: any) => c.key === 'labour')).toMatchObject({ boqAmount: 5000, actual: 550, committed: 1650 });
+    expect(an.timeline).toHaveLength(1);
+    expect(an.timeline[0].cumulative).toBe(18800 + 550);
+    const port = (await proc.api.get('/execution/analysis').expect(200)).body;
+    expect(port.map((x: any) => x.name).sort()).toEqual(['Tower A', 'Tower B']);
+    expect(port.find((x: any) => x.name === 'Tower A')).toMatchObject({ boqAmount: 37800, actual: 19350, version: 2 });
   });
 
   it('store POs with GRN and closing short, returns at the site average cost, level-2-only store purchasing', async () => {

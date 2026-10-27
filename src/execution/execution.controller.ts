@@ -12,6 +12,7 @@ import {
   ExecVendorDto, GrnDto, ImportExecItemsDto, InvoiceDto, LoanDecisionDto, LoanQtyDto, LoanQuery, PmDecisionDto, PoQuery, ProjectReportQuery, PurchaseQuery, QuoteDto, RangeQuery, ReasonDto, ReceiveDto,
   ReceiveReturnDto, ReqQuery, SaveBoqDto, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
 } from './execution.dto';
+import { ExecAnalysisService } from './analysis.service';
 import { ExecInsightsService } from './insights.service';
 import { ExecLoansService } from './loans.service';
 import { ExecPoService } from './po.service';
@@ -42,6 +43,7 @@ export class ExecutionController {
     private readonly wos: ExecWorkOrdersService,
     private readonly cost: ExecCostService,
     private readonly insights: ExecInsightsService,
+    private readonly analysis: ExecAnalysisService,
   ) {}
 
   /** Stock values only for people who may see costs. */
@@ -149,6 +151,15 @@ export class ExecutionController {
   @Get('sites/:projectId/cost') @Perm(P.viewCosts)
   projectCost(@Eid() eid: string, @Param('projectId') projectId: string) {
     return this.insights.projectCost(eid, projectId);
+  }
+  /** BOQ against actuals from every angle: lines, rates, sources, categories, months, estimate at completion */
+  @Get('analysis') @Perm(P.viewCosts)
+  boqPortfolio(@Eid() eid: string) {
+    return this.analysis.portfolio(eid);
+  }
+  @Get('sites/:projectId/analysis') @Perm(P.viewCosts)
+  boqAnalysis(@Eid() eid: string, @Param('projectId') projectId: string) {
+    return this.analysis.analysis(eid, projectId);
   }
   @Get('sites/:projectId/cost/entries') @Perm(P.viewCosts)
   costEntries(@Eid() eid: string, @Param('projectId') projectId: string, @Query() q: CostQuery) {

@@ -238,6 +238,7 @@ export const MODULES: ModuleManifest[] = [
       { key: 'exec-pos', label: 'Purchase orders', path: '/execution/pos', icon: 'ShoppingCart', perms: ['execution.view_all', 'execution.procure', 'execution.approve_procurement', 'execution.store', 'execution.view_costs'], section: 'Site execution' },
       { key: 'exec-wos', label: 'Work orders', path: '/execution/work-orders', icon: 'FileSignature', perms: ['execution.view_all', 'execution.wo_create', 'execution.wo_approve', 'execution.wo_progress', 'execution.view_costs'], section: 'Site execution' },
       { key: 'exec-returns', label: 'Site returns', path: '/execution/returns', icon: 'Undo2', perms: ['execution.view_all', 'execution.request', 'execution.allocate', 'execution.store', 'execution.procure'], section: 'Site execution' },
+      { key: 'exec-analysis', label: 'BOQ vs actual', path: '/execution/analysis', icon: 'BarChart3', perms: ['execution.view_costs'], section: 'Site execution' },
       { key: 'exec-undelivered', label: 'Undelivered', path: '/execution/undelivered', icon: 'PackageSearch', perms: ['execution.view_all', 'execution.request', 'execution.approve_pm', 'execution.approve_procurement', 'execution.store', 'execution.procure'], section: 'Site execution' },
       { key: 'exec-settings', label: 'Execution settings', path: '/execution/settings', icon: 'SlidersHorizontal', perms: ['execution.configure'], section: 'Site execution' },
     ],
