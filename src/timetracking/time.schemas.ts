@@ -6,6 +6,8 @@ import { baseOptions } from '../common/db/schema-utils';
 export class TimerEvent {
   @Prop({ enum: ['start', 'hold', 'resume', 'complete'], required: true }) type: 'start' | 'hold' | 'resume' | 'complete';
   @Prop({ required: true }) time: Date;
+  /** a hold the system made at the person's last out of the day (not a click) */
+  @Prop() auto?: boolean;
 }
 
 /** A person's self-tracked timer on a deliverable (or free-form task). */

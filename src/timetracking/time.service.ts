@@ -1,76 +1,191 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { onLambda } from '../common/background';
 import { AuthUser } from '../common/decorators';
 import { eq, oid } from '../common/db/objectid';
 import { TxService } from '../common/tx.service';
-import { monthRange, toZoned } from '../common/utils/dates';
+import { monthRange, toZoned, zonedToInstant } from '../common/utils/dates';
 import { r2, r4 } from '../common/utils/num';
+import { Punch, Regularisation } from '../hr/attendance/attendance.schemas';
 import { WorkCalendarService } from '../hr/attendance/calendar.service';
 import { User } from '../org/org.schemas';
 import { UsersService } from '../org/users.service';
+import { Enterprise } from '../platform/enterprise.schema';
 import { ProjectsService } from '../projects/projects.service';
 import { TimeEntry } from './time.schemas';
+import { WorkWindow, autoHoldAt, countedMinutes, countedPieces, countedSeconds, countingNow } from './work-window';
 
-/** A forgotten running timer is capped so it cannot silently book a whole weekend. */
-const MAX_OPEN_HOURS = 12;
-
-export function intervalsOf(events: Array<{ type: string; time: Date }>, now = new Date()): Array<[number, number]> {
-  const out: Array<[number, number]> = [];
-  let open: number | null = null;
-  for (const e of events) {
-    const t = new Date(e.time).getTime();
-    if (e.type === 'start' || e.type === 'resume') open = t;
-    else if ((e.type === 'hold' || e.type === 'complete') && open !== null) {
-      out.push([open, t]);
-      open = null;
-    }
-  }
-  if (open !== null) out.push([open, Math.min(now.getTime(), open + MAX_OPEN_HOURS * 3600_000)]);
-  return out;
-}
-
-export const minutesOf = (events: Array<{ type: string; time: Date }>, now = new Date()) => Math.round(intervalsOf(events, now).reduce((a, [s, e]) => a + (e - s), 0) / 60000);
+const UNFINISHED = ['active', 'held'];
 
 @Injectable()
-export class TimeService {
+export class TimeService implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly log = new Logger('Time');
+  private timer?: NodeJS.Timeout;
+
   constructor(
     @InjectModel(TimeEntry.name) private readonly entries: Model<TimeEntry>,
     @InjectModel(User.name) private readonly users: Model<User>,
+    @InjectModel(Punch.name) private readonly punches: Model<Punch>,
+    @InjectModel(Regularisation.name) private readonly regs: Model<Regularisation>,
+    @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
     private readonly projects: ProjectsService,
     private readonly cal: WorkCalendarService,
     private readonly usersSvc: UsersService,
     private readonly tx: TxService,
   ) {}
 
-  private async view(e: any, tz: string) {
-    const o = e.toObject ? e.toObject() : e;
-    return { ...o, id: String(o._id), _id: undefined, minutes: minutesOf(o.events), running: o.status === 'active' };
+  // ---------------------------------------------------------------- attendance windows
+
+  /**
+   * Each person's attendance window per local day (first in, last out) from punches and approved regularisations, between
+   * two dates. People not tracked by attendance - or every one, when the enterprise has no attendance module - get raw time.
+   */
+  private async windows(eid: string | Types.ObjectId, userIds: Array<Types.ObjectId | string>, from: string, to: string): Promise<Map<string, WorkWindow>> {
+    const tz = await this.cal.timezone(eid);
+    const now = Date.now();
+    const today = toZoned(new Date(now), tz).date;
+    const ids = [...new Set(userIds.map(String))].map(oid);
+    const ent = await this.enterprises.findById(oid(eid)).select('enabledModules').lean();
+    const attendanceOn = !!ent?.enabledModules?.includes('attendance');
+    const people = await this.users.find({ _id: { $in: ids } }).select('attendanceTracked').lean();
+    const days = new Map<string, Map<string, [number, number]>>();
+    const widen = (uid: string, date: string, s: number, e = s) => {
+      const m = days.get(uid) ?? new Map<string, [number, number]>();
+      const cur = m.get(date);
+      m.set(date, cur ? [Math.min(cur[0], s), Math.max(cur[1], e)] : [s, e]);
+      days.set(uid, m);
+    };
+    if (attendanceOn && ids.length) {
+      const [ps, rs] = await Promise.all([
+        this.punches.find({ enterpriseId: oid(eid), userId: { $in: ids }, date: { $gte: from, $lte: to }, rejected: { $exists: false } }).select('userId date at').lean(),
+        this.regs.find({ enterpriseId: oid(eid), userId: { $in: ids }, status: 'approved', date: { $gte: from, $lte: to } }).select('userId date inTime outTime').lean(),
+      ]);
+      for (const p of ps) widen(String(p.userId), p.date, new Date(p.at).getTime());
+      for (const r of rs) for (const t of [r.inTime, r.outTime]) if (t && /^\d{2}:\d{2}/.test(t)) widen(String(r.userId), r.date, zonedToInstant(`${r.date} ${t}`, tz).getTime());
+    }
+    const out = new Map<string, WorkWindow>();
+    for (const id of ids.map(String)) {
+      const tracked = attendanceOn && people.find((p) => String(p._id) === id)?.attendanceTracked !== false;
+      out.set(id, { tracked, days: days.get(id) ?? new Map(), today, now, tz });
+    }
+    return out;
   }
 
-  /** Book the not-yet-booked minutes (and their cost) of an entry to its deliverable. */
-  private async book(eid: string, e: TimeEntry & { _id: Types.ObjectId; save: any }, session?: any) {
-    const total = minutesOf(e.events);
+  /** The date range a set of entries can touch: the earliest start among them up to today. */
+  private span(rows: Array<{ events: Array<{ time: Date }> }>, tz: string) {
+    const first = Math.min(Date.now(), ...rows.map((r) => (r.events[0] ? new Date(r.events[0].time).getTime() : Date.now())));
+    return { from: toZoned(new Date(first), tz).date, to: toZoned(new Date(), tz).date };
+  }
+
+  private async windowsForEntries(eid: string | Types.ObjectId, rows: Array<{ userId: Types.ObjectId; events: Array<{ time: Date }> }>) {
+    const tz = await this.cal.timezone(eid);
+    const { from, to } = this.span(rows, tz);
+    return this.windows(eid, rows.map((r) => r.userId), from, to);
+  }
+
+  private view(e: any, w: WorkWindow) {
+    const o = e.toObject ? e.toObject() : e;
+    const last = o.events[o.events.length - 1];
+    const counting = o.status === 'active' && countingNow(o.events, w);
+    return {
+      ...o,
+      id: String(o._id),
+      _id: undefined,
+      minutes: countedMinutes(o.events, w),
+      seconds: countedSeconds(o.events, w),
+      running: o.status === 'active',
+      // the browser adds (now - asOf) to `seconds` only while this is true
+      counting,
+      asOf: new Date(w.now).toISOString(),
+      notCounting: o.status === 'active' && !counting ? (w.tracked ? 'no_punch_in' : 'capped') : null,
+      autoPausedAt: o.status === 'held' && last?.type === 'hold' && last.auto ? last.time : null,
+      attendanceTracked: w.tracked,
+    };
+  }
+
+  /** Book the change in counted minutes (and their cost) of an entry to its deliverable - also negative, when a day closes. */
+  private async book(eid: string | Types.ObjectId, e: TimeEntry & { _id: Types.ObjectId; save: any }, w: WorkWindow, session?: any) {
+    const total = countedMinutes(e.events, w);
     const delta = total - e.bookedMinutes;
-    if (delta > 0) {
+    if (delta !== 0) {
       e.bookedMinutes = total;
       if (e.deliverableId) await this.projects.bookCost(eid, { deliverableId: e.deliverableId }, { minutes: delta, labor: r4((delta / 60) * (e.hourlyRate || 0)) }, session);
     }
     await e.save({ session });
   }
 
+  // ---------------------------------------------------------------- automatic pause at last out
+
+  onApplicationBootstrap() {
+    // on Lambda the EventBridge schedule calls closeDays() (see lambda.ts)
+    if (process.env.NODE_ENV === 'test' || onLambda) return;
+    const run = () => this.closeDays().catch((e) => this.log.warn(`closing days failed: ${e.message}`));
+    setTimeout(run, 60_000).unref();
+    this.timer = setInterval(run, 15 * 60_000);
+    this.timer.unref();
+  }
+
+  onApplicationShutdown() {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  /**
+   * Once a day is over: pause every timer still running from it at the person's last out (it is not resumed the next
+   * morning), and re-book recently stopped timers whose counted time shrank when their day closed (time after the last
+   * out stops counting). Safe to run any number of times. Without arguments it covers every enterprise.
+   */
+  async closeDays(eid?: string, userId?: string) {
+    const base: any = {};
+    if (eid) base.enterpriseId = oid(eid);
+    if (userId) base.userId = oid(userId);
+    const running = await this.entries.find({ ...base, status: 'active' });
+    const recent = await this.entries.find({ ...base, status: { $ne: 'active' }, updatedAt: { $gte: new Date(Date.now() - 3 * 86400_000) } });
+    const rows = [...running, ...recent];
+    let paused = 0;
+    for (const ent of [...new Set(rows.map((r) => String(r.enterpriseId)))]) {
+      const mine = rows.filter((r) => String(r.enterpriseId) === ent);
+      const ws = await this.windowsForEntries(ent, mine);
+      for (const e of mine) {
+        const w = ws.get(String(e.userId))!;
+        if (e.status === 'active') {
+          const at = autoHoldAt(e.events, w);
+          if (at === null) continue;
+          e.events.push({ type: 'hold', time: new Date(at), auto: true } as any);
+          e.status = 'held';
+          paused++;
+        }
+        if (countedMinutes(e.events, w) !== e.bookedMinutes || e.isModified()) await this.book(ent, e as any, w);
+      }
+    }
+    if (paused && !userId) this.log.log(`paused ${paused} timer(s) at the last out of their day`);
+    return { paused };
+  }
+
+  // ---------------------------------------------------------------- my timers
+
+  /** The month's timers, plus every unfinished timer (running or on hold) whatever month it started in - those first. */
   async mine(eid: string, actor: AuthUser, month?: number, year?: number) {
-    const tz = await this.cal.timezone(eid);
+    await this.closeDays(eid, actor.sub);
     const filter: any = { enterpriseId: oid(eid), userId: oid(actor.sub) };
     if (month && year) {
       const { from, to } = monthRange(year, month);
-      filter.date = { $gte: from, $lte: to };
+      filter.$or = [{ date: { $gte: from, $lte: to } }, { status: { $in: UNFINISHED } }];
     }
     const rows = await this.entries.find(filter).sort({ createdAt: -1 }).limit(500);
-    return Promise.all(rows.map((r) => this.view(r, tz)));
+    const ws = await this.windowsForEntries(eid, rows);
+    const out = rows.map((r) => this.view(r, ws.get(String(r.userId))!));
+    // unfinished first (running before held), each group newest first
+    const rank = (x: any) => (x.status === 'active' ? 0 : x.status === 'held' ? 1 : 2);
+    return out.sort((a, b) => rank(a) - rank(b));
+  }
+
+  private async windowFor(eid: string, e: { userId: Types.ObjectId; events: Array<{ time: Date }> }) {
+    return (await this.windowsForEntries(eid, [e])).get(String(e.userId))!;
   }
 
   async start(eid: string, actor: AuthUser, dto: { title: string; deliverableId?: string; projectId?: string }) {
+    await this.closeDays(eid, actor.sub);
     const tz = await this.cal.timezone(eid);
     const t = await this.projects.resolveTarget(eid, dto.deliverableId, dto.projectId);
     const me = await this.users.findById(oid(actor.sub)).select('hourlyRate').lean();
@@ -81,38 +196,39 @@ export class TimeService {
       for (const r of running) {
         r.events.push({ type: 'hold', time: now });
         r.status = 'held';
-        await this.book(eid, r as any, session);
+        await this.book(eid, r as any, await this.windowFor(eid, r), session);
       }
       const [e] = await this.entries.create(
         [{ enterpriseId: oid(eid), userId: oid(actor.sub), title: dto.title.trim(), projectId: t.projectId, deliverableId: t.deliverableId, projectName: t.project?.name, deliverableName: t.deliverable?.name, status: 'active', events: [{ type: 'start', time: now }], date: toZoned(now, tz).date, hourlyRate: me?.hourlyRate ?? 0 }],
         { session },
       );
-      return this.view(e, tz);
+      return this.view(e, await this.windowFor(eid, e));
     });
   }
 
-  private async mutate(eid: string, actor: AuthUser, id: string, fn: (e: any, now: Date, session: any) => Promise<void>) {
-    const tz = await this.cal.timezone(eid);
+  private async mutate(eid: string, actor: AuthUser, id: string, fn: (e: any, now: Date, w: WorkWindow, session: any) => Promise<void>) {
+    await this.closeDays(eid, actor.sub);
     return this.tx.run(async (session) => {
       const e = await this.entries.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!e) throw new NotFoundException('Entry not found');
       if (!eq(e.userId, actor.sub)) throw new ForbiddenException('That is not your timer');
-      await fn(e, new Date(), session);
-      return this.view(e, tz);
+      const w = await this.windowFor(eid, e);
+      await fn(e, new Date(), w, session);
+      return this.view(e, w);
     });
   }
 
   hold(eid: string, actor: AuthUser, id: string) {
-    return this.mutate(eid, actor, id, async (e, now, session) => {
+    return this.mutate(eid, actor, id, async (e, now, w, session) => {
       if (e.status !== 'active') throw new BadRequestException('Only a running timer can be put on hold');
       e.events.push({ type: 'hold', time: now });
       e.status = 'held';
-      await this.book(eid, e, session);
+      await this.book(eid, e, w, session);
     });
   }
 
   resume(eid: string, actor: AuthUser, id: string) {
-    return this.mutate(eid, actor, id, async (e, now, session) => {
+    return this.mutate(eid, actor, id, async (e, now, _w, session) => {
       if (e.status !== 'held') throw new BadRequestException('Only a held timer can be resumed');
       if (await this.entries.exists({ enterpriseId: oid(eid), userId: e.userId, status: 'active' })) throw new ConflictException('Another timer is already running - hold or complete it first');
       e.events.push({ type: 'resume', time: now });
@@ -122,36 +238,23 @@ export class TimeService {
   }
 
   complete(eid: string, actor: AuthUser, id: string) {
-    return this.mutate(eid, actor, id, async (e, now, session) => {
+    return this.mutate(eid, actor, id, async (e, now, w, session) => {
       if (e.status === 'completed') throw new BadRequestException('Already completed');
       e.events.push({ type: 'complete', time: now });
       e.status = 'completed';
-      await this.book(eid, e, session);
+      await this.book(eid, e, w, session);
     });
   }
 
-  /** minutes per local day for the viewer's month - drives the calendar heat-map */
+  /** counted minutes per local day for the viewer's month - drives the calendar heat-map */
   async calendar(eid: string, userId: string, year: number, month: number) {
-    const tz = await this.cal.timezone(eid);
     const { from, to } = monthRange(year, month);
-    const rows = await this.entries.find({ enterpriseId: oid(eid), userId: oid(userId), date: { $gte: from, $lte: to } }).lean();
+    // a timer started late last month can still count on the first days of this one
+    const rows = await this.entries.find({ enterpriseId: oid(eid), userId: oid(userId), $or: [{ date: { $gte: from, $lte: to } }, { status: { $in: UNFINISHED } }] }).lean();
+    const w = (await this.windowsForEntries(eid, rows.length ? rows : [{ userId: oid(userId), events: [] }])).get(userId)!;
     const perDay = new Map<string, number>();
-    for (const r of rows) for (const [s, e] of intervalsOf(r.events)) {
-      // split an interval at local midnights so a timer left over midnight is attributed to the right days
-      let cur = s;
-      while (cur < e) {
-        const day = toZoned(new Date(cur), tz).date;
-        const next = Math.min(e, this.nextMidnight(cur, tz));
-        perDay.set(day, (perDay.get(day) ?? 0) + (next - cur) / 60000);
-        cur = next;
-      }
-    }
-    return [...perDay].filter(([d]) => d >= from && d <= to).map(([date, minutes]) => ({ date, minutes: Math.round(minutes) })).sort((a, b) => a.date.localeCompare(b.date));
-  }
-
-  private nextMidnight(ms: number, tz: string): number {
-    const z = toZoned(new Date(ms), tz);
-    return ms + ((24 * 60 - z.minutes) * 60 - z.seconds) * 1000;
+    for (const r of rows) for (const p of countedPieces(r.events, w)) perDay.set(p.date, (perDay.get(p.date) ?? 0) + (p.e - p.s) / 60000);
+    return [...perDay].filter(([d]) => d >= from && d <= to).map(([date, minutes]) => ({ date, minutes: Math.round(minutes) })).filter((d) => d.minutes > 0).sort((a, b) => a.date.localeCompare(b.date));
   }
 
   async team(eid: string, actor: AuthUser, year: number, month: number, userId?: string) {
@@ -163,11 +266,13 @@ export class TimeService {
     if (userId) filter.userId = oid(userId);
     else if (allowed) filter.userId = { $in: allowed.map(oid) };
     const rows = await this.entries.find(filter).sort({ createdAt: -1 }).lean();
+    const ws = await this.windowsForEntries(eid, rows);
     const people = await this.usersSvc.refs(rows.map((r) => r.userId));
     const byUser = new Map<string, { userId: string; name?: string; minutes: number; entries: number; byDay: Record<string, number>; cost: number }>();
+    const minutesOfRow = (r: any) => countedMinutes(r.events, ws.get(String(r.userId))!);
     for (const r of rows) {
       const k = String(r.userId);
-      const m = minutesOf(r.events);
+      const m = minutesOfRow(r);
       const cur = byUser.get(k) ?? { userId: k, name: people.get(k)?.name, minutes: 0, entries: 0, byDay: {}, cost: 0 };
       cur.minutes += m;
       cur.entries++;
@@ -175,6 +280,6 @@ export class TimeService {
       cur.cost = r2(cur.cost + (m / 60) * (r.hourlyRate || 0));
       byUser.set(k, cur);
     }
-    return { summary: [...byUser.values()].sort((a, b) => b.minutes - a.minutes), entries: rows.slice(0, 300).map((r: any) => ({ ...r, id: String(r._id), _id: undefined, userName: people.get(String(r.userId))?.name, minutes: minutesOf(r.events) })) };
+    return { summary: [...byUser.values()].sort((a, b) => b.minutes - a.minutes), entries: rows.slice(0, 300).map((r: any) => ({ ...r, id: String(r._id), _id: undefined, userName: people.get(String(r.userId))?.name, minutes: minutesOfRow(r) })) };
   }
 }

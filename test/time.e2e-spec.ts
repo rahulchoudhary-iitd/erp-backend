@@ -1,0 +1,66 @@
+import { getModelToken } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
+import { toZoned, zonedToInstant } from '../src/common/utils/dates';
+import { TimeEntry } from '../src/timetracking/time.schemas';
+import { TimeService } from '../src/timetracking/time.service';
+import { Harness, startHarness } from './helpers/harness';
+
+const TZ = 'Asia/Kolkata';
+const localDay = (offsetDays: number) => toZoned(new Date(Date.now() + offsetDays * 86400_000), TZ).date;
+const at = (date: string, hm: string) => zonedToInstant(`${date} ${hm}`, TZ);
+
+describe('time tracker follows attendance (e2e)', () => {
+  let h: Harness;
+  beforeAll(async () => {
+    h = await startHarness();
+  });
+  afterAll(async () => h.close());
+
+  it('counts only inside first in - last out, pauses at the last out of a finished day, lists unfinished timers first', async () => {
+    const { adminToken, adminId } = await h.createEnterprise('Timers Co', ['studio', 'timetracking', 'attendance'], 'admin@timers.test');
+    const a = h.api(adminToken);
+    const entries = h.app.get<Model<TimeEntry>>(getModelToken(TimeEntry.name));
+    const project = (await a.post('/projects', { name: 'Villa', customer: { name: 'Rao' } }).expect(201)).body;
+    const dl = (await a.post(`/projects/${project._id ?? project.id}/deliverables`, { name: 'Drawings', kind: 'studio' }).expect(201)).body;
+    const dlId = dl._id ?? dl.id;
+    await a.patch(`/deliverables/${dlId}`, { ownerId: adminId }).expect(200);
+
+    // yesterday: in 09:00, out 18:30; a timer was started at 10:00 and left running overnight
+    const y = localDay(-1);
+    await a.post('/attendance/punches', { userId: adminId, date: y, time: '09:00' }).expect(201);
+    await a.post('/attendance/punches', { userId: adminId, date: y, time: '18:30' }).expect(201);
+    const t = (await a.post('/time/timers', { title: 'Elevations', deliverableId: dlId }).expect(201)).body;
+    await entries.updateOne({ _id: t.id }, { date: y, events: [{ type: 'start', time: at(y, '10:00') }] });
+
+    // opening the tracker closes yesterday: paused at the last out, 8h30 counted, not resumed
+    let mine = (await a.get('/time/mine').expect(200)).body as any[];
+    const e = mine.find((x) => x.id === t.id);
+    expect(e).toMatchObject({ status: 'held', minutes: 510, running: false, attendanceTracked: true });
+    expect(new Date(e.autoPausedAt).getTime()).toBe(at(y, '18:30').getTime());
+    expect(e.events.at(-1)).toMatchObject({ type: 'hold', auto: true });
+    expect((await a.get(`/deliverables/${dlId}`).expect(200)).body.trackedMinutes).toBe(510); // booked once, at the pause
+    expect((await h.app.get(TimeService).closeDays()).paused).toBe(0); // running it again changes nothing
+
+    // resumed today before any punch-in: running, but not counting
+    const r = (await a.post(`/time/timers/${t.id}/resume`).expect(201)).body;
+    expect(r).toMatchObject({ status: 'active', counting: false, notCounting: 'no_punch_in', minutes: 510 });
+
+    // an unfinished timer from months ago and a finished one from this month: the unfinished ones come first
+    await a.post(`/time/timers/${t.id}/complete`).expect(201);
+    const old = (await a.post('/time/timers', { title: 'Old task' }).expect(201)).body;
+    await a.post(`/time/timers/${old.id}/hold`).expect(201);
+    const longAgo = localDay(-75);
+    await entries.updateOne({ _id: old.id }, { date: longAgo, events: [{ type: 'start', time: at(longAgo, '11:00') }, { type: 'hold', time: at(longAgo, '12:00') }] });
+    const [yy, mm] = localDay(0).split('-').map(Number);
+    mine = (await a.get(`/time/mine?year=${yy}&month=${mm}`).expect(200)).body;
+    expect(mine[0]).toMatchObject({ id: old.id, status: 'held', minutes: 0 }); // no attendance that day: nothing counted
+    expect(mine.map((x) => x.status).indexOf('completed')).toBeGreaterThan(0);
+
+    // without attendance tracking the old behaviour stays: raw time, never paused automatically
+    await a.patch(`/users/${adminId}`, { attendanceTracked: false }).expect(200);
+    const raw = (await a.post('/time/timers', { title: 'Untracked' }).expect(201)).body;
+    await entries.updateOne({ _id: raw.id }, { events: [{ type: 'start', time: at(y, '07:00') }] });
+    mine = (await a.get('/time/mine').expect(200)).body;
+    expect(mine.find((x) => x.id === raw.id)).toMatchObject({ status: 'active', minutes: 12 * 60, attendanceTracked: false });
+  });
+});
