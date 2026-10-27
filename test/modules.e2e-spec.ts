@@ -80,6 +80,24 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(cost.budgetUsedPct).toBeCloseTo(0.65, 2);
     const dcost = (await a.get(`/reports/deliverables/${dl2Id}/cost`).expect(200)).body;
     expect(dcost.labourByStage.length).toBeGreaterThan(0);
+    expect(cost.lines.find((l: any) => l.key === 'furniture').laborCost).toBe(650);
+
+    // reports follow business lines: a studio-only viewer sees only studio cost and none of the furniture inventory reports
+    const studioDl = (await a.post(`/projects/${pid}/deliverables`, { name: 'Concept', kind: 'studio' }).expect(201)).body;
+    const role = (await a.post('/roles', { name: 'Studio analyst', permissions: ['reports.cost', 'deliverables.view_studio'] }).expect(201)).body;
+    const su = (await a.post('/users', { name: 'Sia Studio', email: 'sia@all.test', roleId: role._id ?? role.id }).expect(201)).body;
+    await h.http().post('/api/v1/auth/set-password').send({ token: new URL(su.setPasswordUrl).searchParams.get('token'), password: 'password1234' }).expect(200);
+    const s = h.api(await h.login('sia@all.test', 'password1234'));
+    const scost = (await s.get(`/reports/projects/${pid}/cost`).expect(200)).body;
+    expect(scost.lines.map((l: any) => l.key)).toEqual(['studio']);
+    expect(scost.deliverables.map((d: any) => d.id)).toEqual([studioDl._id ?? studioDl.id]);
+    expect(scost.totals.laborCost).toBe(0);
+    expect(scost.project.budget).toBe(0); // the single project budget covers lines this person cannot see
+    await s.get(`/reports/projects/${pid}/cost`).query({ line: 'furniture' }).expect(403);
+    await s.get(`/reports/deliverables/${dl2Id}/cost`).expect(403);
+    await s.get(`/reports/deliverables/${studioDl._id ?? studioDl.id}/cost`).expect(200);
+    for (const path of ['/reports/pending-receipts', '/reports/wastage', '/reports/stock-valuation', '/reports/purchases']) await s.get(path).expect(403);
+    expect((await a.get(`/reports/projects/${pid}/cost`).query({ line: 'furniture' }).expect(200)).body.deliverables).toHaveLength(2);
 
     // billing: GST split, numbering, payments
     const inv = (await a.post('/billing/invoices', { projectId: pid, kind: 'furniture', taxTreatment: 'intra_state', taxRatePercent: 18, lines: [{ description: 'Wardrobe', qty: 2, unitPrice: 5000, deliverableId: dlId }, { description: 'Transport', qty: 1, unitPrice: 1000, taxPercent: 5 }] }).expect(201)).body;

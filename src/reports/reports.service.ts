@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import ExcelJS from 'exceljs';
 import { Model } from 'mongoose';
@@ -7,6 +7,9 @@ import { toCsv } from '../common/utils/csv';
 import { r2, r4 } from '../common/utils/num';
 import { InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation } from '../inventory/inventory.schemas';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
+import { AuthUser } from '../common/decorators';
+import { ExecCostEntry } from '../execution/execution.schemas';
+import { canViewLine, enabledLines, LineKey, lineLabel, viewableLines } from '../projects/lines';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { LabourLog } from '../timetracking/time.schemas';
 
@@ -37,6 +40,7 @@ export class ReportsService {
     @InjectModel(StockAdjustment.name) private readonly adjustments: Model<StockAdjustment>,
     @InjectModel(PurchaseOrder.name) private readonly pos: Model<PurchaseOrder>,
     @InjectModel(Movement.name) private readonly movements: Model<Movement>,
+    @InjectModel(ExecCostEntry.name) private readonly execCost: Model<ExecCostEntry>,
     @InjectModel(StockBalance.name) private readonly balances: Model<StockBalance>,
     @InjectModel(InventoryItem.name) private readonly items: Model<InventoryItem>,
     @InjectModel(InventoryGroup.name) private readonly groups: Model<InventoryGroup>,
@@ -44,9 +48,10 @@ export class ReportsService {
   ) {}
 
   /** Net material per item for a deliverable: issued, returned, wasted and the resulting cost. */
-  async deliverableCost(eid: string, id: string) {
+  async deliverableCost(eid: string, actor: AuthUser, id: string) {
     const d = await this.deliverables.findOne({ _id: oid(id), enterpriseId: oid(eid) }).lean();
     if (!d) throw new NotFoundException('Deliverable not found');
+    if (!canViewLine(actor, (d.kind ?? 'studio') as LineKey)) throw new ForbiddenException(`You cannot see ${lineLabel(d.kind ?? 'studio').toLowerCase()} costs`);
     const rows = await this.ledger.aggregate([
       { $match: { enterpriseId: oid(eid), deliverableId: d._id, type: { $in: ['issue', 'consume', 'return_in'] } } },
       { $group: { _id: { item: '$itemId', type: '$type' }, qty: { $sum: { $abs: '$qtyDelta' } }, value: { $sum: { $multiply: [{ $abs: '$qtyDelta' }, '$unitCost'] } } } },
@@ -76,15 +81,48 @@ export class ReportsService {
     };
   }
 
-  async projectCost(eid: string, id: string) {
+  /**
+   * Cost of a project by business line, only for the lines this person may see. Studio and furniture cost is booked on
+   * their deliverables (furniture also has material consumed straight on the project); execution cost is the execution
+   * cost ledger (material received at site, work done on work orders).
+   */
+  async projectCost(eid: string, actor: AuthUser, id: string, only?: string) {
     const p = await this.projects.findOne({ _id: oid(id), enterpriseId: oid(eid) }).lean();
     if (!p) throw new NotFoundException('Project not found');
-    const ds = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true } }).sort({ order: 1 }).lean();
-    const rows = ds.map((d) => ({ id: String(d._id), name: d.name, status: d.status, materialCost: r2(d.materialCost), laborCost: r2(d.laborCost), totalCost: r2(d.totalCost), minutes: d.trackedMinutes }));
-    const sum = (k: 'materialCost' | 'laborCost' | 'totalCost') => r2(rows.reduce((a, r) => a + r[k], 0));
-    const direct = r2(p.directMaterialCost ?? 0);
-    const total = r2(sum('totalCost') + direct);
-    return { project: { id: String(p._id), name: p.name, code: p.code, budget: p.budget }, deliverables: rows, totals: { materialCost: sum('materialCost'), laborCost: sum('laborCost'), directMaterialCost: direct, totalCost: total }, budgetUsedPct: p.budget ? r2((total / p.budget) * 100) : null };
+    let lines = viewableLines(actor);
+    if (only) {
+      if (!lines.includes(only as LineKey)) throw new ForbiddenException(`You cannot see ${lineLabel(only).toLowerCase()} costs`);
+      lines = [only as LineKey];
+    }
+    const ds = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true }, kind: { $in: lines } }).sort({ order: 1 }).lean();
+    const rows = ds.map((d) => ({ id: String(d._id), name: d.name, kind: d.kind ?? 'studio', status: d.status, materialCost: r2(d.materialCost), laborCost: r2(d.laborCost), totalCost: r2(d.totalCost), minutes: d.trackedMinutes }));
+    const exec = lines.includes('execution')
+      ? await this.execCost.aggregate([{ $match: { enterpriseId: oid(eid), projectId: p._id } }, { $group: { _id: { $cond: [{ $eq: ['$category', 'material'] }, 'material', 'other'] }, amount: { $sum: '$amount' } } }])
+      : [];
+    const execOf = (k: string) => r2(exec.find((e) => e._id === k)?.amount ?? 0);
+    const budgets: any = (p as any).budgets;
+    const byLine = lines.map((k) => {
+      const mine = rows.filter((r) => r.kind === k);
+      const sum = (f: 'materialCost' | 'laborCost' | 'totalCost') => r2(mine.reduce((a, r) => a + r[f], 0));
+      const direct = k === 'furniture' ? r2(p.directMaterialCost ?? 0) : 0;
+      // execution deliverables carry no booked cost of their own - the execution ledger is the real cost
+      const execMaterial = k === 'execution' ? execOf('material') : 0, execOther = k === 'execution' ? execOf('other') : 0;
+      const materialCost = r2(sum('materialCost') + direct + execMaterial), laborCost = r2(sum('laborCost') + execOther);
+      return { key: k, label: lineLabel(k), deliverables: mine.length, materialCost, laborCost, directMaterialCost: direct, totalCost: r2(sum('totalCost') + direct + execMaterial + execOther), budget: r2(budgets?.[k] ?? 0) };
+    });
+    const total = (f: 'materialCost' | 'laborCost' | 'directMaterialCost' | 'totalCost') => r2(byLine.reduce((a, l) => a + l[f], 0));
+    // budget: the visible lines' own budgets; a single (pre-line) budget only when every line is visible
+    const lineBudget = r2(byLine.reduce((a, l) => a + l.budget, 0));
+    const seesAll = !only && lines.length === enabledLines(actor).length;
+    const budget = lineBudget || (seesAll ? p.budget ?? 0 : 0);
+    const totalCost = total('totalCost');
+    return {
+      project: { id: String(p._id), name: p.name, code: p.code, budget },
+      lines: byLine,
+      deliverables: rows,
+      totals: { materialCost: total('materialCost'), laborCost: total('laborCost'), directMaterialCost: total('directMaterialCost'), totalCost },
+      budgetUsedPct: budget ? r2((totalCost / budget) * 100) : null,
+    };
   }
 
   /** What is still due from vendors, and what has been dispatched but not yet received. */

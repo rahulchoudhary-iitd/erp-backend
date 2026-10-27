@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import { ExecCostEntry, ExecCostEntrySchema } from '../execution/execution.schemas';
 import { ProcurementModule } from '../procurement/procurement.module';
 import { TimeModule } from '../timetracking/time.module';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
 
-@Module({ imports: [ProcurementModule, TimeModule], controllers: [ReportsController], providers: [ReportsService] })
+@Module({ imports: [ProcurementModule, TimeModule, MongooseModule.forFeature([{ name: ExecCostEntry.name, schema: ExecCostEntrySchema }])], controllers: [ReportsController], providers: [ReportsService] })
 export class ReportsModule {}

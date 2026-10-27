@@ -1,8 +1,14 @@
-import { Controller, Get, Param, Query, Res } from '@nestjs/common';
+import { Controller, ForbiddenException, Get, Param, Query, Res } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { Eid, Perm, RequireModule } from '../common/decorators';
+import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
+import { canViewLine } from '../projects/lines';
 import { ReportsService, tableFile } from './reports.service';
+
+/** Purchases, stock, pending receipts and wastage are furniture inventory: only for people who may see the furniture line. */
+function furniture(u: AuthUser) {
+  if (!canViewLine(u, 'furniture')) throw new ForbiddenException('These reports cover furniture inventory - you cannot see the furniture line');
+}
 
 @ApiTags('reports')
 @RequireModule('costing')
@@ -11,23 +17,26 @@ export class ReportsController {
   constructor(private readonly svc: ReportsService) {}
 
   @Get('deliverables/:id/cost') @Perm('reports.cost')
-  deliverable(@Eid() eid: string, @Param('id') id: string) {
-    return this.svc.deliverableCost(eid, id);
+  deliverable(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.svc.deliverableCost(eid, u, id);
   }
   @Get('projects/:id/cost') @Perm('reports.cost')
-  project(@Eid() eid: string, @Param('id') id: string) {
-    return this.svc.projectCost(eid, id);
+  project(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Query('line') line?: string) {
+    return this.svc.projectCost(eid, u, id, line || undefined);
   }
   @Get('pending-receipts') @Perm('reports.cost')
-  pending(@Eid() eid: string) {
+  pending(@Eid() eid: string, @CurrentUser() u: AuthUser) {
+    furniture(u);
     return this.svc.pendingReceipts(eid);
   }
   @Get('wastage') @Perm('reports.cost')
-  wastage(@Eid() eid: string, @Query('from') from?: string, @Query('to') to?: string) {
+  wastage(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('from') from?: string, @Query('to') to?: string) {
+    furniture(u);
     return this.svc.wastage(eid, from, to);
   }
   @Get('purchases') @Perm('reports.cost')
-  async purchases(@Eid() eid: string, @Query('from') from: string, @Query('to') to: string, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
+  async purchases(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('from') from: string, @Query('to') to: string, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
+    furniture(u);
     const t = await this.svc.purchases(eid, from, to);
     if (format === 'json') return res.json(t);
     const f = await tableFile(t, format);
@@ -36,7 +45,8 @@ export class ReportsController {
     res.send(f.buffer);
   }
   @Get('stock-valuation') @Perm('reports.cost')
-  async valuation(@Eid() eid: string, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
+  async valuation(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
+    furniture(u);
     const t = await this.svc.stockValuation(eid);
     if (format === 'json') return res.json(t);
     const f = await tableFile(t, format);
