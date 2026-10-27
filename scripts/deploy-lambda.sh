@@ -10,7 +10,7 @@
 # Later deploys (code only):
 #   scripts/deploy-lambda.sh
 # Optional: STACK (default erp-api), AWS_REGION (default from aws config), SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/MAIL_FROM,
-#           CORS_ORIGINS, APP_URL.
+#           CORS_ORIGINS, APP_URL, API_DOMAIN + API_CERT_ARN (custom domain of the HTTP API; ACM certificate in the same region).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -104,6 +104,8 @@ add SMTP_PORT SmtpPort
 add SMTP_USER SmtpUser
 add SMTP_PASS SmtpPass
 add MAIL_FROM MailFrom
+add API_DOMAIN ApiDomain
+add API_CERT_ARN ApiCertificateArn
 
 echo "==> deploy stack ${STACK} (${REGION})"
 aws cloudformation deploy --region "$REGION" --stack-name "$STACK" --template-file template.yaml \

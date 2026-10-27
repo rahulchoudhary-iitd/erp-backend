@@ -50,6 +50,17 @@ Parameters:
   MailFrom:
     Type: String
     Default: 'Plinth <no-reply@example.com>'
+  # custom domain for the HTTP API; leave both empty to skip it. The ACM certificate must be in this stack's region and
+  # already validated (it is requested outside the stack because GoDaddy DNS cannot be validated automatically).
+  ApiDomain:
+    Type: String
+    Default: ''
+  ApiCertificateArn:
+    Type: String
+    Default: ''
+
+Conditions:
+  HasApiDomain: !And [!Not [!Equals [!Ref ApiDomain, '']], !Not [!Equals [!Ref ApiCertificateArn, '']]]
 
 Resources:
   FilesBucket:
@@ -132,6 +143,43 @@ Resources:
       Principal: '*'
       InvokedViaFunctionUrl: true
 
+  # HTTP API in front of the function, so the API can be served from a custom domain (Function URLs cannot be).
+  # Quick create: Target adds the $default route, Lambda integration (payload 2.0, same as the Function URL) and stage.
+  # CORS stays in the app, so OPTIONS requests are passed through to it.
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Ref AWS::StackName
+      ProtocolType: HTTP
+      Target: !GetAtt ApiFunction.Arn
+
+  HttpApiInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*
+
+  HttpApiDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasApiDomain
+    Properties:
+      DomainName: !Ref ApiDomain
+      DomainNameConfigurations:
+        - CertificateArn: !Ref ApiCertificateArn
+          EndpointType: REGIONAL
+          SecurityPolicy: TLS_1_2
+
+  HttpApiMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasApiDomain
+    DependsOn: HttpApiDomain
+    Properties:
+      ApiId: !Ref HttpApi
+      DomainName: !Ref ApiDomain
+      Stage: $default
+
   ApiLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -142,5 +190,15 @@ Outputs:
   ApiUrl:
     Description: Base URL of the API (set the frontend's VITE_API_URL to this, without the trailing slash)
     Value: !GetAtt ApiFunctionUrl.FunctionUrl
+  HttpApiUrl:
+    Value: !GetAtt HttpApi.ApiEndpoint
+  ApiDomainUrl:
+    Condition: HasApiDomain
+    Description: Custom domain of the API (set the frontend's VITE_API_URL to this)
+    Value: !Sub https://${ApiDomain}
+  ApiDomainTarget:
+    Condition: HasApiDomain
+    Description: Point the domain's CNAME record at this
+    Value: !GetAtt HttpApiDomain.RegionalDomainName
   FilesBucketName:
     Value: !Ref FilesBucket
