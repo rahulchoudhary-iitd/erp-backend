@@ -5,13 +5,14 @@ import { AuthUser } from '../common/decorators';
 import { eq, oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { TxService } from '../common/tx.service';
-import { r4 } from '../common/utils/num';
+import { r2, r4 } from '../common/utils/num';
 import { historyEntry } from '../common/history';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
 import { Project } from '../projects/projects.schemas';
 import { ExecCatalogService } from './catalog.service';
+import { ExecCostService } from './cost.service';
 import { ExecItem, ExecPurchase, ExecReturn, ExecSite } from './execution.schemas';
 
 /** Purchase requests (store restocking and vendor buys for a site): quotes, approval, receipt, invoices. */
@@ -118,7 +119,9 @@ export class ExecPurchasingService {
       if (!p) throw new NotFoundException('Purchase request not found');
       if (p.type !== 'store') throw new BadRequestException('Site purchases are received on the site request');
       if (p.status !== 'approved') throw new BadRequestException('Approve the purchase before receiving it');
-      await this.catalog.addStoreStock(eid, p.itemId, p.qty, session, { type: 'purchase_receipt', actor, refType: 'exec_purchase', refId: p._id, refNumber: p.number, counterparty: p.vendorName });
+      // legacy single-item purchase: valued at the chosen vendor's quote, if there is one
+      const quote = p.quotes.filter((q) => q.vendorName === p.vendorName).sort((a, b) => a.price - b.price)[0];
+      await this.catalog.addStoreStock(eid, p.itemId, p.qty, session, { type: 'purchase_receipt', actor, refType: 'exec_purchase', refId: p._id, refNumber: p.number, counterparty: p.vendorName }, quote?.price ?? 0);
       Object.assign(p, { status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date() });
       p.history.push(historyEntry(actor, 'received', `Received ${p.qty} ${p.unit} into the store from ${p.vendorName ?? 'the vendor'}`));
       await p.save({ session: session ?? undefined });
@@ -145,6 +148,7 @@ export class ExecReturnsService {
     @InjectModel(ExecSite.name) private readonly sites: Model<ExecSite>,
     @InjectModel(Project.name) private readonly projects: Model<Project>,
     private readonly catalog: ExecCatalogService,
+    private readonly cost: ExecCostService,
     private readonly counters: CounterService,
     private readonly tx: TxService,
     private readonly notifications: NotificationsService,
@@ -218,8 +222,11 @@ export class ExecReturnsService {
       const finalQty = toVendor && qty !== undefined ? qty : r.qty;
       if (!(finalQty > 0) || finalQty > r.qty + 1e-9) throw new BadRequestException(`Quantity must be between 0 and ${r.qty}`);
       const ref = { actor, refType: 'exec_return', refId: r._id, refNumber: r.number };
-      await this.catalog.addSiteStock(eid, r.projectId, r.itemId, -finalQty, session, { ...ref, type: 'return_out', counterparty: toVendor ? 'Vendor' : 'Central store' });
-      if (!toVendor) await this.catalog.addStoreStock(eid, r.itemId, finalQty, session, { ...ref, type: 'return_in', counterparty: r.projectName });
+      // it leaves the site at the site's average cost: credited to the project, and (to the store) valued at that cost there
+      const out = await this.catalog.addSiteStock(eid, r.projectId, r.itemId, -finalQty, session, { ...ref, type: 'return_out', counterparty: toVendor ? 'Vendor' : 'Central store' });
+      const amount = r2(-out.movedAt.valueDelta);
+      if (!toVendor) await this.catalog.addStoreStock(eid, r.itemId, finalQty, session, { ...ref, type: 'return_in', counterparty: r.projectName }, amount / finalQty);
+      await this.cost.book(eid, { projectId: r.projectId, category: 'material', source: toVendor ? 'return_to_vendor' : 'return_to_store', itemId: r.itemId, description: r.itemName, qty: -finalQty, unitCost: amount / finalQty, amount: -amount, refType: 'exec_return', refId: r._id, refNumber: r.number, counterparty: toVendor ? 'Vendor' : 'Central store' }, actor, session);
       Object.assign(r, { status: 'received', finalQty, returnedTo: toVendor ? 'vendor' : 'store', processedBy: oid(actor.sub), processedAt: new Date(), receivedBy: oid(actor.sub), receivedAt: new Date() });
       r.history.push(historyEntry(actor, 'received', `Received ${finalQty} ${r.unit} ${toVendor ? 'for the vendor' : 'back into the store'}${finalQty < r.qty ? ` (of ${r.qty} returned)` : ''}`));
       await r.save({ session: session ?? undefined });

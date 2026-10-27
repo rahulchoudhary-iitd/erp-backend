@@ -4,9 +4,10 @@ import { baseOptions } from '../common/db/schema-utils';
 import { HistoryEntry, HistoryEntrySchema } from '../common/history';
 
 /**
- * Execution (construction-site) inventory. Deliberately separate from the costed furniture inventory:
- * quantities only, one central store plus a stock balance per site (project), and every request line is
- * fulfilled through up to four channels - the store, other sites, a local purchase, or a vendor purchase.
+ * Execution (construction-site) inventory, separate from the furniture inventory: one central store plus a stock
+ * balance per site (project). Every request line is fulfilled through up to four channels - the store, other sites,
+ * a local purchase, or a vendor purchase order. Stock carries a value (weighted average cost) at the store and at each
+ * site, and every movement into or out of a site writes the project's cost ledger (ExecCostEntry).
  */
 
 @Schema({ collection: 'exec_items', ...baseOptions })
@@ -16,6 +17,8 @@ export class ExecItem {
   @Prop({ required: true, trim: true }) unit: string;
   @Prop({ trim: true }) group?: string;
   @Prop({ default: 0 }) storeQty: number;
+  /** total value of the store quantity; average cost = storeValue / storeQty */
+  @Prop({ default: 0 }) storeValue: number;
   @Prop({ type: Number, default: null }) reorderLevel?: number | null;
   @Prop({ default: true }) active: boolean;
 }
@@ -27,6 +30,12 @@ export class ExecVendor {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
   @Prop({ required: true, trim: true }) name: string;
   @Prop() phone?: string;
+  @Prop() gstin?: string;
+  @Prop() pan?: string;
+  @Prop() address?: string;
+  @Prop() email?: string;
+  /** contractor = can be given work orders */
+  @Prop({ default: false }) contractor: boolean;
   @Prop({ default: true }) active: boolean;
 }
 export const ExecVendorSchema = SchemaFactory.createForClass(ExecVendor);
@@ -50,6 +59,8 @@ export class ExecSiteStock {
   @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
   @Prop({ default: 0 }) qty: number;
+  /** total value of what the site holds (loaned-in items included at their loan cost); average = value / qty */
+  @Prop({ default: 0 }) value: number;
 }
 export const ExecSiteStockSchema = SchemaFactory.createForClass(ExecSiteStock);
 ExecSiteStockSchema.index({ enterpriseId: 1, projectId: 1, itemId: 1 }, { unique: true });
@@ -59,6 +70,7 @@ export class SiteSource {
   @Prop({ type: Types.ObjectId, required: true }) siteId: Types.ObjectId;
   @Prop() siteName?: string;
   @Prop({ required: true }) qty: number;
+  @Prop({ enum: ['permanent', 'loan'], default: 'permanent' }) transferType?: 'permanent' | 'loan';
 }
 @Schema({ _id: false })
 export class Allocation {
@@ -67,6 +79,7 @@ export class Allocation {
   @Prop({ default: 0 }) purchase: number;
   @Prop({ type: Types.ObjectId, default: null }) vendorId?: Types.ObjectId | null;
   @Prop() vendorName?: string;
+  @Prop({ type: Types.ObjectId, default: null }) poId?: Types.ObjectId | null;
   @Prop({ type: [SiteSource], default: [] }) siteToSite: SiteSource[];
 }
 @Schema({ _id: false })
@@ -84,7 +97,21 @@ export class ExecRequestLine {
   @Prop({ required: true }) qty: number;
   @Prop() notes?: string;
   @Prop({ type: Attachment, default: null }) image?: Attachment | null;
-  @Prop({ enum: ['created', 'approved', 'rejected', 'cancelled', 'received'], default: 'created' }) status: 'created' | 'approved' | 'rejected' | 'cancelled' | 'received';
+  /**
+   * created = awaiting the site's project manager (level 1); pm_approved = awaiting procurement (level 2), who also
+   * decides how it is provided; approved = allocated to its channels; received = every channel delivered.
+   */
+  @Prop({ enum: ['created', 'pm_approved', 'approved', 'rejected', 'cancelled', 'received'], default: 'created' }) status: 'created' | 'pm_approved' | 'approved' | 'rejected' | 'cancelled' | 'received';
+  /** BOQ position when the line was raised: shown to both approvers, flagged above the settings' percentage */
+  @Prop({ type: Object, default: null }) boq?: { boqQty: number; usedBefore: number; usagePercent: number; flagged: boolean } | null;
+  @Prop({ type: Number, default: null }) pmQty?: number | null;
+  @Prop({ type: Types.ObjectId }) pmApprovedBy?: Types.ObjectId;
+  @Prop() pmApprovedAt?: Date;
+  @Prop() pmNote?: string;
+  @Prop() lastReminderAt?: Date;
+  /** approved quantity procurement decided not to provide after all (e.g. a vendor never delivered) */
+  @Prop({ default: 0 }) shortClosedQty: number;
+  @Prop() shortClosedReason?: string;
   @Prop({ type: Allocation, default: null }) allocation?: Allocation | null;
   @Prop({ type: Types.ObjectId }) processedBy?: Types.ObjectId;
   @Prop() processedAt?: Date;
@@ -115,6 +142,13 @@ export class ReceiptEntry {
   @Prop({ required: true }) qty: number;
   @Prop({ type: Types.ObjectId }) by?: Types.ObjectId;
   @Prop() byName?: string;
+  /** cost booked to the receiving project for this receipt */
+  @Prop({ default: 0 }) unitCost: number;
+  @Prop({ default: 0 }) amount: number;
+  /** local purchase bill / delivery challan (GRN) */
+  @Prop({ type: Attachment, default: null }) bill?: Attachment | null;
+  @Prop() challanNo?: string;
+  @Prop({ type: Attachment, default: null }) challan?: Attachment | null;
 }
 
 /** One channel through which part of a request line is fulfilled. */
@@ -135,8 +169,18 @@ export class ExecFulfilment {
   @Prop({ required: true }) qty: number;
   @Prop({ default: 0 }) received: number;
   @Prop({ type: [ReceiptEntry], default: [] }) receipts: ReceiptEntry[];
-  @Prop({ enum: ['created', 'dispatched', 'received', 'cancelled'], default: 'created' }) status: 'created' | 'dispatched' | 'received' | 'cancelled';
+  /** awaiting_provider = a site-to-site transfer waiting for the providing site's project manager */
+  @Prop({ enum: ['awaiting_provider', 'created', 'dispatched', 'received', 'cancelled'], default: 'created' }) status: 'awaiting_provider' | 'created' | 'dispatched' | 'received' | 'cancelled';
+  @Prop({ type: String, enum: ['permanent', 'loan', null], default: null }) transferType?: 'permanent' | 'loan' | null;
+  @Prop({ type: Types.ObjectId }) providerDecidedBy?: Types.ObjectId;
+  @Prop() providerDecidedAt?: Date;
+  @Prop() providerNote?: string;
   @Prop({ type: Types.ObjectId, default: null }) purchaseId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId, default: null }) poId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId, default: null }) poLineId?: Types.ObjectId | null;
+  /** quantity closed as never going to arrive (e.g. its PO line was closed) */
+  @Prop({ default: 0 }) closedQty: number;
+  @Prop() lastReminderAt?: Date;
   @Prop({ type: Types.ObjectId }) dispatchedBy?: Types.ObjectId;
   @Prop() dispatchedAt?: Date;
   @Prop({ type: Types.ObjectId }) receivedBy?: Types.ObjectId;
@@ -232,6 +276,9 @@ export class ExecStockTxn {
   @Prop({ required: true }) qtyDelta: number;
   /** what the store / site held right after this entry */
   @Prop({ required: true }) runningQty: number;
+  /** cost per unit this movement was valued at, and the change in stock value it made */
+  @Prop({ default: 0 }) unitCost: number;
+  @Prop({ default: 0 }) valueDelta: number;
   @Prop() refType?: string;
   @Prop({ type: Types.ObjectId }) refId?: Types.ObjectId;
   /** human number of the source document (request #12, purchase #3 ...) */
@@ -245,3 +292,271 @@ export class ExecStockTxn {
 export const ExecStockTxnSchema = SchemaFactory.createForClass(ExecStockTxn);
 ExecStockTxnSchema.index({ enterpriseId: 1, scope: 1, projectId: 1, createdAt: -1 });
 ExecStockTxnSchema.index({ enterpriseId: 1, itemId: 1, createdAt: -1 });
+
+
+// ======================================================================== settings, BOQ, cost, loans, POs, WOs
+
+@Schema({ collection: 'exec_settings', ...baseOptions })
+export class ExecSettings {
+  @Prop({ type: Types.ObjectId, required: true, unique: true }) enterpriseId: Types.ObjectId;
+  /** flag a request line to its approvers when it takes the item's BOQ usage to this percentage or more */
+  @Prop({ default: 90 }) flagPercent: number;
+  /** remind approvers about requests / POs / work orders waiting longer than this many days (0 = off) */
+  @Prop({ default: 2 }) reminderDays: number;
+}
+export const ExecSettingsSchema = SchemaFactory.createForClass(ExecSettings);
+
+export type BoqKind = 'material' | 'labour' | 'work' | 'equipment' | 'other';
+export const BOQ_KINDS: BoqKind[] = ['material', 'labour', 'work', 'equipment', 'other'];
+
+/** One BOQ line: a catalog item (material - this limits requests) or another cost (labour, work... - limits work orders). */
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
+export class BoqLine {
+  _id: Types.ObjectId;
+  @Prop({ enum: BOQ_KINDS, required: true }) kind: BoqKind;
+  @Prop({ type: Types.ObjectId, default: null }) itemId?: Types.ObjectId | null;
+  @Prop({ required: true, trim: true }) description: string;
+  @Prop({ required: true }) unit: string;
+  @Prop({ required: true }) qty: number;
+  @Prop({ required: true }) rate: number;
+  @Prop({ required: true }) amount: number;
+}
+export const BoqLineSchema = SchemaFactory.createForClass(BoqLine);
+
+/** Bill of quantities of an execution project: prepared, approved, then changed only through approved change requests. */
+@Schema({ collection: 'exec_boqs', ...baseOptions })
+export class ExecBoq {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  @Prop() projectName?: string;
+  /** draft and rejected are editable; submitted waits for approval; approved is live and locked */
+  @Prop({ enum: ['draft', 'submitted', 'approved', 'rejected'], default: 'draft' }) status: 'draft' | 'submitted' | 'approved' | 'rejected';
+  /** number of approved versions (1 = first approval, +1 per approved change) */
+  @Prop({ default: 0 }) version: number;
+  @Prop({ type: [BoqLineSchema], default: [] }) lines: BoqLine[];
+  @Prop({ default: 0 }) totalAmount: number;
+  /** overrides the enterprise's flag percentage for this project */
+  @Prop({ type: Number, default: null }) flagPercent?: number | null;
+  @Prop({ type: Types.ObjectId }) preparedBy?: Types.ObjectId;
+  @Prop() submittedAt?: Date;
+  @Prop({ type: Types.ObjectId }) approvedBy?: Types.ObjectId;
+  @Prop() approvedAt?: Date;
+  @Prop() rejectionReason?: string;
+  @Prop() lastReminderAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: HistoryEntry[];
+}
+export const ExecBoqSchema = SchemaFactory.createForClass(ExecBoq);
+ExecBoqSchema.index({ enterpriseId: 1, projectId: 1 }, { unique: true });
+
+@Schema({ _id: false })
+export class BoqChangeOp {
+  @Prop({ enum: ['add', 'update', 'remove'], required: true }) op: 'add' | 'update' | 'remove';
+  @Prop({ type: Types.ObjectId, default: null }) lineId?: Types.ObjectId | null;
+  @Prop({ enum: BOQ_KINDS }) kind?: BoqKind;
+  @Prop({ type: Types.ObjectId, default: null }) itemId?: Types.ObjectId | null;
+  @Prop() description?: string;
+  @Prop() unit?: string;
+  @Prop() qty?: number;
+  @Prop() rate?: number;
+  /** the line as it was, for the change's record */
+  @Prop({ type: Object, default: null }) before?: Record<string, any> | null;
+}
+
+@Schema({ collection: 'exec_boq_changes', ...baseOptions })
+export class ExecBoqChange {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ type: Types.ObjectId, required: true }) boqId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  @Prop() projectName?: string;
+  @Prop({ type: [SchemaFactory.createForClass(BoqChangeOp)], default: [] }) ops: BoqChangeOp[];
+  @Prop({ required: true }) reason: string;
+  @Prop({ enum: ['pending', 'approved', 'rejected', 'cancelled'], default: 'pending' }) status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  @Prop({ type: Types.ObjectId, required: true }) requestedBy: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) decidedBy?: Types.ObjectId;
+  @Prop() decidedAt?: Date;
+  @Prop() decisionNote?: string;
+  /** change in the BOQ total this request makes */
+  @Prop({ default: 0 }) amountDelta: number;
+  @Prop() lastReminderAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: HistoryEntry[];
+}
+export const ExecBoqChangeSchema = SchemaFactory.createForClass(ExecBoqChange);
+ExecBoqChangeSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
+ExecBoqChangeSchema.index({ enterpriseId: 1, projectId: 1, status: 1 });
+
+/**
+ * The project's real cost, one row per movement (positive = cost to the project, negative = credit). Material is
+ * booked when it is received at the site; work orders as their quantity is executed.
+ */
+@Schema({ collection: 'exec_cost_entries', ...baseOptions, timestamps: { createdAt: true, updatedAt: false } })
+export class ExecCostEntry {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  @Prop({ enum: BOQ_KINDS, required: true }) category: BoqKind;
+  /** store_issue, site_transfer_in/out, loan_in/out, loan_return_in/out, local_purchase, vendor_purchase, return_to_store, return_to_vendor, work_order, adjustment */
+  @Prop({ required: true }) source: string;
+  @Prop({ type: Types.ObjectId, default: null }) itemId?: Types.ObjectId | null;
+  @Prop() description?: string;
+  @Prop({ default: 0 }) qty: number;
+  @Prop({ default: 0 }) unitCost: number;
+  @Prop({ required: true }) amount: number;
+  @Prop() refType?: string;
+  @Prop({ type: Types.ObjectId }) refId?: Types.ObjectId;
+  @Prop() refNumber?: number;
+  @Prop() counterparty?: string;
+  @Prop({ type: Types.ObjectId }) by?: Types.ObjectId;
+  @Prop() byName?: string;
+  @Prop() note?: string;
+}
+export const ExecCostEntrySchema = SchemaFactory.createForClass(ExecCostEntry);
+ExecCostEntrySchema.index({ enterpriseId: 1, projectId: 1, createdAt: -1 });
+
+/**
+ * Material lent from one site to another. Quantity and cost move to the borrower at the lender's average cost on the
+ * day it is delivered and stay there while it is out; returns move both back at that same unit cost; whatever is
+ * made permanent simply stays (no cost moves again).
+ */
+@Schema({ collection: 'exec_loans', ...baseOptions })
+export class ExecLoan {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ type: Types.ObjectId, required: true }) fromProjectId: Types.ObjectId;
+  @Prop() fromName?: string;
+  @Prop({ type: Types.ObjectId, required: true }) toProjectId: Types.ObjectId;
+  @Prop() toName?: string;
+  @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
+  @Prop() itemName?: string;
+  @Prop() unit?: string;
+  @Prop({ required: true }) qty: number;
+  @Prop({ required: true }) unitCost: number;
+  @Prop({ default: 0 }) returnedQty: number;
+  @Prop({ default: 0 }) permanentQty: number;
+  /** a return on its way back to the lender (raised by the borrower, not yet received) */
+  @Prop({ default: 0 }) returningQty: number;
+  @Prop({ type: Object, default: null }) permanentRequest?: { qty: number; requestedBy: Types.ObjectId; requestedAt: Date; reason?: string; providerApprovedBy?: Types.ObjectId; providerApprovedAt?: Date; procurementApprovedBy?: Types.ObjectId; procurementApprovedAt?: Date } | null;
+  @Prop({ enum: ['open', 'closed'], default: 'open' }) status: 'open' | 'closed';
+  @Prop({ type: Types.ObjectId }) requestId?: Types.ObjectId;
+  @Prop() requestNumber?: number;
+  @Prop({ type: Types.ObjectId }) fulfilmentId?: Types.ObjectId;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: HistoryEntry[];
+}
+export const ExecLoanSchema = SchemaFactory.createForClass(ExecLoan);
+ExecLoanSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
+ExecLoanSchema.index({ enterpriseId: 1, fromProjectId: 1, status: 1 });
+ExecLoanSchema.index({ enterpriseId: 1, toProjectId: 1, status: 1 });
+
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
+export class PoLine {
+  _id: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
+  @Prop({ required: true }) itemName: string;
+  @Prop({ required: true }) unit: string;
+  @Prop({ required: true }) qty: number;
+  @Prop({ required: true }) rate: number;
+  @Prop({ default: 0 }) gstPercent: number;
+  /** qty x rate, before GST - this is what becomes project cost */
+  @Prop({ required: true }) amount: number;
+  @Prop({ default: 0 }) receivedQty: number;
+  @Prop({ default: 0 }) closedQty: number;
+  @Prop() closedReason?: string;
+  @Prop({ type: Types.ObjectId, default: null }) requestId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId, default: null }) requestLineId?: Types.ObjectId | null;
+  @Prop() requestNumber?: number;
+  @Prop({ type: Types.ObjectId, default: null }) fulfilmentId?: Types.ObjectId | null;
+}
+export const PoLineSchema = SchemaFactory.createForClass(PoLine);
+
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
+export class Grn {
+  _id: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ default: () => new Date() }) at: Date;
+  @Prop({ type: [{ lineId: Types.ObjectId, qty: Number, _id: false }], default: [] }) lines: Array<{ lineId: Types.ObjectId; qty: number }>;
+  @Prop() challanNo?: string;
+  @Prop({ type: Attachment, default: null }) challan?: Attachment | null;
+  @Prop() note?: string;
+  @Prop({ type: Types.ObjectId }) by?: Types.ObjectId;
+  @Prop() byName?: string;
+}
+export const GrnSchema = SchemaFactory.createForClass(Grn);
+
+/** Purchase order to a vendor, delivered to the central store or straight to a site. */
+@Schema({ collection: 'exec_pos', ...baseOptions })
+export class ExecPo {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ type: Types.ObjectId, required: true }) vendorId: Types.ObjectId;
+  @Prop() vendorName?: string;
+  @Prop({ enum: ['store', 'site'], required: true }) deliverTo: 'store' | 'site';
+  @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
+  @Prop() projectName?: string;
+  @Prop({ type: [PoLineSchema], default: [] }) lines: PoLine[];
+  @Prop({ default: 0 }) subtotal: number;
+  @Prop({ default: 0 }) gstAmount: number;
+  @Prop({ default: 0 }) totalAmount: number;
+  @Prop() expectedDate?: string;
+  @Prop() terms?: string;
+  @Prop() notes?: string;
+  /** pending_approval -> approved -> partially_received -> received; closed = done with something closed short */
+  @Prop({ enum: ['pending_approval', 'approved', 'partially_received', 'received', 'closed', 'rejected', 'cancelled'], default: 'pending_approval' }) status: string;
+  @Prop({ type: Types.ObjectId, required: true }) createdBy: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) approvedBy?: Types.ObjectId;
+  @Prop() approvedAt?: Date;
+  @Prop() rejectionReason?: string;
+  @Prop({ type: [GrnSchema], default: [] }) grns: Grn[];
+  @Prop({ type: [Attachment], default: [] }) attachments: Attachment[];
+  @Prop() lastReminderAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: HistoryEntry[];
+}
+export const ExecPoSchema = SchemaFactory.createForClass(ExecPo);
+ExecPoSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
+ExecPoSchema.index({ enterpriseId: 1, status: 1 });
+
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
+export class WoLine {
+  _id: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, default: null }) boqLineId?: Types.ObjectId | null;
+  @Prop({ required: true }) description: string;
+  @Prop({ required: true }) unit: string;
+  @Prop({ required: true }) qty: number;
+  @Prop({ required: true }) rate: number;
+  @Prop({ required: true }) amount: number;
+  /** work done so far - booked to the project's real cost as it is recorded */
+  @Prop({ default: 0 }) executedQty: number;
+}
+export const WoLineSchema = SchemaFactory.createForClass(WoLine);
+
+/** Contract with a contractor for construction work or labour: scope, prices, terms; must be approved. */
+@Schema({ collection: 'exec_work_orders', ...baseOptions })
+export class ExecWorkOrder {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  @Prop() projectName?: string;
+  @Prop({ enum: ['work', 'labour'], default: 'work' }) type: 'work' | 'labour';
+  @Prop({ type: Types.ObjectId, required: true }) contractorId: Types.ObjectId;
+  @Prop() contractorName?: string;
+  @Prop({ required: true, trim: true }) title: string;
+  @Prop() scope?: string;
+  @Prop({ type: [WoLineSchema], default: [] }) lines: WoLine[];
+  @Prop({ default: 0 }) gstPercent: number;
+  @Prop({ default: 0 }) subtotal: number;
+  @Prop({ default: 0 }) gstAmount: number;
+  @Prop({ default: 0 }) totalAmount: number;
+  @Prop() startDate?: string;
+  @Prop() endDate?: string;
+  /** payment terms, retention, advance, penalty / LD, defect liability, safety, termination ... as agreed */
+  @Prop({ type: Object, default: {} }) terms: { payment?: string; retentionPercent?: number; advance?: string; penalty?: string; defectLiability?: string; materials?: string; safety?: string; termination?: string; other?: string };
+  @Prop({ enum: ['pending_approval', 'approved', 'completed', 'rejected', 'cancelled'], default: 'pending_approval' }) status: string;
+  @Prop({ type: Types.ObjectId, required: true }) createdBy: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) approvedBy?: Types.ObjectId;
+  @Prop() approvedAt?: Date;
+  @Prop() rejectionReason?: string;
+  @Prop({ type: [Attachment], default: [] }) attachments: Attachment[];
+  @Prop() lastReminderAt?: Date;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: HistoryEntry[];
+}
+export const ExecWorkOrderSchema = SchemaFactory.createForClass(ExecWorkOrder);
+ExecWorkOrderSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
+ExecWorkOrderSchema.index({ enterpriseId: 1, projectId: 1 });

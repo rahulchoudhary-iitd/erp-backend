@@ -2,10 +2,11 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { InjectModel, MongooseModule } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { BillingController } from './billing.controller';
+import { ExecCostEntry, ExecCostEntrySchema } from '../execution/execution.schemas';
 import { Invoice, InvoiceSchema } from './billing.schemas';
 import { BillingService } from './billing.service';
 
-@Module({ imports: [MongooseModule.forFeature([{ name: Invoice.name, schema: InvoiceSchema }])], controllers: [BillingController], providers: [BillingService], exports: [MongooseModule] })
+@Module({ imports: [MongooseModule.forFeature([{ name: Invoice.name, schema: InvoiceSchema }, { name: ExecCostEntry.name, schema: ExecCostEntrySchema }])], controllers: [BillingController], providers: [BillingService], exports: [MongooseModule] })
 export class BillingModule implements OnModuleInit {
   constructor(@InjectModel(Invoice.name) private readonly invoices: Model<Invoice>) {}
 

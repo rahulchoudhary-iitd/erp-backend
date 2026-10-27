@@ -10,6 +10,12 @@ export class CustomerDto {
   @IsOptional() @IsString() address?: string;
 }
 
+export class BudgetsDto {
+  @IsOptional() @IsNumber() @Min(0) studio?: number;
+  @IsOptional() @IsNumber() @Min(0) furniture?: number;
+  @IsOptional() @IsNumber() @Min(0) execution?: number;
+}
+
 export class ProjectDto {
   @IsString() @IsNotEmpty() name: string;
   @IsOptional() @IsString() code?: string;
@@ -24,6 +30,8 @@ export class ProjectDto {
   @IsOptional() @IsMongoId() workflowId?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
   @IsOptional() @IsNumber() @Min(0) budget?: number;
+  /** budget per business line; when given, `budget` becomes their sum */
+  @IsOptional() @ValidateNested() @Type(() => BudgetsDto) budgets?: BudgetsDto;
 }
 
 export class UpdateProjectDto {
@@ -39,6 +47,8 @@ export class UpdateProjectDto {
   @IsOptional() @IsMongoId() workflowId?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
   @IsOptional() @IsNumber() @Min(0) budget?: number;
+  /** budget per business line; when given, `budget` becomes their sum */
+  @IsOptional() @ValidateNested() @Type(() => BudgetsDto) budgets?: BudgetsDto;
   @IsOptional() @IsBoolean() isHidden?: boolean;
 }
 

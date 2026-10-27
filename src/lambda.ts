@@ -2,6 +2,7 @@ import serverlessExpress from '@codegenie/serverless-express';
 import type { Context } from 'aws-lambda';
 import { drainBackground } from './common/background';
 import { ContentService } from './content/content.service';
+import { ExecInsightsService } from './execution/insights.service';
 import { TimeService } from './timetracking/time.service';
 import { createApp } from './create-app';
 
@@ -43,6 +44,8 @@ export const handler = async (event: any, context: Context) => {
       await app.get(ContentService).runChecks();
       // timers still running from a day that is over pause at that day's last out
       await app.get(TimeService).closeDays();
+      // execution approvals waiting longer than the enterprise's reminder days
+      await app.get(ExecInsightsService).remind();
       return { ok: true };
     }
     return await http(event, context);

@@ -4,15 +4,27 @@ import { Response } from 'express';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
 import { tableFile } from '../reports/reports.service';
 import { ExecCatalogService } from './catalog.service';
+import { ExecBoqService } from './boq.service';
+import { ExecCostService } from './cost.service';
+import { P, seesCosts, strip } from './exec-access';
 import {
-  AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, CreateExecRequestDto, CreateReturnDto, DecideDto, ExecItemDto, ExecVendorDto, ImportExecItemsDto, InvoiceDto, PurchaseQuery, QuoteDto,
-  RangeQuery, ReasonDto, ReceiveDto, ReceiveReturnDto, ReqQuery, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto,
+  AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, BoqChangeDto, BoqDecisionDto, CostQuery, CreateExecRequestDto, CreatePoDto, CreateReturnDto, DecideDto, DecisionDto, ExecItemDto, ExecSettingsDto,
+  ExecVendorDto, GrnDto, ImportExecItemsDto, InvoiceDto, LoanDecisionDto, LoanQtyDto, LoanQuery, PmDecisionDto, PoQuery, ProjectReportQuery, PurchaseQuery, QuoteDto, RangeQuery, ReasonDto, ReceiveDto,
+  ReceiveReturnDto, ReqQuery, SaveBoqDto, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
 } from './execution.dto';
+import { ExecInsightsService } from './insights.service';
+import { ExecLoansService } from './loans.service';
+import { ExecPoService } from './po.service';
 import { ExecPurchasingService, ExecReturnsService } from './purchasing.service';
 import { ExecReportsService } from './reports.service';
 import { ExecRequestsService } from './requests.service';
+import { ExecWorkOrdersService } from './work-orders.service';
 
-const VIEW = ['execution.view_all', 'execution.request', 'execution.allocate', 'execution.store', 'execution.procure', 'execution.catalog', 'execution.assign'];
+/** Anyone who takes part in execution can see its documents (prices are stripped where they may not see them). */
+const VIEW = [
+  P.viewAll, P.request, P.approvePm, P.approveProcurement, 'execution.allocate', P.store, P.procure, 'execution.catalog', 'execution.assign',
+  P.boqPrepare, P.boqApprove, P.viewCosts, P.woCreate, P.woApprove, P.woProgress, P.configure,
+];
 
 @ApiTags('execution')
 @RequireModule('execution')
@@ -24,12 +36,23 @@ export class ExecutionController {
     private readonly purchasing: ExecPurchasingService,
     private readonly returns: ExecReturnsService,
     private readonly reports: ExecReportsService,
+    private readonly boq: ExecBoqService,
+    private readonly po: ExecPoService,
+    private readonly loans: ExecLoansService,
+    private readonly wos: ExecWorkOrdersService,
+    private readonly cost: ExecCostService,
+    private readonly insights: ExecInsightsService,
   ) {}
+
+  /** Stock values only for people who may see costs. */
+  private valued<T extends Record<string, any>>(u: AuthUser, rows: T[], valueKey: string, qtyKey: string) {
+    return rows.map((r) => (seesCosts(u) ? { ...r, avgCost: r[qtyKey] > 1e-9 ? Math.round(((r[valueKey] ?? 0) / r[qtyKey]) * 10000) / 10000 : 0 } : strip(r, [valueKey])));
+  }
 
   // ---- items, store, vendors
   @Get('items') @Perm(...VIEW)
-  items(@Eid() eid: string, @Query('q') q?: string, @Query('lowOnly') low?: string, @Query('includeInactive') inactive?: string) {
-    return this.catalog.listItems(eid, { q, lowOnly: low === 'true', includeInactive: inactive === 'true' });
+  async items(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('q') q?: string, @Query('lowOnly') low?: string, @Query('includeInactive') inactive?: string) {
+    return this.valued(u, await this.catalog.listItems(eid, { q, lowOnly: low === 'true', includeInactive: inactive === 'true' }), 'storeValue', 'storeQty');
   }
   @Post('items') @Perm('execution.catalog')
   itemCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ExecItemDto) {
@@ -45,7 +68,7 @@ export class ExecutionController {
   }
   @Post('items/:id/adjust') @Perm('execution.store')
   itemAdjust(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: AdjustStoreDto) {
-    return this.catalog.adjustStore(eid, u, id, b.delta, b.reason);
+    return this.catalog.adjustStore(eid, u, id, b.delta, b.reason, b.rate);
   }
   @Get('items/:id/holders') @Perm(...VIEW)
   holders(@Eid() eid: string, @Param('id') id: string, @Query('except') except?: string) {
@@ -74,8 +97,67 @@ export class ExecutionController {
     return this.catalog.assignSite(eid, u, projectId, b.supervisorId ?? null, b.managerId ?? null);
   }
   @Get('sites/:projectId/stock') @Perm(...VIEW)
-  siteStock(@Eid() eid: string, @Param('projectId') projectId: string) {
-    return this.catalog.stockAtSite(eid, projectId);
+  async siteStock(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string) {
+    return this.valued(u, await this.catalog.stockAtSite(eid, projectId), 'value', 'qty');
+  }
+
+  // ---- settings
+  @Get('settings') @Perm(...VIEW)
+  settings(@Eid() eid: string) {
+    return this.boq.settings(eid);
+  }
+  @Put('settings') @Perm(P.configure)
+  saveSettings(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ExecSettingsDto) {
+    return this.boq.saveSettings(eid, u, b);
+  }
+
+  // ---- BOQ (quantities for everyone in execution, prices only with permission)
+  @Get('sites/:projectId/boq') @Perm(...VIEW)
+  boqGet(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string) {
+    return this.boq.get(eid, u, projectId);
+  }
+  @Put('sites/:projectId/boq') @Perm(P.boqPrepare)
+  boqSave(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string, @Body() b: SaveBoqDto) {
+    return this.boq.saveDraft(eid, u, projectId, b);
+  }
+  @Post('sites/:projectId/boq/submit') @Perm(P.boqPrepare)
+  boqSubmit(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string) {
+    return this.boq.submit(eid, u, projectId);
+  }
+  @Post('sites/:projectId/boq/decision') @Perm(P.boqApprove)
+  boqDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string, @Body() b: BoqDecisionDto) {
+    return this.boq.decide(eid, u, projectId, b.approve, b.reason);
+  }
+  @Get('sites/:projectId/boq/changes') @Perm(...VIEW)
+  boqChanges(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string) {
+    return this.boq.listChanges(eid, u, projectId);
+  }
+  @Post('sites/:projectId/boq/changes') @Perm(P.boqPrepare)
+  boqChangeCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string, @Body() b: BoqChangeDto) {
+    return this.boq.requestChange(eid, u, projectId, b);
+  }
+  @Post('boq-changes/:id/decision') @Perm(P.boqApprove)
+  boqChangeDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: BoqDecisionDto) {
+    return this.boq.decideChange(eid, u, id, b.approve, b.reason);
+  }
+  @Post('boq-changes/:id/cancel') @Perm(P.boqPrepare)
+  boqChangeCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.boq.cancelChange(eid, u, id);
+  }
+
+  // ---- project cost (real cost, committed, budget) - cost viewers only
+  @Get('sites/:projectId/cost') @Perm(P.viewCosts)
+  projectCost(@Eid() eid: string, @Param('projectId') projectId: string) {
+    return this.insights.projectCost(eid, projectId);
+  }
+  @Get('sites/:projectId/cost/entries') @Perm(P.viewCosts)
+  costEntries(@Eid() eid: string, @Param('projectId') projectId: string, @Query() q: CostQuery) {
+    return this.cost.list(eid, projectId, q);
+  }
+  @Get('sites/:projectId/reconciliation') @Perm(...VIEW)
+  async reconciliation(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string, @Query() q: ProjectReportQuery, @Res() res: Response) {
+    const data = await this.insights.reconciliation(eid, u, projectId);
+    return q.format && q.format !== 'json' ? this.send(res, this.insights.reconciliationTable(data, seesCosts(u)), q.format) : res.json(data);
   }
 
   // ---- requests
@@ -95,17 +177,135 @@ export class ExecutionController {
   lineCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string) {
     return this.requests.cancelLine(eid, u, id, lineId);
   }
-  @Post('requests/:id/lines/:lineId/reject') @Perm('execution.allocate')
+  /** level 1: the site's project manager */
+  @Post('requests/:id/pm-decision') @Perm(P.approvePm)
+  pmDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: PmDecisionDto) {
+    return this.requests.pmDecide(eid, u, id, b.decisions);
+  }
+  /** level 2: procurement rejects, or approves by allocating */
+  @Post('requests/:id/lines/:lineId/reject') @Perm(P.approveProcurement)
   lineReject(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ReasonDto) {
     return this.requests.rejectLine(eid, u, id, lineId, b.reason);
   }
-  @Post('requests/:id/lines/:lineId/allocate') @Perm('execution.allocate')
+  @Post('requests/:id/lines/:lineId/allocate') @Perm(P.approveProcurement)
   lineAllocate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: AllocateDto) {
     return this.requests.allocate(eid, u, id, lineId, b);
+  }
+  @Post('requests/:id/lines/:lineId/short-close') @Perm(P.approveProcurement)
+  lineShortClose(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ReasonDto) {
+    return this.requests.shortClose(eid, u, id, lineId, b.reason);
   }
   @Post('requests/:id/lines/:lineId/receive') @Perm('execution.request')
   lineReceive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ReceiveDto) {
     return this.requests.receive(eid, u, id, lineId, b);
+  }
+
+  // ---- site-to-site transfers: the providing site's project manager approves
+  @Get('transfers/awaiting') @Perm(P.approvePm)
+  transfersAwaiting(@Eid() eid: string, @CurrentUser() u: AuthUser) {
+    return this.requests.transferQueue(eid, u);
+  }
+  @Post('transfers/:id/decision') @Perm(P.approvePm)
+  transferDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: DecisionDto) {
+    return this.requests.decideTransfer(eid, u, id, b.approve, b.note);
+  }
+
+  // ---- loans between sites
+  @Get('loans') @Perm(...VIEW)
+  loanList(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: LoanQuery) {
+    return this.loans.list(eid, u, q);
+  }
+  @Post('loans/:id/send-back') @Perm(P.request)
+  loanSendBack(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: LoanQtyDto) {
+    return this.loans.sendBack(eid, u, id, b.qty, b.note);
+  }
+  @Post('loans/:id/receive-back') @Perm(P.request)
+  loanReceiveBack(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: LoanQtyDto) {
+    return this.loans.receiveBack(eid, u, id, b.qty);
+  }
+  @Post('loans/:id/permanent') @Perm(P.request, P.approvePm, P.approveProcurement)
+  loanPermanent(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: LoanQtyDto) {
+    return this.loans.requestPermanent(eid, u, id, b.qty, b.note);
+  }
+  @Post('loans/:id/permanent/decision') @Perm(P.approvePm, P.approveProcurement)
+  loanPermanentDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: LoanDecisionDto) {
+    return this.loans.decidePermanent(eid, u, id, b.as, b.approve, b.note);
+  }
+
+  // ---- purchase orders
+  @Get('pos') @Perm(...VIEW)
+  poList(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: PoQuery) {
+    return this.po.list(eid, u, q);
+  }
+  @Post('pos') @Perm(P.procure)
+  poCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: CreatePoDto) {
+    return this.po.createForStore(eid, u, b);
+  }
+  @Get('pos/:id') @Perm(...VIEW)
+  poOne(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.po.detail(eid, u, id);
+  }
+  @Post('pos/:id/decision') @Perm(P.approveProcurement)
+  poDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: BoqDecisionDto) {
+    return this.po.decide(eid, u, id, b.approve, b.reason);
+  }
+  @Post('pos/:id/receive') @Perm(P.store)
+  poReceive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: GrnDto) {
+    return this.po.receiveAtStore(eid, u, id, b);
+  }
+  @Post('pos/:id/lines/:lineId/close') @Perm(P.procure, P.approveProcurement)
+  poCloseLine(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: ReasonDto) {
+    return this.po.closeLine(eid, u, id, lineId, b.reason);
+  }
+  @Post('pos/:id/cancel') @Perm(P.procure, P.approveProcurement)
+  poCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReasonDto) {
+    return this.po.cancel(eid, u, id, b.reason);
+  }
+  @Post('pos/:id/attachments') @Perm(P.procure, P.store, P.approveProcurement)
+  poAttach(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: InvoiceDto) {
+    return this.po.attach(eid, u, id, b);
+  }
+  @Get('items/:id/price-history') @Perm(P.procure, P.approveProcurement, P.viewCosts)
+  priceHistory(@Eid() eid: string, @Param('id') id: string) {
+    return this.po.priceHistory(eid, id);
+  }
+
+  // ---- work orders
+  @Get('work-orders') @Perm(...VIEW)
+  woList(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: WoQuery) {
+    return this.wos.list(eid, u, q);
+  }
+  @Post('work-orders') @Perm(P.woCreate)
+  woCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: WoDto) {
+    return this.wos.create(eid, u, b);
+  }
+  @Get('work-orders/:id') @Perm(...VIEW)
+  woOne(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.wos.detail(eid, u, id);
+  }
+  @Patch('work-orders/:id') @Perm(P.woCreate)
+  woUpdate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: UpdateWoDto) {
+    return this.wos.update(eid, u, id, b);
+  }
+  @Post('work-orders/:id/decision') @Perm(P.woApprove)
+  woDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: BoqDecisionDto) {
+    return this.wos.decide(eid, u, id, b.approve, b.reason);
+  }
+  @Post('work-orders/:id/progress') @Perm(P.woProgress, P.woCreate)
+  woProgress(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: WoProgressDto) {
+    return this.wos.progress(eid, u, id, b);
+  }
+  @Post('work-orders/:id/complete') @Perm(P.woCreate, P.woApprove)
+  woComplete(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReasonDto) {
+    return this.wos.complete(eid, u, id, b.reason);
+  }
+  @Post('work-orders/:id/cancel') @Perm(P.woCreate, P.woApprove)
+  woCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReasonDto) {
+    return this.wos.cancel(eid, u, id, b.reason);
+  }
+  @Post('work-orders/:id/attachments') @Perm(P.woCreate, P.woApprove)
+  woAttach(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: InvoiceDto) {
+    return this.wos.attach(eid, u, id, b);
   }
 
   // ---- stock transactions (central store and sites)
@@ -129,7 +329,7 @@ export class ExecutionController {
   }
 
   // ---- purchases
-  @Get('purchases') @Perm('execution.procure', 'execution.allocate', 'execution.store', 'execution.view_all')
+  @Get('purchases') @Perm('execution.procure', 'execution.allocate', P.approveProcurement, 'execution.store', 'execution.view_all')
   purchaseList(@Eid() eid: string, @Query() q: PurchaseQuery) {
     return this.purchasing.list(eid, q);
   }
@@ -141,7 +341,7 @@ export class ExecutionController {
   purchaseQuote(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: QuoteDto) {
     return this.purchasing.addQuote(eid, u, id, b);
   }
-  @Get('purchases/:id') @Perm('execution.procure', 'execution.allocate', 'execution.store', 'execution.view_all')
+  @Get('purchases/:id') @Perm('execution.procure', 'execution.allocate', P.approveProcurement, 'execution.store', 'execution.view_all')
   purchaseOne(@Eid() eid: string, @Param('id') id: string) {
     return this.purchasing.detail(eid, id);
   }
@@ -149,7 +349,7 @@ export class ExecutionController {
   purchaseVendor(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: SetVendorDto) {
     return this.purchasing.setVendor(eid, u, id, b.vendorId);
   }
-  @Post('purchases/:id/decision') @Perm('execution.allocate')
+  @Post('purchases/:id/decision') @Perm(P.approveProcurement, 'execution.allocate')
   purchaseDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: DecideDto) {
     return this.purchasing.decide(eid, u, id, b.approve);
   }
@@ -200,6 +400,12 @@ export class ExecutionController {
   @Get('reports/pending') @Perm('execution.reports')
   async pendingReport(@Eid() eid: string, @Query() q: RangeQuery, @Res() res: Response) {
     return this.send(res, await this.reports.pendingReport(eid), q.format);
+  }
+  /** everything not yet delivered, stage by stage */
+  @Get('reports/undelivered') @Perm(...VIEW)
+  async undelivered(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: ProjectReportQuery, @Res() res: Response) {
+    const data = await this.insights.pipeline(eid, u, q);
+    return q.format && q.format !== 'json' ? this.send(res, this.insights.pipelineTable(data, seesCosts(u)), q.format) : res.json(data);
   }
 
   private async send(res: Response, t: any, format: 'json' | 'csv' | 'xlsx' = 'json') {

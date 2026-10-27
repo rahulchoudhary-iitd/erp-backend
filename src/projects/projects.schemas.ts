@@ -24,6 +24,14 @@ export class Workflow {
 export const WorkflowSchema = SchemaFactory.createForClass(Workflow);
 WorkflowSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
 
+/** Budget of each business line of a project; `budget` on the project is their sum. */
+@Schema({ _id: false })
+export class Budgets {
+  @Prop({ default: 0 }) studio: number;
+  @Prop({ default: 0 }) furniture: number;
+  @Prop({ default: 0 }) execution: number;
+}
+
 @Schema({ _id: false })
 export class Customer {
   @Prop() name?: string;
@@ -48,6 +56,7 @@ export class Project {
   @Prop({ type: Types.ObjectId, default: null }) workflowId?: Types.ObjectId | null;
   @Prop({ type: [String], default: [] }) tags: string[];
   @Prop({ default: 0 }) budget: number;
+  @Prop({ type: Budgets, default: () => ({}) }) budgets: Budgets;
   @Prop({ default: false }) isHidden: boolean;
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
   /** cost roll-ups of costs that are booked on the project itself rather than a deliverable (e.g. site consumption) */

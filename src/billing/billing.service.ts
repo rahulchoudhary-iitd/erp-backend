@@ -12,6 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import { Enterprise } from '../platform/enterprise.schema';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { LINE_CODE, LINE_KEYS, LineKey, billManageableLines, billViewableLines, canBillManage, canBillView, defaultLine, lineLabel } from '../projects/lines';
+import { ExecCostEntry } from '../execution/execution.schemas';
 import { Invoice } from './billing.schemas';
 
 export interface Markups { wastagePercent: number; overheadPercent: number; profitPercent: number }
@@ -36,6 +37,9 @@ interface LineIn {
   taxPercent?: number | null;
   deliverableId?: string | null;
   fromCost?: boolean;
+  projectCost?: boolean;
+  costOverride?: number | null;
+  realCost?: number | null;
   costBase?: number | null;
   wastageAmount?: number | null;
   overheadAmount?: number | null;
@@ -80,6 +84,7 @@ export class BillingService {
     @InjectModel(Project.name) private readonly projects: Model<Project>,
     @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
+    @InjectModel(ExecCostEntry.name) private readonly execCost: Model<ExecCostEntry>,
     private readonly counters: CounterService,
     private readonly audit: AuditService,
     private readonly users: UsersService,
@@ -126,7 +131,24 @@ export class BillingService {
       { $group: { _id: '$lines.deliverableId', amount: { $sum: '$lines.lineTotal' } } },
     ]);
     const m = new Map(invoiced.map((i) => [String(i._id), i.amount]));
-    return { project: { id: String(p._id), name: p.name, customer: p.customer?.name ?? null, customerContact: p.customer?.contact ?? null }, deliverables: ds.map((d: any) => ({ id: String(d._id), name: d.name, materialCost: d.materialCost, laborCost: d.laborCost, totalCost: d.totalCost, invoicedAmount: m.get(String(d._id)) ?? 0 })) };
+    const out: any = { project: { id: String(p._id), name: p.name, customer: p.customer?.name ?? null, customerContact: p.customer?.contact ?? null }, deliverables: ds.map((d: any) => ({ id: String(d._id), name: d.name, materialCost: d.materialCost, laborCost: d.laborCost, totalCost: d.totalCost, invoicedAmount: m.get(String(d._id)) ?? 0 })) };
+    if (kind === 'execution') {
+      // the project's real execution cost, and how much of it earlier invoices already billed (their cost base)
+      const billed = await this.invoices.aggregate([
+        { $match: { enterpriseId: oid(eid), projectId: p._id, kind, status: { $ne: 'cancelled' } } },
+        { $unwind: '$lines' },
+        { $match: { 'lines.projectCost': true } },
+        { $group: { _id: null, cost: { $sum: { $multiply: ['$lines.costBase', '$lines.qty'] } }, amount: { $sum: '$lines.lineTotal' } } },
+      ]);
+      out.execution = { realCost: await this.projectRealCost(eid, p._id), billedCost: r2(billed[0]?.cost ?? 0), billedAmount: r2(billed[0]?.amount ?? 0) };
+    }
+    return out;
+  }
+
+  /** Real cost of an execution project: the sum of its cost ledger (material on receipt, work orders as executed). */
+  private async projectRealCost(eid: string, projectId: any) {
+    const r = await this.execCost.aggregate([{ $match: { enterpriseId: oid(eid), projectId: oid(projectId) } }, { $group: { _id: null, total: { $sum: '$amount' } } }]);
+    return r2(r[0]?.total ?? 0);
   }
 
   private async validateLines(eid: string, projectId: any, lines: LineIn[], kind: LineKey) {
@@ -135,14 +157,22 @@ export class BillingService {
     if (ids.length && (await this.deliverables.countDocuments({ _id: { $in: ids.map(oid) }, kind })) !== ids.length) throw new BadRequestException(`A ${lineLabel(kind).toLowerCase()} invoice can only bill ${lineLabel(kind).toLowerCase()} deliverables`);
   }
 
-  /** Lines marked "from cost" are (re)priced from the deliverable's booked cost, so the price on the invoice always matches the books. */
-  private async applyCosts(eid: string, lines: LineIn[], m: Markups): Promise<LineIn[]> {
-    const ids = [...new Set(lines.filter((l) => l.fromCost && l.deliverableId).map((l) => l.deliverableId as string))];
+  /**
+   * Lines marked "from cost" are (re)priced from the real cost - a deliverable's booked cost, or (execution) the project's
+   * real cost - so the price matches the books. The cost can be changed: an override is used instead and the real cost is
+   * kept next to it.
+   */
+  private async applyCosts(eid: string, lines: LineIn[], m: Markups, projectId?: any): Promise<LineIn[]> {
+    const ids = [...new Set(lines.filter((l) => l.fromCost && l.deliverableId && !l.projectCost).map((l) => l.deliverableId as string))];
     const costs = new Map((ids.length ? await this.deliverables.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid) }).select('materialCost laborCost totalCost').lean() : []).map((d: any) => [String(d._id), d.totalCost ?? (d.materialCost ?? 0) + (d.laborCost ?? 0)]));
+    const projectReal = lines.some((l) => l.fromCost && l.projectCost) && projectId ? await this.projectRealCost(eid, projectId) : 0;
     return lines.map((l) => {
-      if (!l.fromCost || !l.deliverableId) return { ...l, fromCost: false, costBase: null, wastageAmount: null, overheadAmount: null, profitAmount: null };
-      const p = priceFromCost(costs.get(l.deliverableId) ?? 0, m);
-      return { ...l, fromCost: true, costBase: p.cost, wastageAmount: p.wastage, overheadAmount: p.overhead, profitAmount: p.profit, unitPrice: p.price };
+      const fromProject = !!(l.fromCost && l.projectCost);
+      if (!l.fromCost || (!l.deliverableId && !fromProject)) return { ...l, fromCost: false, projectCost: false, costOverride: null, realCost: null, costBase: null, wastageAmount: null, overheadAmount: null, profitAmount: null };
+      const real = fromProject ? projectReal : costs.get(l.deliverableId!) ?? 0;
+      const base = l.costOverride !== undefined && l.costOverride !== null ? l.costOverride : real;
+      const p = priceFromCost(base, m);
+      return { ...l, fromCost: true, projectCost: fromProject, deliverableId: fromProject ? null : l.deliverableId, realCost: r2(real), costOverride: l.costOverride ?? null, costBase: p.cost, wastageAmount: p.wastage, overheadAmount: p.overhead, profitAmount: p.profit, unitPrice: p.price };
     });
   }
 
@@ -156,7 +186,7 @@ export class BillingService {
     const rate = dto.taxRatePercent ?? ent?.settings?.defaultTaxPercent ?? 18;
     const treatment = dto.taxTreatment ?? 'intra_state';
     const markups: Markups = { wastagePercent: dto.wastagePercent ?? 0, overheadPercent: dto.overheadPercent ?? 0, profitPercent: dto.profitPercent ?? 0 };
-    const t = computeTotals(await this.applyCosts(eid, dto.lines, markups), treatment, rate);
+    const t = computeTotals(await this.applyCosts(eid, dto.lines, markups, p._id), treatment, rate);
     const inv = await this.invoices.create({
       enterpriseId: oid(eid), projectId: p._id, projectName: p.name, kind,
       customerName: dto.customerName ?? p.customer?.name ?? 'Customer', customerContact: dto.customerContact ?? p.customer?.contact, customerGstin: dto.customerGstin, customerAddress: dto.customerAddress ?? p.customer?.address,
@@ -178,7 +208,7 @@ export class BillingService {
     const treatment = dto.taxTreatment ?? inv.taxTreatment;
     const rate = dto.taxRatePercent ?? inv.taxRatePercent;
     const markups: Markups = { wastagePercent: dto.wastagePercent ?? inv.wastagePercent ?? 0, overheadPercent: dto.overheadPercent ?? inv.overheadPercent ?? 0, profitPercent: dto.profitPercent ?? inv.profitPercent ?? 0 };
-    const t = computeTotals(await this.applyCosts(eid, lines, markups), treatment, rate);
+    const t = computeTotals(await this.applyCosts(eid, lines, markups, inv.projectId), treatment, rate);
     Object.assign(inv, { ...markups, taxTreatment: treatment, taxRatePercent: rate, customerName: dto.customerName ?? inv.customerName, customerContact: dto.customerContact ?? inv.customerContact, customerGstin: dto.customerGstin ?? inv.customerGstin, customerAddress: dto.customerAddress ?? inv.customerAddress, notes: dto.notes ?? inv.notes, dueDate: dto.dueDate ?? inv.dueDate, ...t, lines: t.lines.map((l) => ({ ...l, deliverableId: l.deliverableId ? oid(l.deliverableId) : null })) });
     inv.history.push(historyEntry(actor, 'edited', `Edited the draft (total now ${inv.totalAmount})`, undefined, { total: inv.totalAmount }));
     await inv.save();

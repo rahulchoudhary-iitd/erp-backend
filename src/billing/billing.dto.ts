@@ -11,6 +11,10 @@ export class InvoiceLineDto {
   @IsOptional() @IsMongoId() deliverableId?: string;
   /** price this line from the deliverable's cost plus the invoice's wastage / overhead / profit percentages */
   @IsOptional() @IsBoolean() fromCost?: boolean;
+  /** execution invoices: price from the project's real cost (with fromCost) */
+  @IsOptional() @IsBoolean() projectCost?: boolean;
+  /** use this cost instead of the real one (the real cost is the default and is kept on the line) */
+  @IsOptional() @IsNumber() @Min(0) costOverride?: number;
 }
 
 export class CreateInvoiceDto {

@@ -1,5 +1,8 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { BOQ_KINDS, BoqKind } from './execution.schemas';
+
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 const pos = () => Min(0.0001);
 
@@ -8,6 +11,8 @@ export class ExecItemDto {
   @IsString() @IsNotEmpty() unit: string;
   @IsOptional() @IsString() group?: string;
   @IsOptional() @IsNumber() @Min(0) storeQty?: number;
+  /** cost per unit of the opening store quantity */
+  @IsOptional() @IsNumber() @Min(0) openingRate?: number;
   @IsOptional() @IsNumber() @Min(0) reorderLevel?: number;
 }
 export class UpdateExecItemDto {
@@ -22,6 +27,7 @@ export class ImportRowDto {
   @IsString() unit: string;
   @IsOptional() @IsString() group?: string;
   @IsOptional() @IsNumber() @Min(0) qty?: number;
+  @IsOptional() @IsNumber() @Min(0) rate?: number;
 }
 export class ImportExecItemsDto {
   @IsArray() @ArrayMaxSize(3000) @ValidateNested({ each: true }) @Type(() => ImportRowDto) rows: ImportRowDto[];
@@ -29,10 +35,17 @@ export class ImportExecItemsDto {
 export class AdjustStoreDto {
   @IsNumber() delta: number;
   @IsString() @IsNotEmpty() reason: string;
+  /** cost per unit of stock added (default: the current average) */
+  @IsOptional() @IsNumber() @Min(0) rate?: number;
 }
 export class ExecVendorDto {
   @IsString() @IsNotEmpty() name: string;
   @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsString() gstin?: string;
+  @IsOptional() @IsString() pan?: string;
+  @IsOptional() @IsString() address?: string;
+  @IsOptional() @IsString() email?: string;
+  @IsOptional() @IsBoolean() contractor?: boolean;
   @IsOptional() @IsBoolean() active?: boolean;
 }
 export class AssignSiteDto {
@@ -58,18 +71,42 @@ export class SiteQtyDto {
   @IsMongoId() siteId: string;
   @IsNumber() @pos() qty: number;
 }
+export class SiteSourceDto extends SiteQtyDto {
+  @IsOptional() @IsIn(['permanent', 'loan']) transferType?: 'permanent' | 'loan';
+}
 export class AllocateDto {
   @IsOptional() @IsNumber() @Min(0) fromStore?: number;
   @IsOptional() @IsNumber() @Min(0) localPurchase?: number;
   @IsOptional() @IsNumber() @Min(0) purchase?: number;
   @IsOptional() @IsMongoId() vendorId?: string;
-  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => SiteQtyDto) siteToSite?: SiteQtyDto[];
+  /** price per unit of the vendor purchase (the PO is raised with it) */
+  @IsOptional() @IsNumber() @Min(0) rate?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) gstPercent?: number;
+  @IsOptional() @Matches(YMD) expectedDate?: string;
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => SiteSourceDto) siteToSite?: SiteSourceDto[];
 }
 export class ReceiveDto {
   @IsOptional() @IsNumber() @Min(0) fromStore?: number;
   @IsOptional() @IsNumber() @Min(0) localPurchase?: number;
+  @IsOptional() @IsNumber() @Min(0) localAmount?: number;
+  @IsOptional() @ValidateNested() @Type(() => FileRefDto) localBill?: FileRefDto;
   @IsOptional() @IsNumber() @Min(0) purchase?: number;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => SiteQtyDto) siteToSite?: SiteQtyDto[];
+  @IsOptional() @IsString() challanNo?: string;
+  @IsOptional() @ValidateNested() @Type(() => FileRefDto) challan?: FileRefDto;
+}
+export class PmDecisionLineDto {
+  @IsMongoId() lineId: string;
+  @IsBoolean() approve: boolean;
+  @IsOptional() @IsNumber() @pos() qty?: number;
+  @IsOptional() @IsString() note?: string;
+}
+export class PmDecisionDto {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PmDecisionLineDto) decisions: PmDecisionLineDto[];
+}
+export class DecisionDto {
+  @IsBoolean() approve: boolean;
+  @IsOptional() @IsString() note?: string;
 }
 export class ReasonDto {
   @IsOptional() @IsString() reason?: string;
@@ -77,6 +114,8 @@ export class ReasonDto {
 export class ReqQuery {
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsString() status?: string;
+  /** pm = waiting for me as a site's project manager; procurement = waiting for procurement */
+  @IsOptional() @IsIn(['pm', 'procurement']) awaiting?: 'pm' | 'procurement';
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
 }
@@ -135,4 +174,150 @@ export class RangeQuery {
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) from?: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) to?: string;
   @IsOptional() @IsString() format?: 'json' | 'csv' | 'xlsx';
+}
+
+// ---------------------------------------------------------------- settings, BOQ
+export class ExecSettingsDto {
+  @IsOptional() @IsNumber() @Min(1) @Max(1000) flagPercent?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(60) reminderDays?: number;
+}
+export class BoqLineDto {
+  @IsIn(BOQ_KINDS) kind: BoqKind;
+  @IsOptional() @IsMongoId() itemId?: string | null;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() unit?: string;
+  @IsNumber() @pos() qty: number;
+  @IsNumber() @Min(0) rate: number;
+}
+export class SaveBoqDto {
+  @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => BoqLineDto) lines: BoqLineDto[];
+  @IsOptional() @IsNumber() @Min(1) @Max(1000) flagPercent?: number | null;
+}
+export class BoqDecisionDto {
+  @IsBoolean() approve: boolean;
+  @IsOptional() @IsString() reason?: string;
+}
+export class BoqOpDto {
+  @IsIn(['add', 'update', 'remove']) op: 'add' | 'update' | 'remove';
+  @IsOptional() @IsMongoId() lineId?: string;
+  @IsOptional() @IsIn(BOQ_KINDS) kind?: BoqKind;
+  @IsOptional() @IsMongoId() itemId?: string | null;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() unit?: string;
+  @IsOptional() @IsNumber() @pos() qty?: number;
+  @IsOptional() @IsNumber() @Min(0) rate?: number;
+}
+export class BoqChangeDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => BoqOpDto) ops: BoqOpDto[];
+  @IsString() @IsNotEmpty() reason: string;
+}
+
+// ---------------------------------------------------------------- POs
+export class PoLineDto {
+  @IsMongoId() itemId: string;
+  @IsNumber() @pos() qty: number;
+  @IsNumber() @Min(0) rate: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) gstPercent?: number;
+}
+export class CreatePoDto {
+  @IsMongoId() vendorId: string;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => PoLineDto) lines: PoLineDto[];
+  @IsOptional() @Matches(YMD) expectedDate?: string;
+  @IsOptional() @IsString() terms?: string;
+  @IsOptional() @IsString() notes?: string;
+}
+export class GrnLineDto {
+  @IsMongoId() lineId: string;
+  @IsNumber() @Min(0) qty: number;
+}
+export class GrnDto {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => GrnLineDto) lines: GrnLineDto[];
+  @IsOptional() @IsString() challanNo?: string;
+  @IsOptional() @ValidateNested() @Type(() => FileRefDto) challan?: FileRefDto;
+  @IsOptional() @IsString() note?: string;
+}
+export class PoQuery {
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsIn(['store', 'site']) deliverTo?: 'store' | 'site';
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsMongoId() vendorId?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
+}
+
+// ---------------------------------------------------------------- work orders
+export class WoLineDto {
+  @IsOptional() @IsMongoId() boqLineId?: string | null;
+  @IsString() @IsNotEmpty() description: string;
+  @IsString() @IsNotEmpty() unit: string;
+  @IsNumber() @pos() qty: number;
+  @IsNumber() @Min(0) rate: number;
+}
+export class WoTermsDto {
+  @IsOptional() @IsString() payment?: string;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) retentionPercent?: number;
+  @IsOptional() @IsString() advance?: string;
+  @IsOptional() @IsString() penalty?: string;
+  @IsOptional() @IsString() defectLiability?: string;
+  @IsOptional() @IsString() materials?: string;
+  @IsOptional() @IsString() safety?: string;
+  @IsOptional() @IsString() termination?: string;
+  @IsOptional() @IsString() other?: string;
+}
+export class WoDto {
+  @IsMongoId() projectId: string;
+  @IsOptional() @IsIn(['work', 'labour']) type?: 'work' | 'labour';
+  @IsMongoId() contractorId: string;
+  @IsString() @IsNotEmpty() title: string;
+  @IsOptional() @IsString() scope?: string;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(300) @ValidateNested({ each: true }) @Type(() => WoLineDto) lines: WoLineDto[];
+  @IsOptional() @IsNumber() @Min(0) @Max(100) gstPercent?: number;
+  @IsOptional() @Matches(YMD) startDate?: string;
+  @IsOptional() @Matches(YMD) endDate?: string;
+  @IsOptional() @ValidateNested() @Type(() => WoTermsDto) terms?: WoTermsDto;
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => FileRefDto) attachments?: FileRefDto[];
+}
+export class UpdateWoDto {
+  @IsOptional() @IsIn(['work', 'labour']) type?: 'work' | 'labour';
+  @IsOptional() @IsString() @IsNotEmpty() title?: string;
+  @IsOptional() @IsString() scope?: string;
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => WoLineDto) lines?: WoLineDto[];
+  @IsOptional() @IsNumber() @Min(0) @Max(100) gstPercent?: number;
+  @IsOptional() @Matches(YMD) startDate?: string;
+  @IsOptional() @Matches(YMD) endDate?: string;
+  @IsOptional() @ValidateNested() @Type(() => WoTermsDto) terms?: WoTermsDto;
+}
+export class WoProgressDto {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => GrnLineDto) lines: GrnLineDto[];
+  @IsOptional() @IsString() note?: string;
+}
+export class WoQuery {
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
+}
+
+// ---------------------------------------------------------------- loans, reports
+export class LoanQtyDto {
+  @IsNumber() @pos() qty: number;
+  @IsOptional() @IsString() note?: string;
+}
+export class LoanDecisionDto {
+  @IsIn(['provider', 'procurement']) as: 'provider' | 'procurement';
+  @IsBoolean() approve: boolean;
+  @IsOptional() @IsString() note?: string;
+}
+export class LoanQuery {
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsIn(['open', 'closed']) status?: 'open' | 'closed';
+}
+export class ProjectReportQuery {
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsIn(['json', 'csv', 'xlsx']) format?: 'json' | 'csv' | 'xlsx';
+}
+export class CostQuery {
+  @IsOptional() @IsString() category?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
 }

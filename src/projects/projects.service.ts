@@ -152,8 +152,10 @@ export class ProjectsService {
   async create(eid: string, actor: AuthUser, dto: any) {
     const wf = await this.workflowFor(eid, dto.workflowId ? oid(dto.workflowId) : null);
     const n = await this.counters.next(oid(eid), 'PROJECT');
+    const budgets = dto.budgets ? { studio: dto.budgets.studio ?? 0, furniture: dto.budgets.furniture ?? 0, execution: dto.budgets.execution ?? 0 } : undefined;
     const p = await this.projects.create({
       ...dto,
+      ...(budgets ? { budgets, budget: budgets.studio + budgets.furniture + budgets.execution } : {}),
       enterpriseId: oid(eid),
       code: dto.code || `PRJ-${String(n).padStart(4, '0')}`,
       workflowId: wf._id,
@@ -169,8 +171,14 @@ export class ProjectsService {
   async update(eid: string, actor: AuthUser, id: string, dto: any) {
     const p = await this.projects.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!p) throw new NotFoundException('Project not found');
-    const { ownerId, memberIds, departmentId, workflowId, ...rest } = dto;
+    const { ownerId, memberIds, departmentId, workflowId, budgets, ...rest } = dto;
     Object.assign(p, Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)));
+    if (budgets) {
+      const cur: any = (p.budgets as any)?.toObject?.() ?? p.budgets ?? {};
+      const next = { studio: budgets.studio ?? cur.studio ?? 0, furniture: budgets.furniture ?? cur.furniture ?? 0, execution: budgets.execution ?? cur.execution ?? 0 };
+      p.budgets = next as any;
+      p.budget = next.studio + next.furniture + next.execution;
+    }
     if (ownerId !== undefined) p.ownerId = oidOrNull(ownerId);
     if (memberIds) p.memberIds = oids(memberIds);
     if (departmentId !== undefined) p.departmentId = oidOrNull(departmentId);

@@ -1,161 +1,292 @@
 import { Harness, startHarness } from './helpers/harness';
 
-describe('site execution inventory (e2e)', () => {
+const id = (x: any) => x.id ?? x._id;
+
+describe('site execution: BOQ, two-level approval, costing, loans, POs, work orders (e2e)', () => {
   let h: Harness;
   beforeAll(async () => {
     h = await startHarness();
   });
   afterAll(async () => h.close());
 
-  it('fulfils a request through store, other site, local buy and vendor, with partial receipts and returns', async () => {
-    const { adminToken, adminId } = await h.createEnterprise('BuildCo', ['execution'], 'admin@build.test');
+  /** a person holding exactly these permissions (everything is permission based) */
+  async function person(adminToken: string, name: string, email: string, permissions: string[]) {
     const a = h.api(adminToken);
-    const id = (x: any) => x.id ?? x._id;
+    const role = (await a.post('/roles', { name: `${name} role`, permissions }).expect(201)).body;
+    const u = (await a.post('/users', { name, email, roleId: id(role) }).expect(201)).body;
+    const token = new URL(u.setPasswordUrl).searchParams.get('token');
+    await h.http().post('/api/v1/auth/set-password').send({ token, password: 'password1234' }).expect(200);
+    return { id: id(u.user), api: h.api(await h.login(email, 'password1234')) };
+  }
 
-    const cement = (await a.post('/execution/items', { name: 'Cement', unit: 'bag', storeQty: 100, reorderLevel: 20 }).expect(201)).body;
-    const vendor = (await a.post('/execution/vendors', { name: 'Shree Traders' }).expect(201)).body;
-    for (const n of ['Tower A', 'Tower B', 'Tower C']) await a.post('/projects', { name: n }).expect(201);
-    const projects = (await a.get('/projects').expect(200)).body;
-    const list = projects.items ?? projects;
-    const byName = (n: string) => id(list.find((p: any) => p.name === n));
-    const [A, B, C] = [byName('Tower A'), byName('Tower B'), byName('Tower C')];
-    await a.put(`/execution/sites/${A}/assignment`, { supervisorId: adminId, managerId: adminId }).expect(200);
-    await a.put(`/execution/sites/${B}/assignment`, { supervisorId: adminId }).expect(200);
+  it('BOQ-limited requests, project manager then procurement, every channel costed, loans, work orders and project cost', async () => {
+    const { adminToken } = await h.createEnterprise('BuildCo', ['execution'], 'admin@build.test');
+    const admin = h.api(adminToken);
+    const sup = await person(adminToken, 'Sam Supervisor', 'sup@build.test', ['execution.request', 'execution.wo_progress']);
+    const pmA = await person(adminToken, 'Asha PM', 'pma@build.test', ['execution.approve_pm']);
+    const pmB = await person(adminToken, 'Bala PM', 'pmb@build.test', ['execution.approve_pm']);
+    const proc = await person(adminToken, 'Priya Procurement', 'proc@build.test', ['execution.approve_procurement', 'execution.procure', 'execution.view_costs']);
+    const store = await person(adminToken, 'Store Keeper', 'store@build.test', ['execution.store']);
+    const approver = await person(adminToken, 'Vikram Approver', 'boq@build.test', ['execution.boq_approve', 'execution.wo_approve', 'execution.view_costs']);
 
-    // only the assigned supervisor may raise requests
-    await a.post('/execution/requests', { projectId: C, lines: [{ itemId: id(cement), qty: 5 }] }).expect(403);
+    const cement = (await admin.post('/execution/items', { name: 'Cement', unit: 'bag', storeQty: 100, openingRate: 400 }).expect(201)).body;
+    const vendor = (await admin.post('/execution/vendors', { name: 'Shree Traders', gstin: '29ABCDE1234F1Z5' }).expect(201)).body;
+    const mason = (await admin.post('/execution/vendors', { name: 'Raju Contractors', contractor: true }).expect(201)).body;
+    const A = id((await admin.post('/projects', { name: 'Tower A', budgets: { studio: 0, furniture: 0 } }).expect(201)).body);
+    const B = id((await admin.post('/projects', { name: 'Tower B' }).expect(201)).body);
+    await admin.put(`/execution/sites/${A}/assignment`, { supervisorId: sup.id, managerId: pmA.id }).expect(200);
+    await admin.put(`/execution/sites/${B}/assignment`, { supervisorId: sup.id, managerId: pmB.id }).expect(200);
+    const items = (await admin.get('/execution/items').expect(200)).body;
+    expect(items[0]).toMatchObject({ storeQty: 100, storeValue: 40000, avgCost: 400 });
+    expect((await sup.api.get('/execution/items').expect(200)).body[0].storeValue).toBeUndefined(); // no cost permission
 
-    // seed site B with 30 bags from the store
-    const rb = (await a.post('/execution/requests', { projectId: B, lines: [{ itemId: id(cement), qty: 30 }] }).expect(201)).body;
-    await a.post(`/execution/requests/${id(rb)}/lines/${id(rb.lines[0])}/allocate`, { fromStore: 101 }).expect(400); // more than asked
-    await a.post(`/execution/requests/${id(rb)}/lines/${id(rb.lines[0])}/allocate`, { fromStore: 30 }).expect(201);
-    let q = (await a.get('/execution/dispatches').expect(200)).body;
-    expect(q).toHaveLength(1);
-    await a.post(`/execution/requests/${id(rb)}/lines/${id(rb.lines[0])}/receive`, { fromStore: 30 }).expect(400); // not dispatched yet
-    await a.post(`/execution/dispatches/${id(q[0])}/dispatch`).expect(201);
-    await a.post(`/execution/requests/${id(rb)}/lines/${id(rb.lines[0])}/receive`, { fromStore: 30 }).expect(201);
-    expect((await a.get(`/execution/sites/${B}/stock`).expect(200)).body[0]).toMatchObject({ name: 'Cement', qty: 30 });
-    expect((await a.get('/execution/items').expect(200)).body[0].storeQty).toBe(70);
+    // ---- BOQ: prepared, approved by someone else; requests need it and stay within it
+    await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 5 }] }).expect(400); // no approved BOQ yet
+    const boqLines = [{ kind: 'material', itemId: id(cement), qty: 60, rate: 410 }, { kind: 'labour', description: 'Mason work', unit: 'sqm', qty: 100, rate: 50 }];
+    await admin.put(`/execution/sites/${A}/boq`, { lines: boqLines }).expect(200);
+    await admin.post(`/execution/sites/${A}/boq/submit`).expect(201);
+    await admin.post(`/execution/sites/${A}/boq/decision`, { approve: true }).expect(403); // prepared it himself
+    await approver.api.post(`/execution/sites/${A}/boq/decision`, { approve: true }).expect(201);
+    expect((await admin.get(`/projects/${A}`).expect(200)).body.budgets.execution).toBe(29600); // BOQ total becomes the execution budget
+    await admin.put(`/execution/sites/${B}/boq`, { lines: [{ kind: 'material', itemId: id(cement), qty: 40, rate: 400 }] }).expect(200);
+    await admin.post(`/execution/sites/${B}/boq/submit`).expect(201);
+    await approver.api.post(`/execution/sites/${B}/boq/decision`, { approve: true }).expect(201);
+    const supBoq = (await sup.api.get(`/execution/sites/${A}/boq`).expect(200)).body;
+    expect(supBoq.lines[0]).toMatchObject({ qty: 60, remaining: 60 });
+    expect(supBoq.lines[0].rate).toBeUndefined(); // quantities for everyone, prices only with permission
+    expect(supBoq.totalAmount).toBeUndefined();
 
-    // site A needs 50: 20 store + 10 from B + 5 local + 15 vendor
-    const ra = (await a.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 50, notes: 'for slab' }] }).expect(201)).body;
-    const rid = id(ra);
-    const lid = id(ra.lines[0]);
-    await a.post(`/execution/requests/${rid}/lines/${lid}/allocate`, { fromStore: 71 }).expect(400);
-    await a.post(`/execution/requests/${rid}/lines/${lid}/allocate`, { fromStore: 20, purchase: 15 }).expect(400); // vendor missing
-    await a.post(`/execution/requests/${rid}/lines/${lid}/allocate`, { fromStore: 20, siteToSite: [{ siteId: A, qty: 10 }] }).expect(400); // cannot lend to itself
-    await a.post(`/execution/requests/${rid}/lines/${lid}/allocate`, { fromStore: 20, siteToSite: [{ siteId: B, qty: 31 }] }).expect(400); // B holds 30
-    await a.post(`/execution/requests/${rid}/lines/${lid}/allocate`, { fromStore: 20, siteToSite: [{ siteId: B, qty: 10 }], localPurchase: 5, purchase: 15, vendorId: id(vendor) }).expect(201);
+    // ---- seed site B with 30 bags from the store (two approvals, dispatch, receipt at the store's average cost)
+    const rb = (await sup.api.post('/execution/requests', { projectId: B, lines: [{ itemId: id(cement), qty: 30 }] }).expect(201)).body;
+    const rbl = id(rb.lines[0]);
+    await proc.api.post(`/execution/requests/${id(rb)}/lines/${rbl}/allocate`, { fromStore: 30 }).expect(400); // project manager first
+    await pmA.api.post(`/execution/requests/${id(rb)}/pm-decision`, { decisions: [{ lineId: rbl, approve: true }] }).expect(403); // not B's manager
+    await pmB.api.post(`/execution/requests/${id(rb)}/pm-decision`, { decisions: [{ lineId: rbl, approve: true }] }).expect(201);
+    await proc.api.post(`/execution/requests/${id(rb)}/lines/${rbl}/allocate`, { fromStore: 30 }).expect(201);
+    await store.api.post(`/execution/dispatches/${id((await store.api.get('/execution/dispatches').expect(200)).body[0])}/dispatch`).expect(201);
+    await sup.api.post(`/execution/requests/${id(rb)}/lines/${rbl}/receive`, { fromStore: 30 }).expect(201);
 
-    let d = (await a.get(`/execution/requests/${rid}`).expect(200)).body;
-    expect(d.status).toBe('approved');
-    expect(d.lines[0].fulfilments.map((f: any) => f.kind).sort()).toEqual(['local', 'purchase', 'site', 'store']);
-    const purchases = (await a.get('/execution/purchases?type=site').expect(200)).body;
-    expect(purchases.items[0]).toMatchObject({ qty: 15, status: 'approved', vendorName: 'Shree Traders', type: 'site' });
+    // ---- site A: limit, flag, both levels, then every channel
+    await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 61 }] }).expect(400); // above the BOQ's 60
+    const ra = (await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 50 }] }).expect(201)).body;
+    const rid = id(ra), lid = id(ra.lines[0]);
+    expect(ra.lines[0].boq).toMatchObject({ boqQty: 60, usedBefore: 0, flagged: false });
+    let d = (await pmA.api.get(`/execution/requests/${rid}`).expect(200)).body;
+    expect(d.lines[0].boqNow).toMatchObject({ boqQty: 60, used: 50, remaining: 10 }); // the approver sees what is left
+    await pmA.api.post(`/execution/requests/${rid}/pm-decision`, { decisions: [{ lineId: lid, approve: true, qty: 51 }] }).expect(400); // more than asked
+    await pmA.api.post(`/execution/requests/${rid}/pm-decision`, { decisions: [{ lineId: lid, approve: true }] }).expect(201);
+    await proc.api.post(`/execution/requests/${rid}/lines/${lid}/allocate`, { fromStore: 20, purchase: 15, vendorId: id(vendor) }).expect(400); // a PO needs its price
+    await proc.api.post(`/execution/requests/${rid}/lines/${lid}/allocate`, { fromStore: 20, siteToSite: [{ siteId: B, qty: 10, transferType: 'loan' }], localPurchase: 5, purchase: 15, vendorId: id(vendor), rate: 420, gstPercent: 18 }).expect(201);
+    d = (await proc.api.get(`/execution/requests/${rid}`).expect(200)).body;
+    expect(d.lines[0].fulfilments.find((f: any) => f.kind === 'site')).toMatchObject({ status: 'awaiting_provider', transferType: 'loan' });
+    const sitePo = (await proc.api.get('/execution/pos?deliverTo=site').expect(200)).body.items[0];
+    expect(sitePo).toMatchObject({ status: 'approved', vendorName: 'Shree Traders', subtotal: 6300, gstAmount: 1134, totalAmount: 7434 });
 
-    // dispatch the store and site legs; receive them in instalments
-    for (const f of (await a.get('/execution/dispatches').expect(200)).body) await a.post(`/execution/dispatches/${id(f)}/dispatch`).expect(201);
-    const rcv = (b: any) => a.post(`/execution/requests/${rid}/lines/${lid}/receive`, b);
-    await rcv({ fromStore: 25 }).expect(400); // only 20 due
-    await rcv({}).expect(400); // nothing entered
-    await rcv({ fromStore: 12, siteToSite: [{ siteId: B, qty: 10 }] }).expect(201);
-    await rcv({ fromStore: 8, localPurchase: 5 }).expect(201);
-    expect((await a.get(`/execution/sites/${A}/stock`).expect(200)).body[0].qty).toBe(35);
-    d = (await a.get(`/execution/requests/${rid}`).expect(200)).body;
-    expect(d.lines[0].status).toBe('approved'); // vendor part still outstanding
-    const pending = (await a.get('/execution/reports/pending').expect(200)).body;
-    expect(pending.rows).toHaveLength(1);
-    await rcv({ purchase: 15 }).expect(201);
-    d = (await a.get(`/execution/requests/${rid}`).expect(200)).body;
+    // the providing site's project manager approves giving its material; only then can it be dispatched
+    const transfer = (await pmB.api.get('/execution/transfers/awaiting').expect(200)).body[0];
+    expect((await pmA.api.get('/execution/transfers/awaiting').expect(200)).body).toHaveLength(0);
+    await sup.api.post(`/execution/dispatches/${id(transfer)}/dispatch`).expect(400);
+    await pmB.api.post(`/execution/transfers/${id(transfer)}/decision`, { approve: true }).expect(201);
+    for (const f of (await store.api.get('/execution/dispatches').expect(200)).body) await store.api.post(`/execution/dispatches/${id(f)}/dispatch`).expect(201);
+    for (const f of (await sup.api.get('/execution/dispatches').expect(200)).body) await sup.api.post(`/execution/dispatches/${id(f)}/dispatch`).expect(201);
+
+    const rcv = (b: any) => sup.api.post(`/execution/requests/${rid}/lines/${lid}/receive`, b);
+    await rcv({ localPurchase: 5, localAmount: 2100 }).expect(400); // the bill is required
+    await rcv({ fromStore: 20, siteToSite: [{ siteId: B, qty: 10 }], localPurchase: 5, localAmount: 2100, localBill: { key: 'k/bill.jpg', name: 'bill.jpg' } }).expect(201);
+    await rcv({ purchase: 15, challanNo: 'DC-77', challan: { key: 'k/dc.jpg', name: 'dc.jpg' } }).expect(201);
+    d = (await sup.api.get(`/execution/requests/${rid}`).expect(200)).body;
     expect(d.lines[0].status).toBe('received');
-    expect(d.status).toBe('received');
-    expect((await a.get(`/execution/sites/${A}/stock`).expect(200)).body[0].qty).toBe(50);
-    expect((await a.get(`/execution/sites/${B}/stock`).expect(200)).body[0].qty).toBe(20); // lent 10
-    expect((await a.get('/execution/items').expect(200)).body[0].storeQty).toBe(50); // 70 - the 20 that came from the store
+    const po = (await proc.api.get(`/execution/pos/${id(sitePo)}`).expect(200)).body;
+    expect(po).toMatchObject({ status: 'received' });
+    expect(po.grns[0]).toMatchObject({ challanNo: 'DC-77', byName: 'Sam Supervisor' });
 
-    // the request tells its whole story: who and when, per step
-    expect(d.requestedByName).toBeTruthy();
-    expect(d.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'dispatched', 'dispatched', 'received', 'received', 'received', 'received', 'received', 'received']);
-    expect(d.history.every((h: any) => h.byName && h.at)).toBe(true);
-    expect(d.history[1].label).toContain('20 from the store');
-    expect(d.lines[0].fulfilments.find((f: any) => f.kind === 'store')).toMatchObject({ dispatchedByName: expect.any(String), receivedByName: expect.any(String) });
-    const pur = (await a.get(`/execution/purchases/${id(purchases.items[0])}`).expect(200)).body;
-    expect(pur.status).toBe('received'); // delivered to the site with the request
-    expect(pur.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'received']);
+    // real cost: store 20 x 400 + loan 10 x 400 (B's average) + local 2,100 + PO 15 x 420; B is credited what it lent
+    let costA = (await proc.api.get(`/execution/sites/${A}/cost`).expect(200)).body;
+    expect(costA.actual.total).toBe(8000 + 4000 + 2100 + 6300);
+    expect(costA.actual.bySource).toMatchObject({ store_issue: 8000, loan_in: 4000, local_purchase: 2100, vendor_purchase: 6300 });
+    expect(costA.loans).toMatchObject({ borrowedValue: 4000 });
+    expect((await proc.api.get(`/execution/sites/${B}/cost`).expect(200)).body.actual.total).toBe(12000 - 4000);
+    await sup.api.get(`/execution/sites/${A}/cost`).expect(403);
+    expect((await admin.get(`/execution/sites/${A}/stock`).expect(200)).body[0]).toMatchObject({ qty: 50, value: 20400 });
 
-    // stock trail: site A saw every channel arrive, B lent, the store issued
-    const siteA = (await a.get(`/execution/transactions?scope=site&projectId=${A}`).expect(200)).body;
-    expect(siteA.items.map((t: any) => t.type).sort()).toEqual(['borrowed_from_site', 'local_purchase', 'receipt_from_store', 'receipt_from_store', 'vendor_purchase']);
-    expect(siteA.items.reduce((n: number, t: any) => n + t.qtyDelta, 0)).toBe(50);
-    expect(siteA.items[0]).toMatchObject({ siteName: 'Tower A', itemName: 'Cement', refNumber: d.number });
-    const siteB = (await a.get(`/execution/transactions?scope=site&projectId=${B}`).expect(200)).body;
-    expect(siteB.items.map((t: any) => [t.type, t.qtyDelta]).sort()).toEqual([['lent_to_site', -10], ['receipt_from_store', 30]]);
-    const store = (await a.get('/execution/transactions?scope=store').expect(200)).body;
-    expect(store.items.filter((t: any) => t.type === 'opening')).toHaveLength(1);
-    expect(store.items[0].runningQty).toBe(50);
-    expect((await a.get('/execution/transactions?scope=store&type=issued_to_site&q=cement').expect(200)).body.total).toBe(3);
-    expect((await a.get('/execution/transactions?scope=store&q=zzz').expect(200)).body.total).toBe(0);
+    // BOQ: 50 held, so only 10 more; the last 10 is flagged to the approvers
+    await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 11 }] }).expect(400);
+    const last = (await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 10 }] }).expect(201)).body;
+    expect(last.lines[0].boq).toMatchObject({ flagged: true, usagePercent: 100 });
+    const undelivered = (await proc.api.get('/execution/reports/undelivered').expect(200)).body;
+    expect(undelivered.rows.find((r: any) => r.stage === 'awaiting_pm')).toMatchObject({ project: 'Tower A', qty: 10, flagged: true });
+    expect(undelivered.rows.find((r: any) => r.stage === 'loan_outstanding')).toMatchObject({ qty: 10, value: 4000 });
+
+    // ---- the loan: 4 back (cost goes back with it), the other 6 made permanent with both approvals
+    const loan = (await sup.api.get(`/execution/loans?projectId=${A}`).expect(200)).body[0];
+    expect(loan).toMatchObject({ qty: 10, outstanding: 10, fromName: 'Tower B', toName: 'Tower A' });
+    expect(loan.unitCost).toBeUndefined(); // costs hidden from the supervisor
+    await sup.api.post(`/execution/loans/${id(loan)}/send-back`, { qty: 11 }).expect(400);
+    await sup.api.post(`/execution/loans/${id(loan)}/send-back`, { qty: 4 }).expect(201);
+    await sup.api.post(`/execution/loans/${id(loan)}/receive-back`, { qty: 4 }).expect(201); // he supervises B as well
+    await sup.api.post(`/execution/loans/${id(loan)}/permanent`, { qty: 6, note: 'used in the slab' }).expect(201);
+    await pmA.api.post(`/execution/loans/${id(loan)}/permanent/decision`, { as: 'provider', approve: true }).expect(403); // not the lending site's manager
+    await pmB.api.post(`/execution/loans/${id(loan)}/permanent/decision`, { as: 'provider', approve: true }).expect(201);
+    let loans = (await proc.api.get(`/execution/loans?projectId=${A}`).expect(200)).body;
+    expect(loans[0]).toMatchObject({ outstanding: 6, status: 'open', permanentRequest: { qty: 6, providerApprovedByName: 'Bala PM' } });
+    await proc.api.post(`/execution/loans/${id(loan)}/permanent/decision`, { as: 'procurement', approve: true }).expect(201);
+    loans = (await proc.api.get(`/execution/loans?projectId=${A}`).expect(200)).body;
+    expect(loans[0]).toMatchObject({ returnedQty: 4, permanentQty: 6, outstanding: 0, status: 'closed' });
+    costA = (await proc.api.get(`/execution/sites/${A}/cost`).expect(200)).body;
+    expect(costA.actual.total).toBe(20400 - 1600); // the 4 returned at the loan cost; making 6 permanent moves nothing
+    expect((await proc.api.get(`/execution/sites/${B}/cost`).expect(200)).body.actual.total).toBe(8000 + 1600);
+
+    // ---- work order on the BOQ's labour line: limited by it, approved by someone else, cost as work is done
+    const woBody = { projectId: A, type: 'labour', contractorId: id(mason), title: 'Masonry - tower A', lines: [{ boqLineId: id(supBoq.lines[1]), description: 'Mason work', unit: 'sqm', qty: 101, rate: 55 }], gstPercent: 18, startDate: '2026-11-01', endDate: '2026-12-31', terms: { payment: 'Fortnightly on measurement', retentionPercent: 5, penalty: '0.5% per week of delay, max 5%' } };
+    await admin.post('/execution/work-orders', woBody).expect(400); // more than the BOQ's 100 sqm
+    const wo = (await admin.post('/execution/work-orders', { ...woBody, lines: [{ ...woBody.lines[0], qty: 40 }] }).expect(201)).body;
+    await admin.post(`/execution/work-orders/${id(wo)}/decision`, { approve: true }).expect(403); // wrote it
+    await sup.api.post(`/execution/work-orders/${id(wo)}/progress`, { lines: [{ lineId: id(wo.lines[0]), qty: 10 }] }).expect(400); // not approved yet
+    await approver.api.post(`/execution/work-orders/${id(wo)}/decision`, { approve: true }).expect(201);
+    await sup.api.post(`/execution/work-orders/${id(wo)}/progress`, { lines: [{ lineId: id(wo.lines[0]), qty: 10 }] }).expect(201);
+    expect((await sup.api.get(`/execution/work-orders/${id(wo)}`).expect(200)).body.lines[0].rate).toBeUndefined();
+    costA = (await proc.api.get(`/execution/sites/${A}/cost`).expect(200)).body;
+    expect(costA.actual.byCategory).toMatchObject({ material: 18800, labour: 550 });
+    expect(costA.committed).toMatchObject({ workOrders: 30 * 55, purchaseOrders: 0 });
+    expect(costA).toMatchObject({ budget: { execution: 29600 }, forecast: 18800 + 550 + 1650 });
+    expect(costA.lines.find((l: any) => l.kind === 'labour')).toMatchObject({ boqAmount: 5000, contracted: 2200, actualAmount: 550, committed: 1650 });
+
+    // ---- BOQ change: approved by someone else, never below what is used
+    const usedLine = id(supBoq.lines[0]);
+    await admin.post(`/execution/sites/${A}/boq/changes`, { ops: [{ op: 'update', lineId: usedLine, qty: 40 }], reason: 'less needed' }).expect(400); // 56 used (46 held after the loan return + 10 pending)
+    const ch = (await admin.post(`/execution/sites/${A}/boq/changes`, { ops: [{ op: 'update', lineId: usedLine, qty: 80 }], reason: 'extra floor' }).expect(201)).body;
+    await approver.api.post(`/execution/boq-changes/${id(ch)}/decision`, { approve: true }).expect(201);
+    const boq2 = (await proc.api.get(`/execution/sites/${A}/boq`).expect(200)).body;
+    expect(boq2).toMatchObject({ version: 2 });
+    expect(boq2.lines[0]).toMatchObject({ qty: 80, used: 56, remaining: 24 });
+    await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 20 }] }).expect(201); // now within the BOQ
+
+    // ---- material reconciliation of site A
+    const rec = (await proc.api.get(`/execution/sites/${A}/reconciliation`).expect(200)).body.rows[0];
+    expect(rec).toMatchObject({ name: 'Cement', boqQty: 80, totalIn: 50, held: 46, in: { fromStore: 20, borrowed: 10, localPurchase: 5, vendorPurchase: 15 }, out: { loanReturnedOut: 4 } });
+    expect(rec.actualAmount).toBe(18800);
   });
 
-  it('returns to store or vendor and restocks the store through purchasing', async () => {
-    const { adminToken, adminId } = await h.createEnterprise('BuildCo2', ['execution'], 'admin@build2.test');
-    const a = h.api(adminToken);
-    const id = (x: any) => x.id ?? x._id;
-    const sand = (await a.post('/execution/items', { name: 'Sand', unit: 'ton', storeQty: 10 }).expect(201)).body;
-    const p = (await a.post('/projects', { name: 'Villa' }).expect(201)).body;
-    await a.put(`/execution/sites/${id(p)}/assignment`, { supervisorId: adminId }).expect(200);
-    const r = (await a.post('/execution/requests', { projectId: id(p), lines: [{ itemId: id(sand), qty: 8 }] }).expect(201)).body;
-    const rid = id(r), lid = id(r.lines[0]);
-    await a.post(`/execution/requests/${rid}/lines/${lid}/cancel`).expect(201);
-    const r2 = (await a.post('/execution/requests', { projectId: id(p), lines: [{ itemId: id(sand), qty: 8 }] }).expect(201)).body;
-    await a.post(`/execution/requests/${id(r2)}/lines/${id(r2.lines[0])}/allocate`, { fromStore: 8 }).expect(201);
-    const f = (await a.get('/execution/dispatches').expect(200)).body[0];
-    await a.post(`/execution/dispatches/${id(f)}/dispatch`).expect(201);
-    await a.post(`/execution/requests/${id(r2)}/lines/${id(r2.lines[0])}/receive`, { fromStore: 8 }).expect(201);
+  it('store POs with GRN and closing short, returns at the site average cost, level-2-only store purchasing', async () => {
+    const { adminToken } = await h.createEnterprise('BuildCo2', ['execution'], 'admin@build2.test');
+    const admin = h.api(adminToken);
+    const proc = await person(adminToken, 'Proc One', 'p1@build2.test', ['execution.procure', 'execution.approve_procurement', 'execution.view_costs']);
+    const proc2 = await person(adminToken, 'Proc Two', 'p2@build2.test', ['execution.approve_procurement']);
+    const store = await person(adminToken, 'Store', 'st@build2.test', ['execution.store']);
+    const sand = (await admin.post('/execution/items', { name: 'Sand', unit: 'ton' }).expect(201)).body;
+    const v = (await admin.post('/execution/vendors', { name: 'Sand Co' }).expect(201)).body;
 
-    await a.post('/execution/returns', { projectId: id(p), itemId: id(sand), qty: 9 }).expect(400); // holds 8
-    const ret = (await a.post('/execution/returns', { projectId: id(p), itemId: id(sand), qty: 5, reason: 'surplus' }).expect(201)).body;
-    await a.post('/execution/returns', { projectId: id(p), itemId: id(sand), qty: 4 }).expect(400); // 5 already on its way back, only 3 left
-    await a.post(`/execution/returns/${id(ret)}/receive`).expect(400); // not approved
-    await a.post(`/execution/returns/${id(ret)}/approve`, { toVendor: false }).expect(201);
-    await a.post(`/execution/returns/${id(ret)}/receive`).expect(201);
-    expect((await a.get(`/execution/sites/${id(p)}/stock`).expect(200)).body[0].qty).toBe(3);
-    expect((await a.get('/execution/items').expect(200)).body[0].storeQty).toBe(7); // 10 - 8 + 5
+    const po = (await proc.api.post('/execution/pos', { vendorId: id(v), lines: [{ itemId: id(sand), qty: 20, rate: 900, gstPercent: 5 }], expectedDate: '2026-11-15' }).expect(201)).body;
+    expect(po).toMatchObject({ status: 'pending_approval', subtotal: 18000, gstAmount: 900, totalAmount: 18900 });
+    await store.api.post(`/execution/pos/${id(po)}/receive`, { lines: [{ lineId: id(po.lines[0]), qty: 5 }] }).expect(400); // not approved
+    await proc.api.post(`/execution/pos/${id(po)}/decision`, { approve: true }).expect(403); // raised it
+    await proc2.api.post(`/execution/pos/${id(po)}/decision`, { approve: true }).expect(201);
+    await store.api.post(`/execution/pos/${id(po)}/receive`, { lines: [{ lineId: id(po.lines[0]), qty: 21 }] }).expect(400);
+    await store.api.post(`/execution/pos/${id(po)}/receive`, { lines: [{ lineId: id(po.lines[0]), qty: 12 }], challanNo: 'SC-1' }).expect(201);
+    let p = (await proc.api.get(`/execution/pos/${id(po)}`).expect(200)).body;
+    expect(p).toMatchObject({ status: 'partially_received' });
+    expect(p.lines[0]).toMatchObject({ receivedQty: 12, due: 8 });
+    await proc.api.post(`/execution/pos/${id(po)}/lines/${id(po.lines[0])}/close`, { reason: 'vendor out of stock' }).expect(201);
+    p = (await proc.api.get(`/execution/pos/${id(po)}`).expect(200)).body;
+    expect(p).toMatchObject({ status: 'closed' });
+    expect(p.lines[0]).toMatchObject({ closedQty: 8, due: 0 });
+    expect((await admin.get('/execution/items').expect(200)).body[0]).toMatchObject({ storeQty: 12, storeValue: 10800, avgCost: 900 });
+    expect((await proc.api.get(`/execution/items/${id(sand)}/price-history`).expect(200)).body[0]).toMatchObject({ rate: 900, vendorName: 'Sand Co' });
 
-    const ret2 = (await a.post('/execution/returns', { projectId: id(p), itemId: id(sand), qty: 3 }).expect(201)).body;
-    await a.post(`/execution/returns/${id(ret2)}/approve`, { toVendor: true }).expect(201);
-    await a.post(`/execution/returns/${id(ret2)}/receive`, { qty: 2 }).expect(201); // vendor accepted only 2
-    expect((await a.get(`/execution/sites/${id(p)}/stock`).expect(200)).body[0].qty).toBe(1);
-    expect((await a.get('/execution/items').expect(200)).body[0].storeQty).toBe(7); // vendor returns never touch the store
+    // a site gets 8 tons, returns 5 to the store: credited at the site's average, store values it at that cost
+    const { adminId } = { adminId: (await admin.get('/me/bootstrap').expect(200)).body.user.id };
+    const pm = await person(adminToken, 'PM', 'pm@build2.test', ['execution.approve_pm']);
+    const site = id((await admin.post('/projects', { name: 'Villa' }).expect(201)).body);
+    await admin.put(`/execution/sites/${site}/assignment`, { supervisorId: adminId, managerId: pm.id }).expect(200);
+    await admin.put(`/execution/sites/${site}/boq`, { lines: [{ kind: 'material', itemId: id(sand), qty: 10, rate: 950 }] }).expect(200);
+    await admin.post(`/execution/sites/${site}/boq/submit`).expect(201);
+    await proc2.api.post(`/execution/sites/${site}/boq/decision`, { approve: true }).expect(403); // needs the BOQ approval permission
+    const boqApprover = await person(adminToken, 'BOQ', 'boq@build2.test', ['execution.boq_approve']);
+    await boqApprover.api.post(`/execution/sites/${site}/boq/decision`, { approve: true }).expect(201);
+    const r = (await admin.post('/execution/requests', { projectId: site, lines: [{ itemId: id(sand), qty: 8 }] }).expect(201)).body;
+    await pm.api.post(`/execution/requests/${id(r)}/pm-decision`, { decisions: [{ lineId: id(r.lines[0]), approve: true }] }).expect(201);
+    await pm.api.post(`/execution/requests/${id(r)}/lines/${id(r.lines[0])}/allocate`, { fromStore: 8 }).expect(403); // level 2 is not theirs
+    await proc2.api.post(`/execution/requests/${id(r)}/lines/${id(r.lines[0])}/allocate`, { fromStore: 8 }).expect(201);
+    await store.api.post(`/execution/dispatches/${id((await store.api.get('/execution/dispatches').expect(200)).body[0])}/dispatch`).expect(201);
+    await admin.post(`/execution/requests/${id(r)}/lines/${id(r.lines[0])}/receive`, { fromStore: 8 }).expect(201);
+    const ret = (await admin.post('/execution/returns', { projectId: site, itemId: id(sand), qty: 5, reason: 'surplus' }).expect(201)).body;
+    await admin.post(`/execution/returns/${id(ret)}/approve`, { toVendor: false }).expect(201);
+    await store.api.post(`/execution/returns/${id(ret)}/receive`).expect(201);
+    const cost = (await proc.api.get(`/execution/sites/${site}/cost`).expect(200)).body;
+    expect(cost.actual.bySource).toMatchObject({ store_issue: 7200, return_to_store: -4500 });
+    expect(cost.actual.total).toBe(2700);
+    expect((await admin.get('/execution/items').expect(200)).body[0]).toMatchObject({ storeQty: 9, storeValue: 8100 });
+  });
 
-    // restock the store
-    const v = (await a.post('/execution/vendors', { name: 'Sand Co' }).expect(201)).body;
-    const pr = (await a.post('/execution/purchases', { itemId: id(sand), qty: 20 }).expect(201)).body;
-    await a.post(`/execution/purchases/${id(pr)}/quotes`, { vendorName: 'Sand Co', price: 900 }).expect(201);
-    await a.post(`/execution/purchases/${id(pr)}/decision`, { approve: true }).expect(400); // no vendor chosen
-    await a.put(`/execution/purchases/${id(pr)}/vendor`, { vendorId: id(v) }).expect(200);
-    await a.post(`/execution/purchases/${id(pr)}/receive`).expect(400); // not approved
-    await a.post(`/execution/purchases/${id(pr)}/decision`, { approve: true }).expect(201);
-    await a.post(`/execution/purchases/${id(pr)}/invoices`, { key: 'k/1.pdf', name: 'inv.pdf' }).expect(201);
-    await a.post(`/execution/purchases/${id(pr)}/receive`).expect(201);
-    expect((await a.get('/execution/items').expect(200)).body[0].storeQty).toBe(27);
-    await a.post(`/execution/purchases/${id(pr)}/receive`).expect(400); // only once
+  it('re-allocates what a providing site refuses or a vendor never delivers, reminds waiting approvers, bills the real cost', async () => {
+    const { adminToken, adminId } = await h.createEnterprise('BuildCo3', ['execution', 'billing'], 'admin@build3.test');
+    const admin = h.api(adminToken);
+    const pmA = await person(adminToken, 'PM A', 'pma@build3.test', ['execution.approve_pm']);
+    const pmB = await person(adminToken, 'PM B', 'pmb@build3.test', ['execution.approve_pm']);
+    const proc = await person(adminToken, 'Proc', 'proc@build3.test', ['execution.approve_procurement', 'execution.procure', 'execution.view_costs']);
+    const boqOk = await person(adminToken, 'BOQ', 'boq@build3.test', ['execution.boq_approve']);
+    const steel = (await admin.post('/execution/items', { name: 'Steel', unit: 'kg', storeQty: 500, openingRate: 60 }).expect(201)).body;
+    const v = (await admin.post('/execution/vendors', { name: 'Steel Mart' }).expect(201)).body;
+    const A = id((await admin.post('/projects', { name: 'Site A', customer: { name: 'Client' } }).expect(201)).body);
+    const B = id((await admin.post('/projects', { name: 'Site B' }).expect(201)).body);
+    for (const [p, pm] of [[A, pmA], [B, pmB]] as const) {
+      await admin.put(`/execution/sites/${p}/assignment`, { supervisorId: adminId, managerId: pm.id }).expect(200);
+      await admin.put(`/execution/sites/${p}/boq`, { lines: [{ kind: 'material', itemId: id(steel), qty: 1000, rate: 62 }] }).expect(200);
+      await admin.post(`/execution/sites/${p}/boq/submit`).expect(201);
+      await boqOk.api.post(`/execution/sites/${p}/boq/decision`, { approve: true }).expect(201);
+    }
+    const flow = async (p: string, pm: any, qty: number) => {
+      const r = (await admin.post('/execution/requests', { projectId: p, lines: [{ itemId: id(steel), qty }] }).expect(201)).body;
+      await pm.api.post(`/execution/requests/${id(r)}/pm-decision`, { decisions: [{ lineId: id(r.lines[0]), approve: true }] }).expect(201);
+      return { rid: id(r), lid: id(r.lines[0]) };
+    };
+    // B holds 100 kg
+    const b = await flow(B, pmB, 100);
+    await proc.api.post(`/execution/requests/${b.rid}/lines/${b.lid}/allocate`, { fromStore: 100 }).expect(201);
+    const store = await person(adminToken, 'Store', 'st@build3.test', ['execution.store']);
+    await store.api.post(`/execution/dispatches/${id((await store.api.get('/execution/dispatches').expect(200)).body[0])}/dispatch`).expect(201);
+    await admin.post(`/execution/requests/${b.rid}/lines/${b.lid}/receive`, { fromStore: 100 }).expect(201);
 
-    const pd = (await a.get(`/execution/purchases/${id(pr)}`).expect(200)).body;
-    expect(pd.history.map((h: any) => h.action)).toEqual(['created', 'quoted', 'vendor_set', 'approved', 'invoice_attached', 'received']);
-    expect(pd).toMatchObject({ decidedByName: expect.any(String), receivedByName: expect.any(String) });
-    expect(pd.invoices[0].uploadedByName).toBeTruthy();
-    const rd = (await a.get(`/execution/returns/${id(ret2)}`).expect(200)).body;
-    expect(rd.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'received']);
-    expect(rd).toMatchObject({ decidedByName: expect.any(String), receivedByName: expect.any(String), finalQty: 2 });
-    const cancelled = (await a.get('/execution/requests').expect(200)).body.items.find((x: any) => id(x) === rid);
-    expect(cancelled.lines[0]).toMatchObject({ status: 'cancelled' });
-    const cd = (await a.get(`/execution/requests/${rid}`).expect(200)).body;
-    expect(cd.lines[0].cancelledByName).toBeTruthy();
-    expect(cd.history.map((h: any) => h.action)).toEqual(['created', 'cancelled']);
-    // the store trail has the restock, the returns and the opening stock
-    const trail = (await a.get('/execution/transactions?scope=store').expect(200)).body.items.map((t: any) => t.type);
-    expect(trail).toEqual(expect.arrayContaining(['opening', 'issued_to_site', 'return_in', 'purchase_receipt']));
+    // A asks for 80: 50 from B (refused) + 30 on a PO (half delivered, rest closed)
+    const a = await flow(A, pmA, 80);
+    await proc.api.post(`/execution/requests/${a.rid}/lines/${a.lid}/allocate`, { siteToSite: [{ siteId: B, qty: 50 }], purchase: 30, vendorId: id(v), rate: 65 }).expect(201);
+    await proc.api.post(`/execution/requests/${a.rid}/lines/${a.lid}/allocate`, { fromStore: 1 }).expect(400); // nothing left to allocate
+    const t = (await pmB.api.get('/execution/transfers/awaiting').expect(200)).body[0];
+    await pmB.api.post(`/execution/transfers/${id(t)}/decision`, { approve: false, note: 'we need it' }).expect(201);
+    let d = (await proc.api.get(`/execution/requests/${a.rid}`).expect(200)).body;
+    expect(d.lines[0]).toMatchObject({ status: 'approved', unallocated: 50 });
+    await proc.api.post(`/execution/requests/${a.rid}/lines/${a.lid}/allocate`, { fromStore: 50 }).expect(201); // re-sourced
+    const sitePo = (await proc.api.get('/execution/pos?deliverTo=site').expect(200)).body.items[0];
+    await admin.post(`/execution/requests/${a.rid}/lines/${a.lid}/receive`, { purchase: 15 }).expect(201);
+    await proc.api.post(`/execution/pos/${id(sitePo)}/lines/${id(sitePo.lines[0])}/close`, { reason: 'vendor stopped' }).expect(201);
+    d = (await proc.api.get(`/execution/requests/${a.rid}`).expect(200)).body;
+    expect(d.lines[0]).toMatchObject({ status: 'approved', unallocated: 15 }); // the undelivered 15 can be sourced again
+    await proc.api.post(`/execution/requests/${a.rid}/lines/${a.lid}/short-close`, { reason: 'enough for now' }).expect(201);
+    await store.api.post(`/execution/dispatches/${id((await store.api.get('/execution/dispatches').expect(200)).body[0])}/dispatch`).expect(201);
+    await admin.post(`/execution/requests/${a.rid}/lines/${a.lid}/receive`, { fromStore: 50 }).expect(201);
+    d = (await proc.api.get(`/execution/requests/${a.rid}`).expect(200)).body;
+    expect(d.lines[0]).toMatchObject({ status: 'received', shortClosedQty: 15 });
+    const usage = (await proc.api.get(`/execution/sites/${A}/boq`).expect(200)).body.lines[0];
+    expect(usage).toMatchObject({ held: 65, pending: 0 }); // closed / short-closed quantity no longer counts against the BOQ
+
+    // reminders: a line waiting longer than the setting reminds its approver once a day
+    const late = await flow(A, pmA, 5);
+    const conn = h.app.get(require('@nestjs/mongoose').getConnectionToken());
+    await conn.db.collection('exec_requests').updateOne({ _id: new (require('mongoose').Types.ObjectId)(late.rid) }, { $set: { 'lines.0.pmApprovedAt': new Date(Date.now() - 5 * 86400_000) } });
+    await admin.put('/execution/settings', { reminderDays: 2 }).expect(200);
+    const insights = h.app.get(require('../src/execution/insights.service').ExecInsightsService);
+    expect((await insights.remind()).sent).toBeGreaterThanOrEqual(1);
+    expect((await insights.remind()).sent).toBe(0); // not again the same day
+
+    // billing an execution project: priced from the real cost (65 kg received at 15 x 65 + 50 x 60), which can be changed
+    const real = 15 * 65 + 50 * 60;
+    const billable = (await admin.get(`/billing/billable/${A}?kind=execution`).expect(200)).body;
+    expect(billable.execution).toMatchObject({ realCost: real, billedCost: 0 });
+    const inv = (await admin.post('/billing/invoices', { projectId: A, kind: 'execution', taxRatePercent: 18, wastagePercent: 0, overheadPercent: 10, profitPercent: 20, lines: [{ description: 'Steel work to date', qty: 1, unitPrice: 0, fromCost: true, projectCost: true }] }).expect(201)).body;
+    expect(inv.lines[0]).toMatchObject({ projectCost: true, realCost: real, costBase: real, unitPrice: Math.round(real * 1.1 * 1.2 * 100) / 100 });
+    const inv2 = (await admin.post('/billing/invoices', { projectId: A, kind: 'execution', taxRatePercent: 18, profitPercent: 10, lines: [{ description: 'Adjusted', qty: 1, unitPrice: 0, fromCost: true, projectCost: true, costOverride: 4000 }] }).expect(201)).body;
+    expect(inv2.lines[0]).toMatchObject({ realCost: real, costOverride: 4000, costBase: 4000, unitPrice: 4400 });
+    expect((await admin.get(`/billing/billable/${A}?kind=execution`).expect(200)).body.execution.billedCost).toBe(real + 4000);
   });
 
   it('is unreachable when the module is off', async () => {

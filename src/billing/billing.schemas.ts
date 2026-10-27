@@ -17,6 +17,12 @@ export class InvoiceLine {
   @Prop({ default: 0 }) taxAmount: number;
   /** priced from the deliverable's booked cost: the cost per unit and what wastage, overhead and profit added on top of it */
   @Prop({ default: false }) fromCost?: boolean;
+  /** execution: priced from the project's real cost (its cost ledger) instead of a deliverable's */
+  @Prop({ default: false }) projectCost?: boolean;
+  /** the cost the price was built on when someone changed it from the real cost (null = the real cost was used) */
+  @Prop({ type: Number, default: null }) costOverride?: number | null;
+  /** the real cost at the time of pricing, kept next to an override so the change stays visible */
+  @Prop({ type: Number, default: null }) realCost?: number | null;
   @Prop({ type: Number, default: null }) costBase?: number | null;
   @Prop({ type: Number, default: null }) wastageAmount?: number | null;
   @Prop({ type: Number, default: null }) overheadAmount?: number | null;
