@@ -105,7 +105,10 @@ const RAW_TEMPLATES: RoleTemplate[] = [
  */
 const lineOfRole = (name: string) => (name.startsWith('Studio') ? 'studio' : name.startsWith('Furniture') ? 'furniture' : name.startsWith('Execution') ? 'execution' : null);
 
-export const ROLE_TEMPLATES: RoleTemplate[] = RAW_TEMPLATES.map((raw) => {
+/** Everyone creates and works on tasks; heads see every task and manage them, leads and project managers manage them. */
+const taskPermsOf = (name: string) => ['tasks.use', 'tasks.create', ...(/head$/i.test(name) ? ['tasks.manage', 'tasks.view_all'] : /(lead|project manager)$/i.test(name) ? ['tasks.manage'] : [])];
+
+export const ROLE_TEMPLATES: RoleTemplate[] = RAW_TEMPLATES.map((r) => ({ ...r, permissions: [...r.permissions, ...taskPermsOf(r.name)] })).map((raw) => {
   // a line's own roles bill only that line (billing.view -> billing.view_furniture, ...); company-wide roles keep all lines
   const ln = lineOfRole(raw.name);
   const t = ln ? { ...raw, permissions: raw.permissions.map((p) => (p === 'billing.view' || p === 'billing.manage' ? `${p}_${ln}` : p)) } : raw;

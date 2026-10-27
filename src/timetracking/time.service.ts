@@ -13,6 +13,7 @@ import { User } from '../org/org.schemas';
 import { UsersService } from '../org/users.service';
 import { Enterprise } from '../platform/enterprise.schema';
 import { ProjectsService } from '../projects/projects.service';
+import { TasksService } from '../tasks/tasks.service';
 import { TimeEntry } from './time.schemas';
 import { WorkWindow, autoHoldAt, countedMinutes, countedPieces, countedSeconds, countingNow } from './work-window';
 
@@ -30,6 +31,7 @@ export class TimeService implements OnApplicationBootstrap, OnApplicationShutdow
     @InjectModel(Regularisation.name) private readonly regs: Model<Regularisation>,
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
     private readonly projects: ProjectsService,
+    private readonly tasks: TasksService,
     private readonly cal: WorkCalendarService,
     private readonly usersSvc: UsersService,
     private readonly tx: TxService,
@@ -104,13 +106,14 @@ export class TimeService implements OnApplicationBootstrap, OnApplicationShutdow
     };
   }
 
-  /** Book the change in counted minutes (and their cost) of an entry to its deliverable - also negative, when a day closes. */
+  /** Book the change in counted minutes (and their cost) of an entry to its task and deliverable - also negative, when a day closes. */
   private async book(eid: string | Types.ObjectId, e: TimeEntry & { _id: Types.ObjectId; save: any }, w: WorkWindow, session?: any) {
     const total = countedMinutes(e.events, w);
     const delta = total - e.bookedMinutes;
     if (delta !== 0) {
       e.bookedMinutes = total;
       if (e.deliverableId) await this.projects.bookCost(eid, { deliverableId: e.deliverableId }, { minutes: delta, labor: r4((delta / 60) * (e.hourlyRate || 0)) }, session);
+      if (e.taskId) await this.tasks.bookTimer(eid, e.taskId, e, total, delta, session);
     }
     await e.save({ session });
   }
@@ -184,10 +187,14 @@ export class TimeService implements OnApplicationBootstrap, OnApplicationShutdow
     return (await this.windowsForEntries(eid, [e])).get(String(e.userId))!;
   }
 
-  async start(eid: string, actor: AuthUser, dto: { title: string; deliverableId?: string; projectId?: string }) {
+  async start(eid: string, actor: AuthUser, dto: { title?: string; taskId?: string; projectId?: string }) {
+    const task = dto.taskId ? await this.tasks.forTimer(eid, actor, dto.taskId) : null;
+    const title = dto.title?.trim() || task?.title;
+    if (!title) throw new BadRequestException('Say what you are working on, or pick a task');
     await this.closeDays(eid, actor.sub);
     const tz = await this.cal.timezone(eid);
-    const t = await this.projects.resolveTarget(eid, dto.deliverableId, dto.projectId);
+    // time on a task of a deliverable still counts as that deliverable's time and labour cost
+    const t = task ? await this.projects.resolveTarget(eid, task.deliverableId && String(task.deliverableId), task.projectId && String(task.projectId)) : await this.projects.resolveTarget(eid, null, dto.projectId);
     const me = await this.users.findById(oid(actor.sub)).select('hourlyRate').lean();
     return this.tx.run(async (session) => {
       const now = new Date();
@@ -199,7 +206,7 @@ export class TimeService implements OnApplicationBootstrap, OnApplicationShutdow
         await this.book(eid, r as any, await this.windowFor(eid, r), session);
       }
       const [e] = await this.entries.create(
-        [{ enterpriseId: oid(eid), userId: oid(actor.sub), title: dto.title.trim(), projectId: t.projectId, deliverableId: t.deliverableId, projectName: t.project?.name, deliverableName: t.deliverable?.name, status: 'active', events: [{ type: 'start', time: now }], date: toZoned(now, tz).date, hourlyRate: me?.hourlyRate ?? 0 }],
+        [{ enterpriseId: oid(eid), userId: oid(actor.sub), title, projectId: t.projectId, deliverableId: t.deliverableId, projectName: t.project?.name, deliverableName: t.deliverable?.name, taskId: task?.id ?? null, taskKey: task?.key, taskTitle: task?.title, status: 'active', events: [{ type: 'start', time: now }], date: toZoned(now, tz).date, hourlyRate: me?.hourlyRate ?? 0 }],
         { session },
       );
       return this.view(e, await this.windowFor(eid, e));

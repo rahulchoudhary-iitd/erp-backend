@@ -10,5 +10,6 @@ import { BillingModule } from './billing/billing.module';
 import { ReportsModule } from './reports/reports.module';
 import { ContentModule } from './content/content.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { TasksModule } from './tasks/tasks.module';
 
-export const FEATURE_MODULES: any[] = [HrModule, ProjectsModule, FilesModule, InventoryModule, ProcurementModule, ExecutionModule, TimeModule, BillingModule, ReportsModule, ContentModule, DashboardModule];
+export const FEATURE_MODULES: any[] = [HrModule, ProjectsModule, FilesModule, InventoryModule, ProcurementModule, ExecutionModule, TimeModule, BillingModule, ReportsModule, ContentModule, DashboardModule, TasksModule];

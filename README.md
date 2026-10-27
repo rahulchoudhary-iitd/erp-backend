@@ -14,7 +14,8 @@ nothing about menus, roles or features is hard-coded in either codebase.
 | `attendance` | shifts & policies, **eSSL/ZKTeco biometric devices (ADMS push)**, mobile check-in with geofence, regularisation, manual deductions, monthly reports (XLSX/CSV), holidays |
 | `leave` | configurable leave types, balances, carry-forward, half days, approvals |
 | `projects` | projects, deliverables with dependency graph, custom workflows, templates, discussion threads, checklist tracker |
-| `timetracking` | start / hold / resume / complete timers booked to deliverables |
+| `tasks` | Jira-style tasks: assignee, reporter, watchers, estimate vs logged time, configurable statuses and types, subtasks, list / board / workload, optional link to a project and deliverable |
+| `timetracking` | start / hold / resume / complete timers, on a task (its deliverable gets the time and labour cost) |
 | `inventory` | items, **multiple stock locations** (stores, sites, shop floors), material requests, issue / transfer / local purchase / consumption, returns, adjustments & wastage, BOMs, weighted-average costing ledger |
 | `procurement` | vendors, purchase requests, competitive quotes, allocation, purchase orders with approval threshold, goods receipt |
 | `labour` | login-less workers (hourly / daily / monthly / piece-rate), labour logs, cost by production stage |

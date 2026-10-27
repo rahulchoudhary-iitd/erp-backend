@@ -139,9 +139,26 @@ export const MODULES: ModuleManifest[] = [
     nav: [],
   },
   {
+    key: 'tasks',
+    name: 'Tasks',
+    description: 'Jira-style tasks for any kind of work: assign them, estimate the time they need, move them through statuses on a list or board, log time (by hand or with the time tracker), discuss them and see each person\'s workload. A task can stand alone or link to a project and deliverable.',
+    group: 'Operations',
+    permissions: [
+      P('tasks.use', 'See tasks I am involved in (and my team\'s), update the ones assigned to me, comment and log time'),
+      P('tasks.create', 'Create tasks and assign them'),
+      P('tasks.manage', 'Edit, reassign and delete any task I can see'),
+      P('tasks.view_all', 'See every task and everyone\'s workload'),
+      P('tasks.configure', 'Configure task statuses and types'),
+    ],
+    nav: [
+      { key: 'tasks', label: 'Tasks', path: '/tasks', icon: 'SquareCheckBig', perms: ['tasks.use', 'tasks.view_all', 'tasks.manage'], section: 'Work' },
+      { key: 'tasks-settings', label: 'Task settings', path: '/tasks/settings', icon: 'SlidersHorizontal', perms: ['tasks.configure'], section: 'Work' },
+    ],
+  },
+  {
     key: 'timetracking',
     name: 'Time tracking',
-    description: 'Start / hold / resume timers on deliverables, calendars and team timesheets.',
+    description: 'Start / hold / resume timers (on tasks, when Tasks is on), calendars and team timesheets.',
     group: 'Operations',
     dependsOn: ['projects'],
     permissions: [

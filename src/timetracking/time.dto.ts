@@ -2,8 +2,9 @@ import { IsIn, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, M
 import { Type } from 'class-transformer';
 
 export class StartTimerDto {
-  @IsString() @IsNotEmpty() title: string;
-  @IsOptional() @IsMongoId() deliverableId?: string;
+  /** may be left out when timing a task: the task's title is used */
+  @IsOptional() @IsString() title?: string;
+  @IsOptional() @IsMongoId() taskId?: string;
   @IsOptional() @IsMongoId() projectId?: string;
 }
 

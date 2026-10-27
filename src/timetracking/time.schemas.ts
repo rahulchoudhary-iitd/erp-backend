@@ -10,7 +10,7 @@ export class TimerEvent {
   @Prop() auto?: boolean;
 }
 
-/** A person's self-tracked timer on a deliverable (or free-form task). */
+/** A person's self-tracked timer: on a task, or free-form. Older timers may point at a deliverable directly. */
 @Schema({ collection: 'time_entries', ...baseOptions })
 export class TimeEntry {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
@@ -20,6 +20,10 @@ export class TimeEntry {
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
   @Prop() projectName?: string;
   @Prop() deliverableName?: string;
+  /** the task the time is spent on; its project / deliverable are copied above so cost keeps booking to them */
+  @Prop({ type: Types.ObjectId, default: null }) taskId?: Types.ObjectId | null;
+  @Prop() taskKey?: string;
+  @Prop() taskTitle?: string;
   @Prop({ enum: ['active', 'held', 'completed'], default: 'active' }) status: 'active' | 'held' | 'completed';
   @Prop({ type: [TimerEvent], default: [] }) events: TimerEvent[];
   /** local calendar date of the start (enterprise timezone) */
@@ -32,6 +36,7 @@ export const TimeEntrySchema = SchemaFactory.createForClass(TimeEntry);
 TimeEntrySchema.index({ enterpriseId: 1, userId: 1, date: -1 });
 TimeEntrySchema.index({ enterpriseId: 1, userId: 1, status: 1 });
 TimeEntrySchema.index({ enterpriseId: 1, deliverableId: 1 });
+TimeEntrySchema.index({ enterpriseId: 1, taskId: 1 });
 
 @Schema({ collection: 'workers', ...baseOptions })
 export class Worker {

@@ -115,7 +115,7 @@ DeliverableSchema.index({ enterpriseId: 1, collaboratorIds: 1 });
 @Schema({ collection: 'comments', ...baseOptions })
 export class Comment {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
-  @Prop({ enum: ['deliverable', 'project'], required: true }) entityType: 'deliverable' | 'project';
+  @Prop({ enum: ['deliverable', 'project', 'task'], required: true }) entityType: 'deliverable' | 'project' | 'task';
   @Prop({ type: Types.ObjectId, required: true }) entityId: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) authorId: Types.ObjectId;
   @Prop() authorName?: string;

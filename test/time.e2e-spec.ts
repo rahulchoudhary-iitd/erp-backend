@@ -17,7 +17,7 @@ describe('time tracker follows attendance (e2e)', () => {
   afterAll(async () => h.close());
 
   it('counts only inside first in - last out, pauses at the last out of a finished day, lists unfinished timers first', async () => {
-    const { adminToken, adminId } = await h.createEnterprise('Timers Co', ['studio', 'timetracking', 'attendance'], 'admin@timers.test');
+    const { adminToken, adminId } = await h.createEnterprise('Timers Co', ['studio', 'timetracking', 'attendance', 'tasks'], 'admin@timers.test');
     const a = h.api(adminToken);
     const entries = h.app.get<Model<TimeEntry>>(getModelToken(TimeEntry.name));
     const project = (await a.post('/projects', { name: 'Villa', customer: { name: 'Rao' } }).expect(201)).body;
@@ -29,7 +29,10 @@ describe('time tracker follows attendance (e2e)', () => {
     const y = localDay(-1);
     await a.post('/attendance/punches', { userId: adminId, date: y, time: '09:00' }).expect(201);
     await a.post('/attendance/punches', { userId: adminId, date: y, time: '18:30' }).expect(201);
-    const t = (await a.post('/time/timers', { title: 'Elevations', deliverableId: dlId }).expect(201)).body;
+    // timers link to a task; the task's deliverable still gets the time
+    const task = (await a.post('/tasks', { title: 'Elevations', deliverableId: dlId, assigneeId: adminId, estimateMinutes: 480 }).expect(201)).body;
+    const t = (await a.post('/time/timers', { taskId: task.id }).expect(201)).body;
+    expect(t).toMatchObject({ title: 'Elevations', taskKey: task.key, deliverableName: 'Drawings' });
     await entries.updateOne({ _id: t.id }, { date: y, events: [{ type: 'start', time: at(y, '10:00') }] });
 
     // opening the tracker closes yesterday: paused at the last out, 8h30 counted, not resumed
@@ -39,6 +42,9 @@ describe('time tracker follows attendance (e2e)', () => {
     expect(new Date(e.autoPausedAt).getTime()).toBe(at(y, '18:30').getTime());
     expect(e.events.at(-1)).toMatchObject({ type: 'hold', auto: true });
     expect((await a.get(`/deliverables/${dlId}`).expect(200)).body.trackedMinutes).toBe(510); // booked once, at the pause
+    const booked = (await a.get(`/tasks/${task.id}`).expect(200)).body;
+    expect(booked).toMatchObject({ loggedMinutes: 510, remainingMinutes: 0, overEstimate: true });
+    expect((await a.get(`/tasks/${task.id}/worklogs`).expect(200)).body).toMatchObject([{ source: 'timer', minutes: 510, date: y }]);
     expect((await h.app.get(TimeService).closeDays()).paused).toBe(0); // running it again changes nothing
 
     // resumed today before any punch-in: running, but not counting
