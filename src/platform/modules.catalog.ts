@@ -277,9 +277,9 @@ export const MODULES: ModuleManifest[] = [
   {
     key: 'costing',
     name: 'Cost reports',
-    description: 'Deliverable and project cost roll-ups (material + labour), pending receipts and wastage.',
+    description: 'Project and deliverable cost by business line (studio, furniture, execution); with furniture inventory also purchases, stock valuation, pending receipts and wastage.',
     group: 'Finance',
-    dependsOn: ['inventory'],
+    dependsOn: ['projects'],
     permissions: [P('reports.cost', 'View cost & operations reports')],
     nav: [{ key: 'reports', label: 'Reports', path: '/reports', icon: 'BarChart3', perms: ['reports.cost'], section: 'Finance' }],
   },

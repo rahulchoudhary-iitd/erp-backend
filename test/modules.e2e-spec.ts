@@ -241,4 +241,17 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     // an external logo is left alone
     expect(((await a.patch('/enterprise', { branding: { logoUrl: 'https://cdn.example.com/l.png' } }).expect(200)).body).branding.logoUrl).toBe('https://cdn.example.com/l.png');
   });
+
+  it('cost reports work without furniture inventory', async () => {
+    const { adminToken } = await h.createEnterprise('Studio Only', ['studio', 'costing'], 'admin@studioonly.test');
+    const a = h.api(adminToken);
+    const boot = (await a.get('/me/bootstrap').expect(200)).body;
+    expect(boot.modules.map((m: any) => m.key)).not.toContain('inventory');
+    const p = (await a.post('/projects', { name: 'Brand film' }).expect(201)).body;
+    await a.post(`/projects/${p._id ?? p.id}/deliverables`, { name: 'Storyboard', kind: 'studio' }).expect(201);
+    const cost = (await a.get(`/reports/projects/${p._id ?? p.id}/cost`).expect(200)).body;
+    expect(cost.lines.map((l: any) => l.key)).toEqual(['studio']);
+    expect(cost.deliverables).toHaveLength(1);
+    await a.get('/reports/stock-valuation').expect(403);
+  });
 });
