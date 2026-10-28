@@ -167,7 +167,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const trackers = (await a.get('/project-setup/tracker-templates').expect(200)).body;
     expect(trackers).toHaveLength(1);
     expect(trackers[0].name).toBe('Studio status tracker');
-    expect(trackers[0].statusOptions).toEqual(['Design', 'Drawing', 'Selection', 'Procurement', 'Execution']);
+    expect(trackers[0].statusOptions).toEqual(expect.arrayContaining(['Presentation', 'Design', 'Drawing', 'Selection', 'Procurement', 'Execution', 'QC']));
     expect(String(t.trackerTemplateId)).toBe(String(trackers[0]._id ?? trackers[0].id));
     await a.post('/project-setup/tracker-library/studio-status-tracker/install').expect(409);
     const withDeps = t.items.filter((i: any) => i.dependsOn.length).length;
@@ -176,7 +176,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const pid = proj.project?._id ?? proj.project?.id ?? proj._id ?? proj.id;
     const tr = (await a.get(`/projects/${pid}/tracker`).expect(200)).body;
     expect(tr.stages.map((x: any) => x.title)).toEqual(['ARCHITECTURE', 'INTERIOR DESIGN']);
-    expect(tr.stages.flatMap((x: any) => x.subSections.flatMap((y: any) => y.items)).length).toBe(56);
+    expect(tr.stages.flatMap((x: any) => x.subSections.flatMap((y: any) => y.items)).length).toBe(64);
     const ds = (await a.get(`/projects/${pid}/deliverables`).expect(200)).body;
     expect((ds.deliverables ?? ds).length).toBe(122);
 

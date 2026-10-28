@@ -176,21 +176,56 @@ export class TemplatesService {
     return this.trackerTemplates.find({ enterpriseId: oid(eid), kind: kind ? (viewableLines(actor).includes(kind as LineKey) ? kind : { $in: [] }) : { $in: viewableLines(actor) } }).sort({ name: 1 });
   }
 
+  /**
+   * Cleans a tracker. Besides the checklist itself an item can carry its own stages ("phases"; empty = the tracker's
+   * list), selection toggles checked one by one, client shared / approval dates, and a count (e.g. 3D views done per
+   * stage). Stages that follow from those (every required toggle selected, every view done) are set here, not by hand.
+   */
   private normaliseStages(stages: any[]): any[] {
     if (!Array.isArray(stages) || stages.length > 100) throw new BadRequestException('Invalid tracker structure');
+    const text = (v: unknown, max: number) => String(v ?? '').slice(0, max);
+    const day = (v: unknown, what: string) => {
+      if (v === null || v === undefined || v === '') return null;
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new BadRequestException(`${what} must be a date (YYYY-MM-DD)`);
+      return v;
+    };
+    const count = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.min(Math.floor(Number(v)), 100000) : 0);
     return stages.map((st) => ({
       id: st.id || randomUUID(),
-      title: String(st.title ?? '').slice(0, 200),
+      title: text(st.title, 200),
+      code: st.code ? text(st.code, 12) : null,
       subSections: (st.subSections ?? []).map((ss: any) => ({
         id: ss.id || randomUUID(),
-        title: ss.title ? String(ss.title).slice(0, 200) : null,
-        items: (ss.items ?? []).map((it: any) => ({
-          id: it.id || randomUUID(),
-          name: String(it.name ?? '').slice(0, 300),
-          status: Array.isArray(it.status) ? it.status.map(String) : [],
-          remarks: String(it.remarks ?? '').slice(0, 2000),
-          dependencies: (it.dependencies ?? []).map((d: any) => ({ label: String(d.label ?? '').slice(0, 200), enabled: !!d.enabled })),
-        })),
+        title: ss.title ? text(ss.title, 200) : null,
+        code: ss.code ? text(ss.code, 12) : null,
+        items: (ss.items ?? []).map((it: any) => {
+          const name = text(it.name, 300);
+          const phases: string[] = Array.isArray(it.phases) ? [...new Set<string>(it.phases.map((x: unknown) => text(x, 60).trim()).filter(Boolean))].slice(0, 15) : [];
+          const dependencies = (it.dependencies ?? []).map((d: any) => ({ label: text(d.label, 200), enabled: !!d.enabled, done: !!d.enabled && !!d.done }));
+          const sharedDate = day(it.sharedDate, `${name || 'Item'}: shared date`);
+          const approvalDate = day(it.approvalDate, `${name || 'Item'}: approval date`);
+          if (sharedDate && approvalDate && approvalDate < sharedDate) throw new BadRequestException(`${name || 'Item'}: the approval date cannot be before the shared date`);
+          let status: string[] = Array.isArray(it.status) ? it.status.map(String) : [];
+          const out: any = {
+            id: it.id || randomUUID(), name, phases, remarks: text(it.remarks, 2000), dependencies,
+            clientNeeded: !!it.clientNeeded, sharedDate, approvalDate,
+          };
+          if (it.quantity && typeof it.quantity === 'object') {
+            const total = count(it.quantity.total);
+            out.quantity = { label: text(it.quantity.label, 40) || 'units', total: total || null };
+            out.counts = Object.fromEntries((phases.length ? phases : Object.keys(it.counts ?? {})).map((p) => [p, Math.min(count(it.counts?.[p]), total)]));
+            // a stage is complete when all of its units are done
+            if (total) status = phases.filter((p) => out.counts[p] >= total);
+          }
+          // selection follows from the toggles: complete when every required one is selected
+          if (dependencies.length && phases.includes('Selection')) {
+            const need = dependencies.filter((d: any) => d.enabled);
+            const done = need.length > 0 && need.every((d: any) => d.done);
+            status = done ? [...new Set([...status, 'Selection'])] : status.filter((x) => x !== 'Selection');
+          }
+          out.status = status;
+          return out;
+        }),
       })),
     }));
   }

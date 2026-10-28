@@ -1,86 +1,236 @@
 {
  "key": "studio-status-tracker",
  "name": "Studio status tracker",
- "description": "Architecture and interior-design checklist: every item moves through Design, Drawing, Selection, Procurement and Execution, with the selections it needs.",
+ "description": "Architecture and interior-design tracker: each row has its own stages (e.g. Design, Drawing, Selection, Procurement, Execution), selection toggles checked one by one, client shared and approval dates, and view counts for 3D. Everything can be changed per template and per project.",
  "statusOptions": [
-  "Design",
+  "Presentation",
+  "Modeling",
+  "Texture/light",
+  "Render",
   "Drawing",
+  "Execution",
+  "Design",
   "Selection",
   "Procurement",
-  "Execution"
+  "Preparation",
+  "Installation",
+  "Preliminary",
+  "Final",
+  "QC",
+  "Delivery/Installation",
+  "Production",
+  "Marking",
+  "Drawing/Doc",
+  "Delivery",
+  "Scope"
  ],
  "stages": [
   {
    "title": "ARCHITECTURE",
+   "code": "A",
    "subSections": [
     {
      "title": null,
+     "code": null,
      "items": [
       {
        "name": "Concept",
+       "phases": [
+        "Presentation"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "3D",
+       "phases": [
+        "Modeling",
+        "Texture/light",
+        "Render"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null,
+       "quantity": {
+        "label": "views",
+        "total": null
+       },
+       "counts": {}
       },
       {
        "name": "Architectural layout",
+       "phases": [
+        "Drawing"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Opening Schedule",
+       "phases": [
+        "Drawing",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Elevation and Section",
+       "phases": [
+        "Design",
+        "Drawing",
+        "Selection",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Boundary Wall External/Internal",
+       "phases": [
+        "Design",
+        "Drawing",
+        "Selection",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Porch/Lawn/Driveway",
+       "phases": [
+        "Design",
+        "Drawing",
+        "Selection",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Structural Drawing",
+       "phases": [
+        "Drawing",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Electrical (Architecture level)",
+       "phases": [
+        "Drawing",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Plumbing (Architecture level)",
+       "phases": [
+        "Drawing",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Niche/Arch/Element based civil work",
+       "phases": [
+        "Design",
+        "Drawing",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
+       "name": "Civil & Structure BOQ",
+       "phases": [
+        "Preparation"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
+       "name": "Landscape",
+       "phases": [
+        "Design",
+        "Drawing",
+        "Selection",
+        "Procurement",
+        "Execution"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
+       "name": "Lift",
+       "phases": [
+        "Selection",
+        "Procurement",
+        "Installation"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     }
@@ -88,594 +238,1124 @@
   },
   {
    "title": "INTERIOR DESIGN",
+   "code": "B",
    "subSections": [
     {
      "title": null,
+     "code": null,
      "items": [
       {
        "name": "Concept",
+       "phases": [
+        "Preliminary",
+        "Final"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "3D",
+       "phases": [
+        "Modeling",
+        "Texture/light",
+        "Render"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null,
+       "quantity": {
+        "label": "views",
+        "total": null
+       },
+       "counts": {}
+      },
+      {
+       "name": "Interior Fit-out BOQ",
+       "phases": [
+        "Preparation"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "PLUMBING",
+     "code": "B1",
      "items": [
       {
        "name": "Plumbing (Interior level)",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Toilet Fitting/Fixture",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Wellness",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Kitchen Fixtures",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "ELECTRICAL/CEILING",
+     "code": "B2",
      "items": [
       {
-       "name": "Electrical (Interior level)",
+       "name": "Electrical-Wall level",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Hot point Location",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Switch Socket",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Automation",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
-       "name": "False Ceiling",
+       "name": "Electrical-Ceiling level",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "HVAC/Exhaust",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Outdoor Location",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Architectural Light/Fan",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "STONE/TILE",
+     "code": "B3",
      "items": [
       {
        "name": "Internal Flooring",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Tile/Marble",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Toilet Wall/Cladding",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Tile/Marble",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Jambing",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Stone",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Balcony",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Tile/Granite",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Driveway",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Tile/Granite",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Terrace",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Tile/Granite",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Kitchen/Pantry/Utility",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Counter Top",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Backsplash/Wall",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Internal Wall Cladding /Lift",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Tile/Marble",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "WOODEN FLOOR",
+     "code": null,
      "items": [
       {
        "name": "Wooden Floor",
+       "phases": [
+        "Selection",
+        "Procurement"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Deck",
+       "phases": [
+        "Selection",
+        "Procurement"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "WALL TREATMENT",
+     "code": null,
      "items": [
       {
        "name": "Cladding/Molding/Panelling/Paint",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Specification",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Wallpaper/Leafing",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Installation",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Partitions",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Specification",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "FAÇADE",
+     "code": null,
      "items": [
       {
+       "name": "Façade BOQ",
+       "phases": [
+        "Preparation"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
        "name": "Cladding/Molding/Panelling/Paint",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Boundary Wall",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Façade Light/Landscape light",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Fixtures",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Glazing",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "UPVc/Aluminum",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Fabrication",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "External Railing",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Gate",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Metal Element/Pergola",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Internal Railing",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "FIXED WOOD WORK",
+     "code": null,
      "items": [
       {
+       "name": "Fixed Wood-work BOQ",
+       "phases": [
+        "Preparation"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
        "name": "Wardrobe",
+       "phases": [
+        "Design",
+        "Drawing",
+        "Procurement",
+        "QC",
+        "Delivery/Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Client Requirement",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Hardware/Lock",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Wardrobe Accessories",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Kitchen/Pantry/Utility",
+       "phases": [
+        "Design",
+        "Drawing",
+        "Procurement",
+        "QC",
+        "Delivery/Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Client Requirement",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Kitchen Appliances",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Kitchen Accessories",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Units (TV/Study/Dressing/Display)",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Production",
+        "QC",
+        "Delivery/Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Hardware/Lock",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Vanity",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Production",
+        "QC",
+        "Delivery/Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Hardware/Lock",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Counter Top",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "DOOR",
+     "code": null,
      "items": [
       {
+       "name": "Door BOQ",
+       "phases": [
+        "Preparation"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
        "name": "Main Door",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Production",
+        "QC",
+        "Delivery/Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Hardware/Lock",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Internal Door",
+       "phases": [
+        "Drawing",
+        "Procurement",
+        "Production",
+        "QC",
+        "Delivery/Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Hardware/Lock",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "GLASS AND MIRROR",
+     "code": null,
      "items": [
       {
-       "name": "Toilet Partitoin/Other Glass Partition",
+       "name": "Toilet Partition/Other Glass Partition",
+       "phases": [
+        "Design",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Vanity/Dressing Mirror",
+       "phases": [
+        "Design",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Mirror Cladding",
+       "phases": [
+        "Design",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "LOOSE FURNITURE",
+     "code": null,
      "items": [
       {
+       "name": "Furniture BOQ",
+       "phases": [
+        "Preparation"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": true,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
        "name": "Internal Furniture",
+       "phases": [
+        "Marking",
+        "Drawing/Doc",
+        "Procurement",
+        "QC",
+        "Delivery/Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Design",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
+        },
+        {
+         "label": "Fabric",
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Outdoor Furniture",
+       "phases": [
+        "Procurement",
+        "Delivery"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
          "label": "Design",
-         "enabled": false
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Finishes",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     },
     {
      "title": "PROCUREMENT",
+     "code": null,
      "items": [
       {
        "name": "Wifi",
+       "phases": [
+        "Scope",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Security",
+       "phases": [
+        "Scope",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Audio-Video",
+       "phases": [
+        "Scope",
+        "Procurement",
+        "Execution"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Decorative Light",
+       "phases": [
+        "Procurement",
+        "Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
-         "label": "Wall light/Haning Light",
-         "enabled": false
+         "label": "Wall light/Hanging Light",
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Chandelier",
-         "enabled": false
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Artwork",
+       "phases": [
+        "Selection",
+        "Procurement",
+        "Installation"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Decore",
+       "phases": [
+        "Selection",
+        "Procurement",
+        "Installation"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Curtain/Blind",
-       "status": [],
-       "remarks": "",
-       "dependencies": []
-      },
-      {
-       "name": "Linen/Bedcovers",
-       "status": [],
-       "remarks": "",
-       "dependencies": []
-      },
-      {
-       "name": "Landscape",
-       "status": [],
-       "remarks": "",
-       "dependencies": []
-      },
-      {
-       "name": "Water Supply",
+       "phases": [
+        "Design",
+        "Procurement",
+        "Installation"
+       ],
        "status": [],
        "remarks": "",
        "dependencies": [
         {
-         "label": "Gyeser/Heat Pump",
-         "enabled": false
+         "label": "Fabric",
+         "enabled": false,
+         "done": false
         },
         {
-         "label": "Pressrue Pump",
-         "enabled": false
+         "label": "Channel/Rod",
+         "enabled": false,
+         "done": false
+        },
+        {
+         "label": "Stiching Style",
+         "enabled": false,
+         "done": false
+        },
+        {
+         "label": "Accessories",
+         "enabled": false,
+         "done": false
+        }
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
+       "name": "Linen/Bedcovers",
+       "phases": [
+        "Selection",
+        "Procurement"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
+       "name": "Water Supply",
+       "phases": [
+        "Selection",
+        "Procurement"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [
+        {
+         "label": "Gyser/Heat Pump",
+         "enabled": false,
+         "done": false
+        },
+        {
+         "label": "Pressure Pump",
+         "enabled": false,
+         "done": false
         },
         {
          "label": "Water Softner",
-         "enabled": false
+         "enabled": false,
+         "done": false
+        },
+        {
+         "label": "Tanks",
+         "enabled": false,
+         "done": false
         }
-       ]
+       ],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
+      },
+      {
+       "name": "Solar",
+       "phases": [
+        "Procurement"
+       ],
+       "status": [],
+       "remarks": "",
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Fire Place/Special Element",
+       "phases": [
+        "Selection",
+        "Procurement"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       },
       {
        "name": "Toilet Accessories",
+       "phases": [
+        "Selection",
+        "Procurement"
+       ],
        "status": [],
        "remarks": "",
-       "dependencies": []
+       "dependencies": [],
+       "clientNeeded": false,
+       "sharedDate": null,
+       "approvalDate": null
       }
      ]
     }
