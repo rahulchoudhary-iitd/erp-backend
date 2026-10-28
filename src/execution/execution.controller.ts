@@ -11,7 +11,7 @@ import { P, seesCosts, strip } from './exec-access';
 import {
   AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, EligibleQuery, StoreDto, BoqChangeDto, BoqDecisionDto, CostQuery, CreateExecRequestDto, CreatePoDto, CreateReturnDto, DecideDto, DecisionDto, ExecItemDto, ExecSettingsDto,
   ExecVendorDto, GrnDto, ImportExecItemsDto, InvoiceDto, LoanDecisionDto, LoanQtyDto, LoanQuery, PmDecisionDto, PoQuery, ProjectReportQuery, PurchaseQuery, QuoteDto, RangeQuery, ReasonDto, ReceiveDto,
-  ReceiveReturnDto, ReqQuery, SaveBoqDto, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
+  ReceiveReturnDto, ReqQuery, SaveBoqDto, BoqTemplateDto, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
 } from './execution.dto';
 import { ExecAnalysisService } from './analysis.service';
 import { ExecInsightsService } from './insights.service';
@@ -173,6 +173,22 @@ export class ExecutionController {
   @Post('sites/:projectId/boq/decision') @Perm(P.boqApprove)
   boqDecide(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string, @Body() b: BoqDecisionDto) {
     return this.boq.decide(eid, u, projectId, b.approve, b.reason);
+  }
+  @Get('boq-templates') @Perm(P.boqPrepare)
+  templates(@Eid() eid: string) {
+    return this.boq.listTemplates(eid);
+  }
+  @Get('boq-templates/:id') @Perm(P.boqPrepare)
+  template(@Eid() eid: string, @Param('id') id: string) {
+    return this.boq.getTemplate(eid, id);
+  }
+  @Post('boq-templates') @Perm(P.boqPrepare)
+  templateCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: BoqTemplateDto) {
+    return this.boq.createTemplate(eid, u, b);
+  }
+  @Delete('boq-templates/:id') @Perm(P.boqPrepare)
+  templateDelete(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.boq.deleteTemplate(eid, u, id);
   }
   @Get('sites/:projectId/boq/changes') @Perm(...VIEW)
   async boqChanges(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string) {

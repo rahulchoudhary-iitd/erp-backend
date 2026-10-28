@@ -11,7 +11,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
 import { Project } from '../projects/projects.schemas';
 import { P, notSelf, seesBoqPrices, strip } from './exec-access';
-import { BoqKind, ExecBoq, ExecBoqChange, ExecFulfilment, ExecItem, ExecRequest, ExecSettings, ExecSiteStock, ExecWorkOrder } from './execution.schemas';
+import { BoqKind, ExecBoq, ExecBoqChange, ExecBoqTemplate, ExecFulfilment, ExecItem, ExecRequest, ExecSettings, ExecSiteStock, ExecWorkOrder } from './execution.schemas';
 
 export interface BoqLineIn {
   kind: BoqKind;
@@ -38,6 +38,7 @@ export class ExecBoqService {
   constructor(
     @InjectModel(ExecBoq.name) readonly boqs: Model<ExecBoq>,
     @InjectModel(ExecBoqChange.name) readonly changes: Model<ExecBoqChange>,
+    @InjectModel(ExecBoqTemplate.name) readonly templates: Model<ExecBoqTemplate>,
     @InjectModel(ExecSettings.name) private readonly settingsModel: Model<ExecSettings>,
     @InjectModel(ExecItem.name) private readonly items: Model<ExecItem>,
     @InjectModel(ExecSiteStock.name) private readonly siteStock: Model<ExecSiteStock>,
@@ -236,6 +237,57 @@ export class ExecBoqService {
     await this.notifications.notify(eid, [b.preparedBy], { type: `execution.boq_${b.status}`, title: `BOQ for ${b.projectName} ${approve ? 'approved' : 'sent back'}`, body: reason, link: `/execution/sites/${projectId}?tab=boq` });
     this.audit.record(actor, `execution.boq_${b.status}`, 'exec_boq', b._id, { project: b.projectName });
     return b;
+  }
+
+  // ---------------------------------------------------------------- templates
+
+  async listTemplates(eid: string) {
+    const rows = await this.templates.find({ enterpriseId: oid(eid) }).sort({ name: 1 }).lean();
+    return rows.map((t: any) => ({ id: String(t._id), name: t.name, description: t.description, lineCount: t.lines.length, totalAmount: t.totalAmount, sourceProjectName: t.sourceProjectName, updatedAt: t.updatedAt }));
+  }
+
+  /** A template's lines ready for the editor: catalog items that are gone or switched off are left out and reported. */
+  async getTemplate(eid: string, id: string) {
+    const t = await this.templates.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!t) throw new NotFoundException('Template not found');
+    const ids = t.lines.filter((l) => l.itemId).map((l) => l.itemId!);
+    const live = new Map((await this.items.find({ _id: { $in: ids }, enterpriseId: oid(eid), active: true }).select('name unit').lean()).map((i) => [String(i._id), i]));
+    const lines: any[] = [];
+    const skipped: string[] = [];
+    for (const l of t.lines) {
+      if (l.kind === 'material') {
+        const it = l.itemId ? live.get(String(l.itemId)) : undefined;
+        if (!it) { skipped.push(l.description); continue; }
+        lines.push({ kind: l.kind, itemId: String(it._id), description: it.name, unit: it.unit, qty: l.qty, rate: l.rate });
+      } else lines.push({ kind: l.kind, itemId: null, description: l.description, unit: l.unit, qty: l.qty, rate: l.rate });
+    }
+    return { id: String(t._id), name: t.name, description: t.description, lines, skipped };
+  }
+
+  /** Save lines (given, or copied from a site's BOQ) as a named template. */
+  async createTemplate(eid: string, actor: AuthUser, dto: { name: string; description?: string; projectId?: string; lines?: BoqLineIn[] }) {
+    let source: string | undefined;
+    let input = dto.lines;
+    if (dto.projectId) {
+      const b = await this.boqs.findOne({ enterpriseId: oid(eid), projectId: oid(dto.projectId) });
+      if (!b || !b.lines.length) throw new BadRequestException('That site has no BOQ lines to save');
+      input = b.lines.map((l) => ({ kind: l.kind, itemId: l.itemId ? String(l.itemId) : null, description: l.description, unit: l.unit, qty: l.qty, rate: l.rate }));
+      source = b.projectName;
+    }
+    if (!input?.length) throw new BadRequestException('A template needs at least one line');
+    const name = dto.name.trim();
+    if (await this.templates.exists({ enterpriseId: oid(eid), name }).collation({ locale: 'en', strength: 2 })) throw new ConflictException('A template with this name already exists');
+    const lines = await this.normalise(eid, input);
+    const t = await this.templates.create({ enterpriseId: oid(eid), name, description: dto.description?.trim(), lines, totalAmount: r2(lines.reduce((a, l) => a + l.amount, 0)), sourceProjectName: source, createdBy: oid(actor.sub), updatedBy: oid(actor.sub) });
+    this.audit.record(actor, 'execution.boq_template_created', 'exec_boq_template', t._id, { name, lines: lines.length });
+    return { id: String(t._id), name: t.name, lineCount: lines.length };
+  }
+
+  async deleteTemplate(eid: string, actor: AuthUser, id: string) {
+    const t = await this.templates.findOneAndDelete({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!t) throw new NotFoundException('Template not found');
+    this.audit.record(actor, 'execution.boq_template_deleted', 'exec_boq_template', t._id, { name: t.name });
+    return { ok: true };
   }
 
   // ---------------------------------------------------------------- changes

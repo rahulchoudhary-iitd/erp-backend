@@ -224,6 +224,14 @@ export class SaveBoqDto {
   @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => BoqLineDto) lines: BoqLineDto[];
   @IsOptional() @IsNumber() @Min(1) @Max(1000) flagPercent?: number | null;
 }
+export class BoqTemplateDto {
+  @IsString() @IsNotEmpty() name: string;
+  @IsOptional() @IsString() description?: string;
+  /** copy the lines from this site's BOQ (whatever its status) */
+  @IsOptional() @IsMongoId() projectId?: string;
+  /** or give the lines directly */
+  @IsOptional() @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => BoqLineDto) lines?: BoqLineDto[];
+}
 export class BoqDecisionDto {
   @IsBoolean() approve: boolean;
   @IsOptional() @IsString() reason?: string;

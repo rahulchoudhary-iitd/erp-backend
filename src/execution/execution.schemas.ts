@@ -388,6 +388,21 @@ export class ExecBoq {
 export const ExecBoqSchema = SchemaFactory.createForClass(ExecBoq);
 ExecBoqSchema.index({ enterpriseId: 1, projectId: 1 }, { unique: true });
 
+/** A reusable list of BOQ lines ("2BHK interior"), applied to a site's BOQ draft; quantities can be scaled when applying. */
+@Schema({ collection: 'exec_boq_templates', ...baseOptions })
+export class ExecBoqTemplate {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true, trim: true }) name: string;
+  @Prop({ trim: true }) description?: string;
+  @Prop({ type: [BoqLineSchema], default: [] }) lines: BoqLine[];
+  @Prop({ default: 0 }) totalAmount: number;
+  @Prop() sourceProjectName?: string;
+  @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
+  @Prop({ type: Types.ObjectId }) updatedBy?: Types.ObjectId;
+}
+export const ExecBoqTemplateSchema = SchemaFactory.createForClass(ExecBoqTemplate);
+ExecBoqTemplateSchema.index({ enterpriseId: 1, name: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
+
 @Schema({ _id: false })
 export class BoqChangeOp {
   @Prop({ enum: ['add', 'update', 'remove'], required: true }) op: 'add' | 'update' | 'remove';

@@ -8,7 +8,7 @@ import { ExecutionController } from './execution.controller';
 import { ExecBoqService } from './boq.service';
 import { ExecCostService } from './cost.service';
 import {
-  ExecBoq, ExecBoqChange, ExecBoqChangeSchema, ExecBoqSchema, ExecCostEntry, ExecCostEntrySchema, ExecFulfilment, ExecFulfilmentSchema, ExecItem, ExecItemSchema, ExecLoan, ExecLoanSchema, ExecPo, ExecPoSchema,
+  ExecBoq, ExecBoqChange, ExecBoqChangeSchema, ExecBoqSchema, ExecBoqTemplate, ExecBoqTemplateSchema, ExecCostEntry, ExecCostEntrySchema, ExecFulfilment, ExecFulfilmentSchema, ExecItem, ExecItemSchema, ExecLoan, ExecLoanSchema, ExecPo, ExecPoSchema,
   ExecPurchase, ExecPurchaseSchema, ExecRequest, ExecRequestSchema, ExecReturn, ExecReturnSchema, ExecSettings, ExecSettingsSchema, ExecSite, ExecSiteSchema, ExecSiteStock, ExecSiteStockSchema, ExecStore, ExecStoreSchema, ExecStoreStock, ExecStoreStockSchema,
   ExecStockTxn, ExecStockTxnSchema, ExecVendor, ExecVendorSchema, ExecWorkOrder, ExecWorkOrderSchema,
 } from './execution.schemas';
@@ -38,6 +38,7 @@ import { ExecRequestsService } from './requests.service';
       { name: ExecSettings.name, schema: ExecSettingsSchema },
       { name: ExecBoq.name, schema: ExecBoqSchema },
       { name: ExecBoqChange.name, schema: ExecBoqChangeSchema },
+      { name: ExecBoqTemplate.name, schema: ExecBoqTemplateSchema },
       { name: ExecCostEntry.name, schema: ExecCostEntrySchema },
       { name: ExecLoan.name, schema: ExecLoanSchema },
       { name: ExecPo.name, schema: ExecPoSchema },
