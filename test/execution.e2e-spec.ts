@@ -310,4 +310,17 @@ describe('site execution: BOQ, two-level approval, costing, loans, POs, work ord
     const { adminToken } = await h.createEnterprise('NoExec', ['projects'], 'admin@noexec.test');
     await h.api(adminToken).get('/execution/items').expect(403);
   });
+
+  it('an execution item is registered only once (import and by hand)', async () => {
+    const { adminToken } = await h.createEnterprise('Once Build', ['execution'], 'admin@oncebuild.test');
+    const a = h.api(adminToken);
+    expect((await a.post('/execution/items/import', { rows: [{ name: 'Cement 50kg', unit: 'bag', qty: 100, rate: 400 }, { name: 'cement  50KG ', unit: 'bag', qty: 50, rate: 400 }] }).expect(201)).body).toMatchObject({ created: 1, skipped: 1 });
+    expect((await a.post('/execution/items/import', { rows: [{ name: 'Cement 50kg', unit: 'bag', qty: 100, rate: 400 }] }).expect(201)).body).toMatchObject({ created: 0, skipped: 1 });
+    const items = (await a.get('/execution/items').expect(200)).body;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ name: 'Cement 50kg', storeQty: 100 });
+    await a.post('/execution/items', { name: 'CEMENT 50kg', unit: 'bag' }).expect(409);
+    const sand = (await a.post('/execution/items', { name: 'River sand', unit: 'cft' }).expect(201)).body;
+    await a.patch(`/execution/items/${sand._id ?? sand.id}`, { name: 'cement 50kg' }).expect(409);
+  });
 });

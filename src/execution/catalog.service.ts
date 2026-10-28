@@ -9,7 +9,10 @@ import { r2, r4 } from '../common/utils/num';
 import { AuditService } from '../audit/audit.service';
 import { UsersService } from '../org/users.service';
 import { Project } from '../projects/projects.schemas';
+import { itemKey } from '../inventory/catalog.service';
 import { ExecItem, ExecSite, ExecSiteStock, ExecStockTxn, ExecVendor } from './execution.schemas';
+
+const tidy = (name: string) => name.trim().replace(/\s+/g, ' ');
 
 /** What a stock change is for - written to the transaction trail next to the change itself. */
 export interface TxnCtx {
@@ -115,7 +118,15 @@ export class ExecCatalogService {
     return q.lowOnly ? out.filter((i) => i.low) : out;
   }
 
+  /** An item is registered once: the same name, ignoring capitals and spaces, is refused. */
+  private async assertNewName(eid: string, name: string, exceptId?: string) {
+    const clash = (await this.items.find({ enterpriseId: oid(eid), ...(exceptId ? { _id: { $ne: oid(exceptId) } } : {}) }).select('name').lean()).find((i) => itemKey(i.name) === itemKey(name));
+    if (clash) throw new ConflictException(`"${clash.name}" is already an item - an item can be registered only once`);
+  }
+
   async createItem(eid: string, actor: AuthUser, dto: { name: string; unit: string; group?: string; storeQty?: number; openingRate?: number; reorderLevel?: number }) {
+    await this.assertNewName(eid, dto.name);
+    dto = { ...dto, name: tidy(dto.name) };
     try {
       const qty = dto.storeQty ?? 0, rate = dto.openingRate ?? 0;
       const it = await this.items.create({ enterpriseId: oid(eid), name: dto.name, unit: dto.unit, group: dto.group, storeQty: qty, storeValue: r2(qty * rate), reorderLevel: dto.reorderLevel ?? null });
@@ -129,7 +140,8 @@ export class ExecCatalogService {
   }
 
   async updateItem(eid: string, actor: AuthUser, id: string, dto: { name?: string; unit?: string; group?: string; reorderLevel?: number | null; active?: boolean }) {
-    const patch = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined));
+    const patch: any = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined));
+    if (patch.name !== undefined) { await this.assertNewName(eid, patch.name, id); patch.name = tidy(patch.name); }
     const it = await this.items.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, patch, { new: true });
     if (!it) throw new NotFoundException('Item not found');
     this.audit.record(actor, 'execution.item_updated', 'exec_item', it._id);
@@ -140,11 +152,14 @@ export class ExecCatalogService {
   async importItems(eid: string, actor: AuthUser, rows: Array<{ name: string; unit: string; group?: string; qty?: number; rate?: number }>) {
     let created = 0;
     let skipped = 0;
+    // items already registered and rows seen earlier in the sheet are skipped (and never get stock added)
+    const known = new Set((await this.items.find({ enterpriseId: oid(eid) }).select('name').lean()).map((i) => itemKey(i.name)));
     for (const r of rows) {
-      const exists = await this.items.exists({ enterpriseId: oid(eid), name: r.name.trim() });
-      if (exists || !r.name.trim() || !r.unit?.trim()) { skipped++; continue; }
+      const key = r.name ? itemKey(r.name) : '';
+      if (!key || !r.unit?.trim() || known.has(key)) { skipped++; continue; }
+      known.add(key);
       const qty = Math.max(0, r.qty ?? 0), rate = Math.max(0, r.rate ?? 0);
-      const it = await this.items.create({ enterpriseId: oid(eid), name: r.name.trim(), unit: r.unit.trim(), group: r.group?.trim(), storeQty: qty, storeValue: r2(qty * rate) });
+      const it = await this.items.create({ enterpriseId: oid(eid), name: tidy(r.name), unit: r.unit.trim(), group: r.group?.trim(), storeQty: qty, storeValue: r2(qty * rate) });
       if (it.storeQty > 0) await this.trail(eid, 'store', it._id, null, it.storeQty, it.storeQty, { type: 'opening', actor, note: 'Opening stock (import)' }, undefined, { unitCost: rate, valueDelta: r2(qty * rate) });
       created++;
     }

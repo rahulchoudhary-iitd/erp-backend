@@ -10,6 +10,11 @@ import { AuditService } from '../audit/audit.service';
 import { Bom, InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, StockBalance, StockLocation, Movement } from './inventory.schemas';
 import { StockEngine } from './stock.engine';
 
+/** "  Teak   wood " and "teak wood" are the same item: names are compared trimmed, with single spaces, ignoring case */
+export const itemKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+const tidy = (name: string) => name.trim().replace(/\s+/g, ' ');
+const sameName = (name: string) => new RegExp(`^\\s*${tidy(name).split(' ').map(escapeRegex).join('\\s+')}\\s*$`, 'i');
+
 @Injectable()
 export class CatalogService {
   constructor(
@@ -87,10 +92,24 @@ export class CatalogService {
     return { ok: true };
   }
 
+  /** An item is registered once per enterprise: the same name (any category) or the same SKU is refused. */
+  private async assertUnique(eid: string, name: string | undefined, sku: string | undefined, exceptId?: string) {
+    const not = exceptId ? { _id: { $ne: oid(exceptId) } } : {};
+    if (name !== undefined) {
+      const clash = await this.items.findOne({ enterpriseId: oid(eid), name: sameName(name), ...not }).select('name categoryId').lean();
+      if (clash) {
+        const cat = await this.categories.findById(clash.categoryId).select('name').lean();
+        throw new ConflictException(`"${clash.name}" is already in the catalog${cat ? ` (${cat.name})` : ''} - an item can be registered only once. Change its stock with a stock adjustment.`);
+      }
+    }
+    if (sku?.trim() && (await this.items.exists({ enterpriseId: oid(eid), sku: sku.trim(), ...not }))) throw new ConflictException(`SKU ${sku.trim()} is already used by another item`);
+  }
+
   async createItem(eid: string, actor: AuthUser, dto: any) {
     const cat = await this.categories.findOne({ _id: oid(dto.categoryId), enterpriseId: oid(eid) });
     if (!cat) throw new BadRequestException('Unknown category');
-    const item = await this.items.create({ ...dto, enterpriseId: oid(eid), groupId: cat.groupId, categoryId: cat._id, createdBy: oid(actor.sub) });
+    await this.assertUnique(eid, dto.name, dto.sku);
+    const item = await this.items.create({ ...dto, name: tidy(dto.name), enterpriseId: oid(eid), groupId: cat.groupId, categoryId: cat._id, createdBy: oid(actor.sub) });
     if (dto.openingQty > 0) await this.opening(eid, actor, item._id, dto.openingLocationId, dto.openingQty, dto.openingUnitCost ?? 0);
     this.audit.record(actor, 'inventory.item_created', 'item', item._id, { name: item.name });
     return item;
@@ -98,6 +117,8 @@ export class CatalogService {
 
   async updateItem(eid: string, actor: AuthUser, id: string, dto: any) {
     const patch: any = { ...dto };
+    await this.assertUnique(eid, dto.name, dto.sku, id);
+    if (dto.name !== undefined) patch.name = tidy(dto.name);
     if (dto.categoryId) {
       const cat = await this.categories.findOne({ _id: oid(dto.categoryId), enterpriseId: oid(eid) });
       if (!cat) throw new BadRequestException('Unknown category');
@@ -192,27 +213,32 @@ export class CatalogService {
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');
     const errors: Array<{ row: number; error: string }> = [];
     let created = 0;
-    let updated = 0;
+    const updated = 0; // kept in the response for older clients: existing items are no longer touched by an import
     let openings = 0;
     const locCache = new Map<string, Types.ObjectId>();
     const def = await this.defaultLocation(eid);
+    // every item already in the catalog, and every item seen earlier in this file
+    const known = new Map((await this.items.find({ enterpriseId: oid(eid) }).select('name sku').lean()).map((i) => [itemKey(i.name), i.name]));
+    const skus = new Set((await this.items.find({ enterpriseId: oid(eid), sku: { $type: 'string' } }).select('sku').lean()).map((i) => i.sku!.trim()));
+    const inFile = new Map<string, number>();
+    const skuInFile = new Map<string, number>();
     for (const [idx, r] of rows.entries()) {
       try {
         if (!r.group?.trim() || !r.category?.trim() || !r.name?.trim() || !r.unit?.trim()) throw new Error('group, category, name and unit are required');
+        const key = itemKey(r.name);
+        if (inFile.has(key)) throw new Error(`Same item as row ${inFile.get(key)! + 2} of the sheet - an item can be listed only once`); // +2: 1-based and the header row
+        if (known.has(key)) throw new Error(`"${known.get(key)}" is already in the catalog - not imported again (change its stock with a stock adjustment)`);
+        const sku = r.sku?.trim();
+        if (sku && skuInFile.has(sku)) throw new Error(`SKU ${sku} is also on row ${skuInFile.get(sku)! + 2} of the sheet`);
+        if (sku && skus.has(sku)) throw new Error(`SKU ${sku} is already used by another item`);
+        inFile.set(key, idx);
+        if (sku) skuInFile.set(sku, idx);
         const g = await this.groups.findOneAndUpdate({ enterpriseId: oid(eid), name: r.group.trim() }, { $setOnInsert: { enterpriseId: oid(eid), name: r.group.trim() } }, { upsert: true, new: true });
         const c = await this.categories.findOneAndUpdate({ enterpriseId: oid(eid), groupId: g._id, name: r.category.trim() }, { $setOnInsert: { enterpriseId: oid(eid), groupId: g._id, name: r.category.trim() } }, { upsert: true, new: true });
-        const existing = await this.items.findOne({ enterpriseId: oid(eid), categoryId: c._id, name: r.name.trim() });
-        let item: any = existing;
-        if (existing) {
-          existing.unit = r.unit.trim();
-          if (r.sku) existing.sku = r.sku.trim();
-          if (r.reorderLevel !== undefined && r.reorderLevel !== null && !isNaN(Number(r.reorderLevel))) existing.reorderLevel = Number(r.reorderLevel);
-          await existing.save();
-          updated++;
-        } else {
-          item = await this.items.create({ enterpriseId: oid(eid), groupId: g._id, categoryId: c._id, name: r.name.trim(), unit: r.unit.trim(), sku: r.sku?.trim() || undefined, reorderLevel: r.reorderLevel ?? null, createdBy: oid(actor.sub) });
-          created++;
-        }
+        const item = await this.items.create({ enterpriseId: oid(eid), groupId: g._id, categoryId: c._id, name: tidy(r.name), unit: r.unit.trim(), sku: sku || undefined, reorderLevel: r.reorderLevel ?? null, createdBy: oid(actor.sub) });
+        created++;
+        known.set(key, item.name);
+        if (sku) skus.add(sku);
         if (r.openingQty && Number(r.openingQty) > 0) {
           let locId = def._id;
           if (r.location?.trim()) {
