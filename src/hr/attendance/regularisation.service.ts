@@ -6,6 +6,7 @@ import { eq, oid } from '../../common/db/objectid';
 import { todayIn } from '../../common/utils/dates';
 import { historyEntry } from '../../common/history';
 import { AuditService } from '../../audit/audit.service';
+import { UsersService } from '../../org/users.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { User } from '../../org/org.schemas';
 import { Punch, Regularisation } from './attendance.schemas';
@@ -28,6 +29,7 @@ export class RegularisationService {
     private readonly cal: WorkCalendarService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
+    private readonly usersSvc: UsersService,
   ) {}
 
   async create(eid: string, actor: AuthUser, dto: CreateRegularisation) {
@@ -38,11 +40,12 @@ export class RegularisationService {
     if (await this.regs.exists({ enterpriseId: oid(eid), userId: oid(actor.sub), date: dto.date, status: 'pending' })) {
       throw new ConflictException('You already have a pending request for this date');
     }
+    // it goes to the person you report to - without one nobody would act on it
+    await this.usersSvc.requireManager(eid, actor.sub, 'a regularisation request');
     const me = await this.users.findById(oid(actor.sub)).select('managerId name').lean();
     const r = await this.regs.create({ ...dto, enterpriseId: oid(eid), userId: oid(actor.sub), approverId: me?.managerId ?? null, status: 'pending', history: [historyEntry(actor, 'created', `Asked to regularise ${dto.date} (${dto.type === 'both' ? 'arrival and departure' : dto.type === 'in' ? 'arrival' : 'departure'})`, dto.reason, { inTime: dto.inTime, outTime: dto.outTime })] });
     const note = { type: 'attendance.regularisation_requested', title: `${actor.name} requested attendance regularisation`, body: `${dto.date} · ${dto.type} · ${dto.reason}`, link: '/attendance/regularisation' };
-    if (me?.managerId) await this.notifications.notify(eid, [me.managerId], note);
-    else await this.notifications.notifyPermission(eid, 'attendance.approve', note, actor.sub);
+    await this.notifications.notify(eid, [me!.managerId], note);
     return r;
   }
 

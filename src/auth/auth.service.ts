@@ -216,7 +216,10 @@ export class AuthService {
       this.enterprises.findById(actor.eid).lean(),
     ]);
     if (!user || !ent) throw new UnauthorizedException();
-    const role = await this.roles.findById(user.roleId).lean();
+    const [role, manager] = await Promise.all([
+      this.roles.findById(user.roleId).lean(),
+      user.managerId ? this.users.findById(user.managerId).select('name designation email status').lean() : null,
+    ]);
     const modules = resolveModules(ent.enabledModules);
     const perms = actor.permissions;
     const nav = modules
@@ -231,6 +234,8 @@ export class AuthService {
         designation: user.designation,
         departmentId: user.departmentId ? String(user.departmentId) : null,
         managerId: user.managerId ? String(user.managerId) : null,
+        // who this person reports to (approves their leave and regularisation)
+        manager: manager ? { id: String(manager._id), name: manager.name, designation: manager.designation ?? null, email: manager.email, active: manager.status !== 'disabled' } : null,
         role: role ? { id: String(role._id), name: role.name, isSystem: role.isSystem } : null,
       },
       enterprise: { id: String(ent._id), name: ent.name, slug: ent.slug, branding: cleanBranding(ent.branding), settings: ent.settings },

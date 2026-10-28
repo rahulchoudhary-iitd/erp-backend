@@ -154,6 +154,23 @@ export class UsersService {
     return new Map(rows.map((r) => [String(r._id), { id: String(r._id), name: r.name }]));
   }
 
+  /**
+   * The person `userId` reports to, who has to act on their leave and regularisation requests. Throws a clear error when
+   * nobody is set (or that person can no longer sign in), instead of letting the request land with nobody.
+   */
+  async requireManager(eid: string, userId: string, what: string) {
+    const me = await this.users.findOne({ _id: oid(userId), enterpriseId: oid(eid) }).select('managerId').lean();
+    if (!me?.managerId) throw new BadRequestException(`You cannot raise ${what} yet: nobody is set as the person you report to. Ask HR or an administrator to set your "Reports to".`);
+    const m = await this.users.findOne({ _id: me.managerId, enterpriseId: oid(eid) }).select('name status').lean();
+    if (!m || m.status === 'disabled') throw new BadRequestException(`You cannot raise ${what} yet: the person you report to${m ? ` (${m.name})` : ''} is no longer active. Ask HR or an administrator to update your "Reports to".`);
+    return { id: m._id, name: m.name };
+  }
+
+  /** Whether this person exists in the enterprise and can still sign in. */
+  async isActive(eid: string, userId: Types.ObjectId | string) {
+    return !!(await this.users.exists({ _id: oid(userId), enterpriseId: oid(eid), status: { $ne: 'disabled' } }));
+  }
+
   /** Everyone below `userId` in the reporting tree (direct reports first). */
   async reportIds(eid: string, userId: string, indirect = true): Promise<string[]> {
     const everyone = await this.users.find({ enterpriseId: oid(eid), managerId: { $ne: null } }).select('managerId').lean();

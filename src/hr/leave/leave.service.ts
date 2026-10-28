@@ -88,7 +88,7 @@ export class LeaveService {
       const b = await this.ensureBalance(eid, oid(userId), t as any, year);
       const total = b.allocated + b.carriedForward + b.adjustment;
       out.push({
-        leaveTypeId: String(t._id), name: t.name, code: t.code, color: t.color, paid: t.paid, unlimited: t.unlimited,
+        leaveTypeId: String(t._id), name: t.name, code: t.code, color: t.color, paid: t.paid, unlimited: t.unlimited, requiresApproval: t.requiresApproval,
         allocated: b.allocated, carriedForward: b.carriedForward, adjustment: b.adjustment, used: b.used, pending: b.pending,
         available: t.unlimited ? null : r2(total - b.used - b.pending),
       });
@@ -133,6 +133,8 @@ export class LeaveService {
     if (dto.halfDay && !type.allowHalfDay) throw new BadRequestException(`${type.name} cannot be taken as a half day`);
     const user = await this.users.findById(oid(actor.sub));
     if (!user) throw new NotFoundException();
+    // leave that needs approval goes to the person you report to - without one nobody would ever see it
+    if (type.requiresApproval) await this.usersSvc.requireManager(eid, actor.sub, 'a leave request');
 
     const tz = await this.cal.timezone(eid);
     const today = todayIn(tz);

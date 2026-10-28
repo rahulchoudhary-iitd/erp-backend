@@ -92,6 +92,9 @@ export class ExecRequestsService {
     if (!project) throw new NotFoundException('Project not found');
     const site = await this.catalog.siteFor(eid, project._id);
     if (!site?.supervisorId || !eq(site.supervisorId, actor.sub)) throw new ForbiddenException('Only the site supervisor of this project can raise material requests');
+    // level 1 is the site's project manager - without one the request would wait for nobody
+    if (!site.managerId) throw new BadRequestException(`${project.name} has no project manager assigned, so nobody can approve its requests. Ask an administrator to assign one in Sites & stock.`);
+    if (!(await this.users.isActive(eid, site.managerId))) throw new BadRequestException(`The project manager of ${project.name} is no longer active. Ask an administrator to assign a new one in Sites & stock.`);
     const ids = dto.lines.map((l) => l.itemId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each item can appear only once per request');
     const items = await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid), active: true }).lean();

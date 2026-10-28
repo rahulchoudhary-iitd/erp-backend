@@ -60,6 +60,23 @@ describe('attendance, eSSL push, regularisation and leave (e2e)', () => {
     expect(dayOf(month, wed).status).toBe('missing_punch');
     expect(dayOf(month, addDays(mon, 6)).status).toBe('weekly_off'); // Sunday
 
+    // --- requests that go to the person you report to are refused until someone (active) is set
+    expect((await asha.get('/me/bootstrap').expect(200)).body.user.manager).toBeNull();
+    const noBoss = await asha.post('/attendance/regularisations', { date: wed, type: 'in', inTime: '09:30', reason: 'Forgot to punch in' }).expect(400);
+    expect(noBoss.body.message).toMatch(/Reports to/);
+    const balNow = (await asha.get(`/leave/balances?year=${y}`).expect(200)).body as any[];
+    expect(balNow.find((b) => b.code === 'CL').requiresApproval).toBe(true);
+    await asha.post('/leave/requests', { leaveTypeId: balNow.find((b) => b.code === 'CL').leaveTypeId, startDate: thu, endDate: thu, reason: 'x' }).expect(400);
+    const bossRole = (await admin.post('/roles', { name: 'Lead', permissions: [] }).expect(201)).body;
+    const boss = (await admin.post('/users', { name: 'Ravi Lead', email: 'ravi@punch.test', roleId: bossRole._id ?? bossRole.id, designation: 'Team lead' }).expect(201)).body.user;
+    await admin.patch(`/users/${ashaId}`, { managerId: boss.id ?? boss._id }).expect(200);
+    await admin.patch(`/users/${boss.id ?? boss._id}`, { status: 'disabled' }).expect(200);
+    const inactive = await asha.post('/attendance/regularisations', { date: wed, type: 'in', inTime: '09:30', reason: 'Forgot to punch in' }).expect(400);
+    expect(inactive.body.message).toMatch(/no longer active/);
+    const adminId = (await admin.get('/me/bootstrap').expect(200)).body.user.id;
+    await admin.patch(`/users/${ashaId}`, { managerId: adminId }).expect(200);
+    expect((await asha.get('/me/bootstrap').expect(200)).body.user.manager).toMatchObject({ id: adminId, active: true });
+
     // --- regularisation: employee asks, a person with approve rights decides; nobody approves their own
     const reg = await asha.post('/attendance/regularisations', { date: wed, type: 'in', inTime: '09:30', reason: 'Forgot to punch in' }).expect(201);
     await asha.post(`/attendance/regularisations/${reg.body._id ?? reg.body.id}/approve`, {}).expect(403);
