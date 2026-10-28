@@ -166,7 +166,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     // the studio template comes with the default status tracker, installed and linked automatically
     const trackers = (await a.get('/project-setup/tracker-templates').expect(200)).body;
     expect(trackers).toHaveLength(1);
-    expect(trackers[0].name).toBe('Studio status tracker');
+    expect(trackers[0].name).toBe('Studio tracker v2 (28-10)');
     expect(trackers[0].statusOptions).toEqual(expect.arrayContaining(['Presentation', 'Design', 'Drawing', 'Selection', 'Procurement', 'Execution', 'QC']));
     expect(String(t.trackerTemplateId)).toBe(String(trackers[0]._id ?? trackers[0].id));
     await a.post('/project-setup/tracker-library/studio-status-tracker/install').expect(409);

@@ -1,6 +1,6 @@
 {
  "key": "studio-status-tracker",
- "name": "Studio status tracker",
+ "name": "Studio tracker v2 (28-10)",
  "description": "Architecture and interior-design tracker: each row has its own stages (e.g. Design, Drawing, Selection, Procurement, Execution), selection toggles checked one by one, client shared and approval dates, and view counts for 3D. Everything can be changed per template and per project.",
  "statusOptions": [
   "Presentation",
