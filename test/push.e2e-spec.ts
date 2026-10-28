@@ -119,5 +119,20 @@ describe('notification preferences and Web Push (e2e)', () => {
     await ana.api.post(`/chat/conversations/${dm.id}/messages`, { text: 'two' }).expect(201);
     await settle();
     expect(pushes.map((p) => p.endpoint)).toEqual(['https://push.example.com/shared-pc']); // the dead laptop was removed
+
+    // a browser whose registration changed replaces its old one, so only live registrations are pushed to
+    await ben.api.post('/notifications/push-subscriptions', { ...sub('shared-pc-2'), replaces: 'https://push.example.com/shared-pc' }).expect(201);
+    clear();
+    await ana.api.post(`/chat/conversations/${dm.id}/messages`, { text: 'three' }).expect(201);
+    await settle();
+    expect(pushes.map((p) => p.endpoint)).toEqual(['https://push.example.com/shared-pc-2']);
+
+    // the settings test pushes to exactly this browser and reports the answer
+    clear();
+    expect((await ben.api.post('/notifications/push-test', { endpoint: 'https://push.example.com/shared-pc-2' }).expect(201)).body).toMatchObject({ result: 'sent' });
+    expect(pushes).toEqual([expect.objectContaining({ endpoint: 'https://push.example.com/shared-pc-2', payload: expect.objectContaining({ tag: 'push-test' }) })]);
+    expect((await ana.api.post('/notifications/push-test', { endpoint: 'https://push.example.com/shared-pc-2' }).expect(201)).body.result).toBe('not_registered'); // not Ana's browser
+    dead.add('https://push.example.com/shared-pc-2');
+    expect((await ben.api.post('/notifications/push-test', { endpoint: 'https://push.example.com/shared-pc-2' }).expect(201)).body.result).toBe('gone');
   });
 });

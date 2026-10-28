@@ -52,10 +52,31 @@ export class WebPushService {
     return !!this.sender;
   }
 
-  async subscribe(eid: string, userId: string, sub: { endpoint: string; keys: { p256dh: string; auth: string } }, userAgent?: string) {
+  async subscribe(eid: string, userId: string, sub: { endpoint: string; keys: { p256dh: string; auth: string } }, userAgent?: string, replaces?: string) {
     // the same browser signing in as someone else takes the subscription over
     await this.subs.updateOne({ endpoint: sub.endpoint }, { $set: { enterpriseId: oid(eid), userId: oid(userId), keys: sub.keys, userAgent } }, { upsert: true });
+    // this browser's previous registration is dead once it has a new one
+    if (replaces && replaces !== sub.endpoint) await this.subs.deleteOne({ endpoint: replaces, enterpriseId: oid(eid) });
     return { ok: true };
+  }
+
+  /** Push straight to one of my browsers and report what its push service answered (Notification settings' test). */
+  async test(eid: string, userId: string, endpoint: string, delaySeconds = 0) {
+    const s = await this.subs.findOne({ endpoint, userId: oid(userId), enterpriseId: oid(eid) }).lean();
+    if (!s) return { result: 'not_registered' as const, message: 'This browser is not registered for push - turn alerts off and on again' };
+    if (!this.sender) return { result: 'off' as const, message: 'Push is not set up on the server' };
+    if (delaySeconds) await new Promise((r) => setTimeout(r, delaySeconds * 1000));
+    try {
+      const res = await this.sender({ endpoint: s.endpoint, keys: s.keys }, JSON.stringify({ title: 'Test notification', body: 'Alerts reach this browser, even with the app closed.', url: '/?push-test=1', tag: 'push-test' }));
+      if (res === 'gone') {
+        await this.subs.deleteOne({ endpoint });
+        return { result: 'gone' as const, message: 'The browser no longer accepts this registration - reload the page to register again' };
+      }
+      await this.subs.updateOne({ _id: s._id }, { $set: { lastSentAt: new Date() } });
+      return { result: 'sent' as const, message: `Accepted by ${new URL(s.endpoint).host}` };
+    } catch (e: any) {
+      return { result: 'error' as const, message: e?.message ?? String(e) };
+    }
   }
   async unsubscribe(userId: string, endpoint: string) {
     await this.subs.deleteOne({ endpoint, userId: oid(userId) });

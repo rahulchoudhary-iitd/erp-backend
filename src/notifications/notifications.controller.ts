@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid } from '../common/decorators';
-import { PrefsDto, PushSubscriptionDto } from './notifications.dto';
+import { PrefsDto, PushSubscriptionDto, PushTestDto } from './notifications.dto';
 import { WebPushService } from './push.service';
 import { NotificationsService } from './notifications.service';
 
@@ -22,7 +22,12 @@ export class NotificationsController {
   /** this browser agreed to Web Push */
   @Post('push-subscriptions')
   subscribe(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: PushSubscriptionDto, @Req() req: any) {
-    return this.push.subscribe(eid, u.sub, { endpoint: b.endpoint, keys: b.keys }, String(req.headers['user-agent'] ?? '').slice(0, 300));
+    return this.push.subscribe(eid, u.sub, { endpoint: b.endpoint, keys: b.keys }, String(req.headers['user-agent'] ?? '').slice(0, 300), b.replaces);
+  }
+  /** send a test push to this browser (optionally after a few seconds) and report the push service's answer */
+  @Post('push-test')
+  pushTest(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: PushTestDto) {
+    return this.push.test(eid, u.sub, b.endpoint, b.delaySeconds ?? 0);
   }
   /** signing out (or turning alerts off) stops pushes to this browser */
   @Delete('push-subscriptions')
