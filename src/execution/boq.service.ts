@@ -386,6 +386,35 @@ export class ExecBoqService {
     return c;
   }
 
+  /** Change requests of all sites (or only the given ones), newest first, with the number waiting for a decision. */
+  async listAllChanges(eid: string, actor: AuthUser, q: { projectId?: string; status?: string; q?: string; from?: string; to?: string; page?: number; limit?: number }, onlyProjects?: Types.ObjectId[]) {
+    const base: any = { enterpriseId: oid(eid) };
+    if (onlyProjects) base.projectId = { $in: onlyProjects };
+    if (q.projectId) base.projectId = onlyProjects && !onlyProjects.some((p) => eq(p, q.projectId!)) ? { $in: [] } : oid(q.projectId);
+    const filter: any = { ...base };
+    if (q.status) filter.status = q.status;
+    if (q.from || q.to) filter.createdAt = { ...(q.from ? { $gte: new Date(`${q.from}T00:00:00.000Z`) } : {}), ...(q.to ? { $lte: new Date(`${q.to}T23:59:59.999Z`) } : {}) };
+    const text = q.q?.trim();
+    if (text) {
+      const rx = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const n = /^#?\d+$/.test(text) ? Number(text.replace('#', '')) : null;
+      filter.$or = [{ projectName: rx }, { reason: rx }, { 'ops.description': rx }, ...(n !== null ? [{ number: n }] : [])];
+    }
+    const page = q.page ?? 1, limit = Math.min(q.limit ?? 25, 100);
+    const [rows, total, pending] = await Promise.all([
+      this.changes.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      this.changes.countDocuments(filter),
+      this.changes.countDocuments({ ...base, status: 'pending' }),
+    ]);
+    const people = await this.users.refs(rows.flatMap((r) => [r.requestedBy, r.decidedBy]));
+    const prices = seesBoqPrices(actor);
+    const items = rows.map((r: any) => {
+      const row = { ...r, id: String(r._id), _id: undefined, requestedByName: people.get(String(r.requestedBy))?.name ?? null, decidedByName: r.decidedBy ? people.get(String(r.decidedBy))?.name ?? null : null };
+      return prices ? row : strip({ ...row, ops: r.ops.map((o: any) => strip({ ...o, before: o.before ? strip(o.before, ['rate', 'amount']) : null }, ['rate', 'amount'])) }, ['amountDelta']);
+    });
+    return { items, total, page, limit, pending };
+  }
+
   async listChanges(eid: string, actor: AuthUser, projectId: string) {
     const rows = await this.changes.find({ enterpriseId: oid(eid), projectId: oid(projectId) }).sort({ createdAt: -1 }).limit(200).lean();
     const people = await this.users.refs(rows.flatMap((r) => [r.requestedBy, r.decidedBy]));

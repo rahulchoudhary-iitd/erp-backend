@@ -332,6 +332,15 @@ export class WoProgressDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => GrnLineDto) lines: GrnLineDto[];
   @IsOptional() @IsString() note?: string;
 }
+export class BoqChangesQuery {
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsIn(['pending', 'approved', 'rejected', 'cancelled']) status?: string;
+  @IsOptional() @IsString() q?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) from?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) to?: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
+}
 export class WoQuery {
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsString() status?: string;

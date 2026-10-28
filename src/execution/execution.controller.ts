@@ -11,7 +11,7 @@ import { P, seesCosts, strip } from './exec-access';
 import {
   AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, EligibleQuery, StoreDto, BoqChangeDto, BoqDecisionDto, CostQuery, CreateExecRequestDto, CreatePoDto, CreateReturnDto, DecideDto, DecisionDto, ExecItemDto, ExecSettingsDto,
   ExecVendorDto, GrnDto, ImportExecItemsDto, InvoiceDto, LoanDecisionDto, LoanQtyDto, LoanQuery, PmDecisionDto, PoQuery, ProjectReportQuery, PurchaseQuery, QuoteDto, RangeQuery, ReasonDto, ReceiveDto,
-  ReceiveReturnDto, ReqQuery, SaveBoqDto, BoqTemplateDto, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
+  ReceiveReturnDto, ReqQuery, SaveBoqDto, BoqTemplateDto, BoqChangesQuery, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
 } from './execution.dto';
 import { ExecAnalysisService } from './analysis.service';
 import { ExecInsightsService } from './insights.service';
@@ -189,6 +189,11 @@ export class ExecutionController {
   @Delete('boq-templates/:id') @Perm(P.boqPrepare)
   templateDelete(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.boq.deleteTemplate(eid, u, id);
+  }
+  /** Change requests across sites: people who see every site get all of them, the others those of their own sites. */
+  @Get('boq-changes') @Perm(...VIEW)
+  async boqChangesAll(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: BoqChangesQuery) {
+    return this.boq.listAllChanges(eid, u, q, this.scope.seesAllSites(u) ? undefined : (await this.scope.scope(eid, u)).projects);
   }
   @Get('sites/:projectId/boq/changes') @Perm(...VIEW)
   async boqChanges(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('projectId') projectId: string) {
