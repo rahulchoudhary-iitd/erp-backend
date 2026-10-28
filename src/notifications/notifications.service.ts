@@ -8,6 +8,9 @@ import { Notification } from './notification.schema';
 import { Role, User } from '../org/org.schemas';
 import { MODULE_MAP } from '../platform/modules.catalog';
 import { RealtimeService } from '../realtime/realtime.service';
+import { CATEGORIES, categoryLabel, categoryOf } from './categories';
+import { NotificationPrefs } from './prefs.schema';
+import { WebPushService } from './push.service';
 
 export interface NotifyInput {
   type: string;
@@ -24,9 +27,43 @@ export class NotificationsService {
     @InjectModel(Notification.name) private readonly model: Model<Notification>,
     @InjectModel(User.name) private readonly users: Model<User>,
     @InjectModel(Role.name) private readonly roles: Model<Role>,
+    @InjectModel(NotificationPrefs.name) private readonly prefs: Model<NotificationPrefs>,
     private readonly mail: MailService,
     private readonly realtime: RealtimeService,
+    private readonly push: WebPushService,
   ) {}
+
+  // ---------------------------------------------------------------- preferences
+
+  /** Per person and area, whether a channel is on (alerts default on; e-mail defaults to what the system sends). */
+  async channelsFor(userIds: string[], category: string) {
+    const rows = await this.prefs.find({ userId: { $in: userIds.map(oid) } }).select('userId channels').lean();
+    const by = new Map(rows.map((r) => [String(r.userId), r.channels?.[category] ?? {}]));
+    return (userId: string) => ({ push: by.get(userId)?.push !== false, email: by.get(userId)?.email !== false });
+  }
+
+  async getPrefs(eid: string, userId: string, modules: Set<string>) {
+    const row = await this.prefs.findOne({ userId: oid(userId) }).lean();
+    return {
+      push: { available: this.push.enabled, publicKey: this.push.publicKey || null },
+      categories: CATEGORIES.filter((c) => !c.module || modules.has(c.module)).map((c) => ({
+        key: c.key, label: c.label, description: c.description,
+        push: row?.channels?.[c.key]?.push !== false, email: row?.channels?.[c.key]?.email !== false,
+      })),
+    };
+  }
+
+  async savePrefs(eid: string, userId: string, modules: Set<string>, channels: Record<string, { push?: boolean; email?: boolean }>) {
+    const allowed = new Set(CATEGORIES.map((c) => c.key));
+    const set: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(channels ?? {})) {
+      if (!allowed.has(k)) continue;
+      if (typeof v?.push === 'boolean') set[`channels.${k}.push`] = v.push;
+      if (typeof v?.email === 'boolean') set[`channels.${k}.email`] = v.email;
+    }
+    await this.prefs.updateOne({ userId: oid(userId) }, { $set: { enterpriseId: oid(eid), ...set } }, { upsert: true });
+    return this.getPrefs(eid, userId, modules);
+  }
 
   async notify(eid: string | Types.ObjectId, userIds: Array<string | Types.ObjectId | null | undefined>, n: NotifyInput) {
     const ids = [...new Set(userIds.filter(Boolean).map(String))];
@@ -34,10 +71,21 @@ export class NotificationsService {
     await this.model.insertMany(
       ids.map((u) => ({ enterpriseId: oid(eid), userId: oid(u), type: n.type, title: n.title, body: n.body, link: n.link })),
     );
-    // open tabs update the bell straight away (and may show the browser notification)
-    this.realtime.toUsers(eid, ids, { type: 'notification', notification: { type: n.type, title: n.title, body: n.body ?? null, link: n.link ?? null } });
-    if (n.email) {
-      const people = await this.users.find({ _id: { $in: ids.map(oid) }, status: 'active' }).select('email').lean();
+    const category = categoryOf(n.type);
+    const on = await this.channelsFor(ids, category);
+    const alerted = ids.filter((u) => on(u).push);
+    const quiet = ids.filter((u) => !on(u).push);
+    // open tabs update the bell straight away; "alert" says whether this person wants a desktop alert for the area
+    const note = { type: n.type, title: n.title, body: n.body ?? null, link: n.link ?? null, category };
+    this.realtime.toUsers(eid, alerted, { type: 'notification', alert: true, notification: note });
+    this.realtime.toUsers(eid, quiet, { type: 'notification', alert: false, notification: note });
+    // Web Push reaches browsers with no tab open; the service worker stays quiet while the app is in focus.
+    // A mention shares its chat's tag, so it replaces the chat message alert instead of adding a second one.
+    const chatLink = n.link?.match(/^\/chat\/([0-9a-f]{24})/)?.[1];
+    this.push.send(eid, alerted, { title: n.title, body: n.body, url: n.link, tag: chatLink ? `chat-${chatLink}` : `notif-${category}`, group: chatLink ? undefined : categoryLabel(category) });
+    const mailTo = ids.filter((u) => on(u).email);
+    if (n.email && mailTo.length) {
+      const people = await this.users.find({ _id: { $in: mailTo.map(oid) }, status: 'active' }).select('email').lean();
       const emails = people.map((p: any) => p.email);
       if (emails.length) void track(this.mail.send(emails, n.title, this.mail.layout(n.title, n.body ?? '')));
     }

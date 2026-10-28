@@ -81,7 +81,7 @@ export class ExecLoansService {
     l.history.push(historyEntry(actor, 'sent_back', `${qty} ${l.unit} sent back to ${l.fromName}`, note));
     await l.save();
     const from = await this.site(eid, l.fromProjectId);
-    await this.notifications.notify(eid, [from?.supervisorId], { type: 'execution.loan_returning', title: `${qty} ${l.unit} ${l.itemName} coming back from ${l.toName}`, body: `Loan #${l.number} - confirm when it arrives`, link: '/execution/loans' });
+    await this.notifications.notify(eid, [from?.supervisorId], { type: 'execution.loan_returning', title: `${qty} ${l.unit} ${l.itemName} coming back from ${l.toName}`, body: `Loan #${l.number} - confirm when it arrives`, link: `/execution/loans?open=${l._id}` });
     return l;
   }
 
@@ -121,8 +121,8 @@ export class ExecLoansService {
     l.history.push(historyEntry(actor, 'permanent_requested', `Asked to keep ${qty} ${l.unit} for good`, reason));
     await l.save();
     const from = await this.site(eid, l.fromProjectId);
-    await this.notifications.notify(eid, [from?.managerId], { type: 'execution.loan_permanent', title: `${l.toName} wants to keep ${qty} ${l.unit} ${l.itemName}`, body: `Loan #${l.number}`, link: '/execution/loans' });
-    await this.notifications.notifyPermission(eid, P.approveProcurement, { type: 'execution.loan_permanent', title: `${l.toName} wants to keep ${qty} ${l.unit} ${l.itemName}`, body: `Loan #${l.number}`, link: '/execution/loans' }, actor.sub);
+    await this.notifications.notify(eid, [from?.managerId], { type: 'execution.loan_permanent', title: `${l.toName} wants to keep ${qty} ${l.unit} ${l.itemName}`, body: `Loan #${l.number}`, link: `/execution/loans?open=${l._id}` });
+    await this.notifications.notifyPermission(eid, P.approveProcurement, { type: 'execution.loan_permanent', title: `${l.toName} wants to keep ${qty} ${l.unit} ${l.itemName}`, body: `Loan #${l.number}`, link: `/execution/loans?open=${l._id}` }, actor.sub);
     return l;
   }
 
@@ -144,7 +144,7 @@ export class ExecLoansService {
       l.permanentRequest = null;
       l.history.push(historyEntry(actor, 'permanent_rejected', `Not made permanent - stays on loan`, note));
       await l.save();
-      await this.notifications.notify(eid, [req.requestedBy], { type: 'execution.loan_permanent_rejected', title: `Loan #${l.number} stays a loan`, body: note, link: '/execution/loans' });
+      await this.notifications.notify(eid, [req.requestedBy], { type: 'execution.loan_permanent_rejected', title: `Loan #${l.number} stays a loan`, body: note, link: `/execution/loans?open=${l._id}` });
       return l;
     }
     const next = { ...req, ...(as === 'provider' ? { providerApprovedBy: oid(actor.sub), providerApprovedAt: new Date() } : { procurementApprovedBy: oid(actor.sub), procurementApprovedAt: new Date() }) };
@@ -154,7 +154,7 @@ export class ExecLoansService {
       l.permanentRequest = null;
       if (loanOutstanding(l) <= 1e-9 && l.returningQty <= 1e-9) l.status = 'closed';
       l.history.push(historyEntry(actor, 'made_permanent', `${next.qty} ${l.unit} made permanent - it stays with ${l.toName} at ${l.unitCost} each`, note));
-      await this.notifications.notify(eid, [req.requestedBy], { type: 'execution.loan_permanent_done', title: `${next.qty} ${l.unit} ${l.itemName} is now permanent`, body: `Loan #${l.number}`, link: '/execution/loans' });
+      await this.notifications.notify(eid, [req.requestedBy], { type: 'execution.loan_permanent_done', title: `${next.qty} ${l.unit} ${l.itemName} is now permanent`, body: `Loan #${l.number}`, link: `/execution/loans?open=${l._id}` });
     } else {
       l.permanentRequest = next as any;
       l.history.push(historyEntry(actor, 'permanent_approved', `${as === 'provider' ? 'Lending site' : 'Procurement'} approved making ${next.qty} ${l.unit} permanent - waiting for ${as === 'provider' ? 'procurement' : 'the lending site'}`, note));

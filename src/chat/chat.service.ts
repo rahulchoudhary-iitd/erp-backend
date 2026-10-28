@@ -5,6 +5,7 @@ import { AuthUser } from '../common/decorators';
 import { eq, oid } from '../common/db/objectid';
 import { escapeRegex } from '../common/utils/pagination';
 import { NotificationsService } from '../notifications/notifications.service';
+import { WebPushService } from '../notifications/push.service';
 import { User } from '../org/org.schemas';
 import { RealtimeEvent, RealtimeService } from '../realtime/realtime.service';
 import { ChatConversation, ChatMessage } from './chat.schemas';
@@ -27,6 +28,7 @@ export class ChatService implements OnModuleInit {
     @InjectModel(User.name) private readonly users: Model<User>,
     private readonly notifications: NotificationsService,
     private readonly realtime: RealtimeService,
+    private readonly webPush: WebPushService,
   ) {}
 
   onModuleInit() {
@@ -277,6 +279,14 @@ export class ChatService implements OnModuleInit {
     const m = await this.msgs.create({ enterpriseId: c.enterpriseId, conversationId: c._id, senderId: oid(actor.sub), senderName: actor.name, kind: 'text', text, attachments, replyTo, mentions: mentions.map(oid) });
     await this.touch(c, m, actor.sub);
     this.push(c, { type: 'chat.message', conversationId: String(c._id), message: this.out(m.toObject(), actor) });
+    // Web Push for browsers without the app open: everyone else who has not muted the chat or turned chat alerts off.
+    // People mentioned get the mention notification instead (same tag, so one alert).
+    const quiet = new Set(c.members.filter((x) => x.muted).map((x) => String(x.userId)));
+    const to = c.memberIds.map(String).filter((u) => u !== actor.sub && !quiet.has(u) && !mentions.includes(u));
+    if (to.length && this.webPush.enabled) {
+      const on = await this.notifications.channelsFor(to, 'chat');
+      this.webPush.send(eid, to.filter((u) => on(u).push), { title: c.kind === 'group' ? `${actor.name} in ${c.name}` : actor.name ?? 'New message', body: preview(text, attachments.length) || 'Sent a file', url: `/chat/${c._id}`, tag: `chat-${c._id}` });
+    }
     // a mention reaches people even if they muted the conversation
     if (mentions.length) {
       await this.notifications.notify(eid, mentions, { type: 'chat.mention', title: `${actor.name} mentioned you${c.kind === 'group' ? ` in ${c.name}` : ''}`, body: preview(text, attachments.length), link: `/chat/${c._id}` });

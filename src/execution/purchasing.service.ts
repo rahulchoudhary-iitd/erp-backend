@@ -69,7 +69,7 @@ export class ExecPurchasingService {
     if (dto.vendorId && !vendor) throw new BadRequestException('Unknown vendor');
     const number = await this.counters.next(oid(eid), 'EXEC_PURCHASE');
     const p = await this.purchases.create({ enterpriseId: oid(eid), number, type: 'store', itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, requestedBy: oid(actor.sub), vendorId: vendor?._id ?? null, vendorName: vendor?.name, history: [historyEntry(actor, 'created', `Raised to restock the store: ${dto.qty} ${item.unit} ${item.name}`, undefined, { qty: dto.qty, vendor: vendor?.name })] });
-    await this.notifications.notifyPermission(eid, 'execution.allocate', { type: 'execution.purchase_created', title: `Store purchase #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: actor.name, link: '/execution/purchases' }, actor.sub);
+    await this.notifications.notifyPermission(eid, 'execution.allocate', { type: 'execution.purchase_created', title: `Store purchase #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: actor.name, link: `/execution/purchases?open=${p._id}` }, actor.sub);
     this.audit.record(actor, 'execution.purchase_created', 'exec_purchase', p._id, { number });
     return p;
   }
@@ -106,8 +106,8 @@ export class ExecPurchasingService {
     p.decidedAt = new Date();
     p.history.push(historyEntry(actor, approve ? 'approved' : 'declined', approve ? `Approved with ${p.vendorName} as the vendor` : 'Declined'));
     await p.save();
-    await this.notifications.notify(eid, [p.requestedBy], { type: `execution.purchase_${p.status}`, title: `Purchase #${p.number} ${p.status}`, body: `${p.qty} ${p.unit} ${p.itemName}`, link: '/execution/purchases' });
-    if (approve && p.type === 'store') await this.notifications.notifyPermission(eid, 'execution.store', { type: 'execution.purchase_approved', title: `Expect ${p.qty} ${p.unit} ${p.itemName} from ${p.vendorName}`, body: `Purchase #${p.number}`, link: '/execution/purchases' }, actor.sub);
+    await this.notifications.notify(eid, [p.requestedBy], { type: `execution.purchase_${p.status}`, title: `Purchase #${p.number} ${p.status}`, body: `${p.qty} ${p.unit} ${p.itemName}`, link: `/execution/purchases?open=${p._id}` });
+    if (approve && p.type === 'store') await this.notifications.notifyPermission(eid, 'execution.store', { type: 'execution.purchase_approved', title: `Expect ${p.qty} ${p.unit} ${p.itemName} from ${p.vendorName}`, body: `Purchase #${p.number}`, link: `/execution/purchases?open=${p._id}` }, actor.sub);
     this.audit.record(actor, `execution.purchase_${p.status}`, 'exec_purchase', p._id, { number: p.number });
     return p;
   }
@@ -167,7 +167,7 @@ export class ExecReturnsService {
     if (dto.qty > held - open + 1e-9) throw new BadRequestException(`The site only holds ${r4(held - open)} ${item.unit} of ${item.name} that is not already being returned`);
     const number = await this.counters.next(oid(eid), 'EXEC_RETURN');
     const r = await this.returns.create({ enterpriseId: oid(eid), number, projectId: project._id, projectName: project.name, itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, reason: dto.reason, requestedBy: oid(actor.sub), history: [historyEntry(actor, 'created', `Return raised from ${project.name}: ${dto.qty} ${item.unit} ${item.name}`, dto.reason)] });
-    await this.notifications.notifyPermission(eid, 'execution.allocate', { type: 'execution.return_created', title: `Return #${number} from ${project.name}`, body: `${dto.qty} ${item.unit} ${item.name}`, link: '/execution/returns' }, actor.sub);
+    await this.notifications.notifyPermission(eid, 'execution.allocate', { type: 'execution.return_created', title: `Return #${number} from ${project.name}`, body: `${dto.qty} ${item.unit} ${item.name}`, link: `/execution/returns?open=${r._id}` }, actor.sub);
     return r;
   }
 
@@ -196,8 +196,8 @@ export class ExecReturnsService {
     Object.assign(r, { status: toVendor ? 'approved_vendor' : 'approved_store', processedBy: oid(actor.sub), processedAt: new Date(), decidedBy: oid(actor.sub), decidedAt: new Date() });
     r.history.push(historyEntry(actor, 'approved', toVendor ? 'Approved - goes back to the vendor' : 'Approved - goes back to the store'));
     await r.save();
-    await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.return_approved', title: `Return #${r.number} approved`, body: toVendor ? 'It goes back to the vendor' : 'It goes back to the store', link: '/execution/returns' });
-    await this.notifications.notifyPermission(eid, toVendor ? 'execution.procure' : 'execution.store', { type: 'execution.return_incoming', title: `Return #${r.number}: ${r.qty} ${r.unit} ${r.itemName} from ${r.projectName}`, body: toVendor ? 'Collect for the vendor' : 'Receive into the store', link: '/execution/returns' }, actor.sub);
+    await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.return_approved', title: `Return #${r.number} approved`, body: toVendor ? 'It goes back to the vendor' : 'It goes back to the store', link: `/execution/returns?open=${r._id}` });
+    await this.notifications.notifyPermission(eid, toVendor ? 'execution.procure' : 'execution.store', { type: 'execution.return_incoming', title: `Return #${r.number}: ${r.qty} ${r.unit} ${r.itemName} from ${r.projectName}`, body: toVendor ? 'Collect for the vendor' : 'Receive into the store', link: `/execution/returns?open=${r._id}` }, actor.sub);
     return r;
   }
 
@@ -207,7 +207,7 @@ export class ExecReturnsService {
     Object.assign(r, { status: 'rejected', processedBy: oid(actor.sub), processedAt: new Date(), decidedBy: oid(actor.sub), decidedAt: new Date() });
     r.history.push(historyEntry(actor, 'rejected', 'Return not accepted'));
     await r.save();
-    await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.return_rejected', title: `Return #${r.number} was not accepted`, link: '/execution/returns' });
+    await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.return_rejected', title: `Return #${r.number} was not accepted`, link: `/execution/returns?open=${r._id}` });
     return r;
   }
 
@@ -230,7 +230,7 @@ export class ExecReturnsService {
       Object.assign(r, { status: 'received', finalQty, returnedTo: toVendor ? 'vendor' : 'store', processedBy: oid(actor.sub), processedAt: new Date(), receivedBy: oid(actor.sub), receivedAt: new Date() });
       r.history.push(historyEntry(actor, 'received', `Received ${finalQty} ${r.unit} ${toVendor ? 'for the vendor' : 'back into the store'}${finalQty < r.qty ? ` (of ${r.qty} returned)` : ''}`));
       await r.save({ session: session ?? undefined });
-      await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.return_received', title: `Return #${r.number} received`, body: `${finalQty} ${r.unit} ${r.itemName}`, link: '/execution/returns' });
+      await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.return_received', title: `Return #${r.number} received`, body: `${finalQty} ${r.unit} ${r.itemName}`, link: `/execution/returns?open=${r._id}` });
       this.audit.record(actor, 'execution.return_received', 'exec_return', r._id, { number: r.number, finalQty, to: r.returnedTo });
       return r;
     });

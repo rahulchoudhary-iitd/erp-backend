@@ -1,12 +1,34 @@
-import { Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { AuthUser, CurrentUser } from '../common/decorators';
+import { AuthUser, CurrentUser, Eid } from '../common/decorators';
+import { PrefsDto, PushSubscriptionDto } from './notifications.dto';
+import { WebPushService } from './push.service';
 import { NotificationsService } from './notifications.service';
 
 @ApiTags('notifications')
 @Controller('notifications')
 export class NotificationsController {
-  constructor(private readonly svc: NotificationsService) {}
+  constructor(private readonly svc: NotificationsService, private readonly push: WebPushService) {}
+
+  // declared before ':id' routes so "preferences" is not taken for an id
+  @Get('preferences')
+  prefs(@Eid() eid: string, @CurrentUser() u: AuthUser) {
+    return this.svc.getPrefs(eid, u.sub, u.modules);
+  }
+  @Put('preferences')
+  savePrefs(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: PrefsDto) {
+    return this.svc.savePrefs(eid, u.sub, u.modules, b.channels);
+  }
+  /** this browser agreed to Web Push */
+  @Post('push-subscriptions')
+  subscribe(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: PushSubscriptionDto, @Req() req: any) {
+    return this.push.subscribe(eid, u.sub, { endpoint: b.endpoint, keys: b.keys }, String(req.headers['user-agent'] ?? '').slice(0, 300));
+  }
+  /** signing out (or turning alerts off) stops pushes to this browser */
+  @Delete('push-subscriptions')
+  unsubscribe(@CurrentUser() u: AuthUser, @Query('endpoint') endpoint: string) {
+    return this.push.unsubscribe(u.sub, endpoint);
+  }
 
   @Get()
   list(@CurrentUser() u: AuthUser, @Query('unread') unread?: string, @Query('page') page?: string, @Query('limit') limit?: string) {

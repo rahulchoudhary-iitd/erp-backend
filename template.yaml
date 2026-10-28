@@ -65,6 +65,14 @@ Parameters:
   WsCertificateArn:
     Type: String
     Default: ''
+  # Web Push (VAPID) key pair - browsers get notifications with no tab open; empty = off
+  VapidPublicKey:
+    Type: String
+    Default: ''
+  VapidPrivateKey:
+    Type: String
+    NoEcho: true
+    Default: ''
 
 Conditions:
   HasApiDomain: !And [!Not [!Equals [!Ref ApiDomain, '']], !Not [!Equals [!Ref ApiCertificateArn, '']]]
@@ -131,6 +139,8 @@ Resources:
           S3_REGION: !Ref AWS::Region
           # real-time: the function pushes to browsers through the WebSocket API's management endpoint
           WS_ENDPOINT: !Sub https://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/live
+          VAPID_PUBLIC_KEY: !Ref VapidPublicKey
+          VAPID_PRIVATE_KEY: !Ref VapidPrivateKey
           WS_PUBLIC_URL: !If [HasWsDomain, !Sub 'wss://${WsDomain}', !Sub 'wss://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/live']
       Policies:
         - S3CrudPolicy:

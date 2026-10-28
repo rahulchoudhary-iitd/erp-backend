@@ -103,7 +103,7 @@ export class LeaveService {
     await this.ensureBalance(eid, oid(dto.userId), t as any, dto.year);
     await this.balances.updateOne({ enterpriseId: oid(eid), userId: oid(dto.userId), leaveTypeId: t._id, year: dto.year }, { $inc: { adjustment: dto.delta } });
     this.audit.record(actor, 'leave.balance_adjusted', 'user', dto.userId, dto);
-    await this.notifications.notify(eid, [dto.userId], { type: 'leave.balance_adjusted', title: `${t.name} balance adjusted by ${dto.delta > 0 ? '+' : ''}${dto.delta}`, body: dto.note, link: '/leave' });
+    await this.notifications.notify(eid, [dto.userId], { type: 'leave.balance_adjusted', title: `${t.name} balance adjusted by ${dto.delta > 0 ? '+' : ''}${dto.delta}`, body: dto.note, link: '/leave?tab=mine' });
     return this.balancesFor(eid, dto.userId, dto.year);
   }
 
@@ -168,7 +168,7 @@ export class LeaveService {
     await this.balances.updateOne({ _id: bal._id }, { $inc: auto ? { used: days } : { pending: days } });
 
     if (!auto) {
-      const note = { type: 'leave.requested', title: `${actor.name} requested ${days} day(s) of ${type.name}`, body: `${dto.startDate} → ${dto.endDate} · ${dto.reason}`, link: '/leave', email: true };
+      const note = { type: 'leave.requested', title: `${actor.name} requested ${days} day(s) of ${type.name}`, body: `${dto.startDate} → ${dto.endDate} · ${dto.reason}`, link: '/leave?tab=approvals', email: true };
       if (user.managerId) await this.notifications.notify(eid, [user.managerId], note);
       else await this.notifications.notifyPermission(eid, 'leave.approve', note, actor.sub);
     }
@@ -189,7 +189,7 @@ export class LeaveService {
     if (!claimed) throw new ConflictException('Someone else just decided this request');
     const year = Number(r.startDate.slice(0, 4));
     await this.balances.updateOne({ enterpriseId: oid(eid), userId: r.userId, leaveTypeId: r.leaveTypeId, year }, { $inc: { pending: -r.days, ...(approve ? { used: r.days } : {}) } });
-    await this.notifications.notify(eid, [r.userId], { type: `leave.${claimed.status}`, title: `Your ${r.leaveTypeName} request was ${claimed.status}`, body: `${r.startDate} → ${r.endDate}${note ? ` · ${note}` : ''}`, link: '/leave', email: true });
+    await this.notifications.notify(eid, [r.userId], { type: `leave.${claimed.status}`, title: `Your ${r.leaveTypeName} request was ${claimed.status}`, body: `${r.startDate} → ${r.endDate}${note ? ` · ${note}` : ''}`, link: '/leave?tab=mine', email: true });
     this.audit.record(actor, `leave.${claimed.status}`, 'leave_request', r._id, { userId: String(r.userId), days: r.days });
     return claimed;
   }
@@ -205,7 +205,7 @@ export class LeaveService {
     if (!claimed) throw new ConflictException('The request changed - refresh and retry');
     const year = Number(r.startDate.slice(0, 4));
     await this.balances.updateOne({ enterpriseId: oid(eid), userId: r.userId, leaveTypeId: r.leaveTypeId, year }, { $inc: was === 'pending' ? { pending: -r.days } : { used: -r.days } });
-    if (r.approverId) await this.notifications.notify(eid, [r.approverId], { type: 'leave.cancelled', title: `${actor.name} cancelled their leave`, body: `${r.startDate} → ${r.endDate}`, link: '/leave' });
+    if (r.approverId) await this.notifications.notify(eid, [r.approverId], { type: 'leave.cancelled', title: `${actor.name} cancelled their leave`, body: `${r.startDate} → ${r.endDate}`, link: '/leave?tab=approvals' });
     return claimed;
   }
 
