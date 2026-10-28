@@ -66,6 +66,28 @@ describe('tracker: stages per row, selection toggles, client dates, view counts 
     find(capped, 'Concept').approvalDate = 'soon';
     await a.put(`/projects/${pid}/tracker`).send({ kind: 'studio', statusOptions: capped.statusOptions, stages: capped.stages }).expect(400);
 
+    // a project's tracker takes progress only: nothing can be added, removed or renamed here
+    await a.put(`/projects/${await id((await a.post('/projects', { name: 'Empty' }).expect(201)).body)}/tracker`).send({ kind: 'studio', stages: [] }).expect(400); // no tracker yet
+    const before = (await a.get(`/projects/${pid}/tracker?kind=studio`).expect(200)).body;
+    const tampered = JSON.parse(JSON.stringify(before));
+    const tItems = items(tampered);
+    tItems[0].name = 'Renamed';
+    tItems[0].phases = ['Anything'];
+    tItems[1].dependencies = [{ label: 'Extra', enabled: true, done: true }];
+    tampered.stages[0].subSections[0].items.splice(2, 1); // delete a row
+    tampered.stages[0].subSections[0].items.push({ id: 'new-row', name: 'Sneaky', phases: ['Design'], status: ['Design'] }); // add a row
+    tampered.stages.push({ id: 'new-stage', title: 'NEW', subSections: [] }); // add a stage
+    tampered.stages[0].title = 'RENAMED STAGE';
+    tampered.statusOptions = ['X'];
+    find(tampered, 'Opening Schedule').status = ['Drawing'];
+    const after = (await a.put(`/projects/${pid}/tracker`).send({ kind: 'studio', stages: tampered.stages, statusOptions: tampered.statusOptions }).expect(200)).body;
+    const names = (t: any) => items(t).map((i: any) => i.name);
+    expect(names(after)).toEqual(names(before));
+    expect(after.stages.map((x: any) => x.title)).toEqual(before.stages.map((x: any) => x.title));
+    expect(after.statusOptions).toEqual(before.statusOptions);
+    expect(find(after, 'Concept').phases).toEqual(['Presentation']);
+    expect(find(after, 'Opening Schedule').status).toEqual(['Drawing']); // progress did go through
+
     // it stays configurable: a template can be edited and saved with its own stages
     const mine = items(tpl);
     mine[0].phases = ['Brief', 'Presentation'];

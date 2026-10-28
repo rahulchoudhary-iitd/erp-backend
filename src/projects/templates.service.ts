@@ -261,7 +261,44 @@ export class TemplatesService {
     return (await this.trackers.findOne({ projectId: p._id, kind: k })) ?? { projectId: String(p._id), kind: k, statusOptions: [], stages: [] };
   }
 
-  async saveTracker(eid: string, actor: AuthUser, projectId: string, dto: { kind?: LineKey; statusOptions: string[]; stages: any[] }) {
+  /**
+   * Saves progress on a project's tracker. The structure (stages, sections, items, their stages and toggles) comes from the
+   * template and cannot be changed here: only what people update as work moves on is taken from the request - the stages
+   * reached, which toggles are needed / selected, counts, client dates and remarks. Rows are matched by id; anything added,
+   * removed or renamed in the request is ignored. Changing the structure is done in the template.
+   */
+  async saveTracker(eid: string, actor: AuthUser, projectId: string, dto: { kind?: LineKey; stages: any[] }) {
+    const p = await this.svc.assertProjectAccess(eid, actor, projectId);
+    const k = this.trackerLine(actor, dto.kind, true);
+    const current = await this.trackers.findOne({ projectId: p._id, kind: k });
+    if (!current) throw new BadRequestException('This project has no tracker yet - apply a tracker template first');
+    const sent = new Map<string, any>();
+    for (const st of Array.isArray(dto.stages) ? dto.stages : []) for (const ss of st?.subSections ?? []) for (const it of ss?.items ?? []) if (it?.id) sent.set(String(it.id), it);
+    const stages = (JSON.parse(JSON.stringify(current.stages)) as any[]).map((st) => ({
+      ...st,
+      subSections: st.subSections.map((ss: any) => ({
+        ...ss,
+        items: ss.items.map((it: any) => {
+          const n = sent.get(String(it.id));
+          if (!n) return it;
+          return {
+            ...it,
+            status: Array.isArray(n.status) ? n.status : it.status,
+            remarks: n.remarks ?? it.remarks,
+            dependencies: it.dependencies.map((d: any, i: number) => ({ ...d, enabled: !!n.dependencies?.[i]?.enabled, done: !!n.dependencies?.[i]?.done })),
+            ...(it.clientNeeded ? { sharedDate: n.sharedDate ?? null, approvalDate: n.approvalDate ?? null } : {}),
+            ...(it.quantity ? { quantity: { ...it.quantity, total: n.quantity?.total ?? it.quantity.total }, counts: n.counts ?? it.counts } : {}),
+          };
+        }),
+      })),
+    }));
+    current.set({ stages: this.normaliseStages(stages), updatedBy: oid(actor.sub) });
+    current.markModified('stages');
+    return current.save();
+  }
+
+  /** Replaces a project's tracker with the template's structure (the only way a project tracker is created or restructured). */
+  private async writeTracker(eid: string, actor: AuthUser, projectId: string, dto: { kind?: LineKey; statusOptions: string[]; stages: any[] }) {
     const p = await this.svc.assertProjectAccess(eid, actor, projectId);
     const k = this.trackerLine(actor, dto.kind, true);
     return this.trackers.findOneAndUpdate(
@@ -274,6 +311,6 @@ export class TemplatesService {
   async applyTrackerTemplate(eid: string, projectId: string, templateId: string, actor: AuthUser) {
     const t = await this.trackerTemplates.findOne({ _id: oid(templateId), enterpriseId: oid(eid) });
     if (!t) throw new NotFoundException('Tracker template not found');
-    return this.saveTracker(eid, actor, projectId, { kind: t.kind ?? 'studio', statusOptions: t.statusOptions, stages: JSON.parse(JSON.stringify(t.stages)) });
+    return this.writeTracker(eid, actor, projectId, { kind: t.kind ?? 'studio', statusOptions: t.statusOptions, stages: JSON.parse(JSON.stringify(t.stages)) });
   }
 }
