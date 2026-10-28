@@ -1,10 +1,11 @@
 import { cleanBranding } from '../platform/branding.util';
-import { BadRequestException, HttpException, HttpStatus, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import * as bcrypt from 'bcryptjs';
-import { createHash, randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { Model, Types } from 'mongoose';
+import { EmailChange } from './email-change.schema';
 import { Env, ENV } from '../config/env';
 import { CacheService } from '../common/cache.service';
 import { AuthUser } from '../common/decorators';
@@ -33,6 +34,7 @@ export class AuthService {
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
     @InjectModel(Role.name) private readonly roles: Model<Role>,
     @InjectModel(Session.name) private readonly sessions: Model<Session>,
+    @InjectModel(EmailChange.name) private readonly emailChanges: Model<EmailChange>,
     private readonly jwt: JwtService,
     private readonly cache: CacheService,
     private readonly mail: MailService,
@@ -194,6 +196,87 @@ export class AuthService {
     await this.sessions.deleteMany({ subjectId: user._id });
     this.audit.record(actor, 'password.changed', 'user', user._id);
     return { ok: true };
+  }
+
+  // ------------------------------------------------------------------ changing the sign-in e-mail
+
+  private emailCodeHash(userId: string | Types.ObjectId, email: string, code: string) {
+    return sha(`${userId}:${email}:${code}`);
+  }
+
+  private async emailTaken(email: string, exceptUserId?: Types.ObjectId) {
+    const user = await this.users.exists({ email, ...(exceptUserId ? { _id: { $ne: exceptUserId } } : {}) });
+    return !!user || !!(await this.supers.exists({ email }));
+  }
+
+  /**
+   * Starts a change of the person's e-mail: a 6-digit code goes to the NEW address. No code is sent to, or asked of, the
+   * current address. The code lives 10 minutes, can be tried 5 times, and a new one can be asked for once a minute.
+   */
+  async requestEmailChange(actor: AuthUser, rawEmail: string) {
+    if (actor.kind !== 'user') throw new ForbiddenException('Platform administrators change their e-mail from the platform settings');
+    const email = rawEmail.trim().toLowerCase();
+    const user = await this.users.findById(actor.sub);
+    if (!user || user.status === 'disabled') throw new UnauthorizedException();
+    if (email === user.email) throw new BadRequestException('That is already your e-mail');
+    if (await this.emailTaken(email, user._id)) throw new ConflictException('That e-mail is already used by another account');
+    if ((await this.cache.incr(`rl:email-change:${user._id}`, 3600)) > 8) throw new HttpException('Too many codes asked for. Try again in an hour.', HttpStatus.TOO_MANY_REQUESTS);
+    const prev = await this.emailChanges.findOne({ userId: user._id }).lean();
+    if (prev && prev.newEmail === email && Date.now() - prev.lastSentAt.getTime() < 60_000) {
+      throw new HttpException('A code was just sent. Wait a minute before asking for another.', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    await this.emailChanges.findOneAndUpdate(
+      { userId: user._id },
+      { newEmail: email, codeHash: this.emailCodeHash(user._id, email, code), attempts: 0, lastSentAt: new Date(), expiresAt: new Date(Date.now() + 10 * 60_000) },
+      { upsert: true },
+    );
+    await this.mail.send(
+      email,
+      `${code} is your verification code`,
+      this.mail.layout('Confirm your new e-mail', `Hi ${user.name}, use this code to make <b>${email}</b> your sign-in e-mail:<p style="font-size:28px;letter-spacing:6px;font-weight:600;margin:16px 0">${code}</p>It is valid for 10 minutes. If you did not ask for this, ignore this e-mail - nothing changes.`),
+      `Your verification code is ${code}. It is valid for 10 minutes.`,
+    );
+    return { ok: true, email, expiresInMinutes: 10 };
+  }
+
+  /** Confirms the code sent to the new address, then makes it the sign-in e-mail and signs the person out everywhere. */
+  async verifyEmailChange(actor: AuthUser, code: string) {
+    if (actor.kind !== 'user') throw new ForbiddenException();
+    const rec = await this.emailChanges.findOne({ userId: oid(actor.sub) }).select('+codeHash');
+    if (!rec || rec.expiresAt.getTime() < Date.now()) throw new BadRequestException('The code has expired. Ask for a new one.');
+    if (rec.attempts >= 5) {
+      await this.emailChanges.deleteOne({ _id: rec._id });
+      throw new BadRequestException('Too many wrong codes. Ask for a new one.');
+    }
+    const given = Buffer.from(this.emailCodeHash(actor.sub, rec.newEmail, code));
+    const want = Buffer.from(rec.codeHash);
+    if (given.length !== want.length || !timingSafeEqual(given, want)) {
+      rec.attempts += 1;
+      await rec.save();
+      throw new BadRequestException(`That code is not right (${Math.max(0, 5 - rec.attempts)} ${5 - rec.attempts === 1 ? 'try' : 'tries'} left)`);
+    }
+    const user = await this.users.findById(actor.sub);
+    if (!user) throw new UnauthorizedException();
+    if (await this.emailTaken(rec.newEmail, user._id)) {
+      await this.emailChanges.deleteOne({ _id: rec._id });
+      throw new ConflictException('That e-mail was taken in the meantime');
+    }
+    const old = user.email;
+    try {
+      await this.users.updateOne({ _id: user._id }, { email: rec.newEmail });
+    } catch (e: any) {
+      if (e?.code === 11000) throw new ConflictException('That e-mail is already used by another account');
+      throw e;
+    }
+    await this.emailChanges.deleteOne({ _id: rec._id });
+    // the e-mail is how they sign in: everyone signed in with the old one has to sign in again
+    await this.sessions.deleteMany({ subjectId: user._id });
+    await this.ctx.invalidateUser(String(user.enterpriseId), String(user._id));
+    this.audit.record(actor, 'user.email_changed', 'user', user._id, { from: old, to: rec.newEmail });
+    // a notice, not a gate: the previous address is told so a change it did not expect does not go unnoticed
+    void this.mail.send(old, 'Your sign-in e-mail was changed', this.mail.layout('Your sign-in e-mail was changed', `The e-mail for your account was changed from <b>${old}</b> to <b>${rec.newEmail}</b>. If this was not you, contact your administrator right away.`));
+    return { ok: true, email: rec.newEmail };
   }
 
   // ------------------------------------------------------------------ bootstrap for the web app

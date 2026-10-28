@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Post, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Public } from '../common/decorators';
-import { ChangePasswordDto, ForgotPasswordDto, LoginDto, RefreshDto, SetPasswordDto } from './auth.dto';
+import { ChangePasswordDto, ForgotPasswordDto, LoginDto, RefreshDto, RequestEmailChangeDto, SetPasswordDto, VerifyEmailChangeDto } from './auth.dto';
 import { AuthService } from './auth.service';
 
 const clientOf = (req: any) => ({ ip: req.ip, userAgent: req.headers['user-agent'] });
@@ -39,6 +39,18 @@ export class AuthController {
   @Post('auth/change-password') @HttpCode(200)
   change(@CurrentUser() u: AuthUser, @Body() b: ChangePasswordDto) {
     return this.auth.changePassword(u, b.currentPassword, b.newPassword);
+  }
+
+  /** Step 1: send a code to the NEW e-mail address. Nothing is asked of the current address. */
+  @Post('me/email/request') @HttpCode(200)
+  requestEmail(@CurrentUser() u: AuthUser, @Body() b: RequestEmailChangeDto) {
+    return this.auth.requestEmailChange(u, b.email);
+  }
+
+  /** Step 2: the code from the new address makes it the sign-in e-mail. */
+  @Post('me/email/verify') @HttpCode(200)
+  verifyEmail(@CurrentUser() u: AuthUser, @Body() b: VerifyEmailChangeDto) {
+    return this.auth.verifyEmailChange(u, b.code);
   }
 
   @Get('me/bootstrap')
