@@ -41,13 +41,43 @@ export class ExecVendor {
 export const ExecVendorSchema = SchemaFactory.createForClass(ExecVendor);
 ExecVendorSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
 
-/** A project that is run as a site: who supervises it and who manages it. */
+/** A store: holds stock, has one store manager. The procurement manager of a request decides which store provides it. */
+@Schema({ collection: 'exec_stores', ...baseOptions })
+export class ExecStore {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true, trim: true }) name: string;
+  @Prop({ trim: true }) code?: string;
+  @Prop({ trim: true }) address?: string;
+  @Prop({ type: Types.ObjectId, default: null }) managerId?: Types.ObjectId | null;
+  @Prop({ default: true }) active: boolean;
+  /** receives opening stock and anything that arrives without a store named (the first store) */
+  @Prop({ default: false }) isDefault: boolean;
+}
+export const ExecStoreSchema = SchemaFactory.createForClass(ExecStore);
+ExecStoreSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
+
+/** What one store holds of one item. ExecItem.storeQty / storeValue stay the totals across all stores. */
+@Schema({ collection: 'exec_store_stock', ...baseOptions })
+export class ExecStoreStock {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) storeId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
+  @Prop({ default: 0 }) qty: number;
+  @Prop({ default: 0 }) value: number;
+}
+export const ExecStoreStockSchema = SchemaFactory.createForClass(ExecStoreStock);
+ExecStoreStockSchema.index({ enterpriseId: 1, storeId: 1, itemId: 1 }, { unique: true });
+ExecStoreStockSchema.index({ enterpriseId: 1, itemId: 1 });
+
+/** A project that is run as a site: who supervises it, who manages it (level 1) and who procures for it (level 2). */
 @Schema({ collection: 'exec_sites', ...baseOptions })
 export class ExecSite {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
   @Prop({ type: Types.ObjectId, default: null }) supervisorId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) managerId?: Types.ObjectId | null;
+  /** level 2: approves the site's requests and decides how, and from which store, they are provided */
+  @Prop({ type: Types.ObjectId, default: null }) procurementManagerId?: Types.ObjectId | null;
 }
 export const ExecSiteSchema = SchemaFactory.createForClass(ExecSite);
 ExecSiteSchema.index({ enterpriseId: 1, projectId: 1 }, { unique: true });
@@ -166,6 +196,9 @@ export class ExecFulfilment {
   @Prop({ enum: ['store', 'site', 'local', 'purchase'], required: true }) kind: 'store' | 'site' | 'local' | 'purchase';
   @Prop({ type: Types.ObjectId, default: null }) fromSiteId?: Types.ObjectId | null;
   @Prop() fromSiteName?: string;
+  /** store channel: the store procurement chose to provide it */
+  @Prop({ type: Types.ObjectId, default: null }) storeId?: Types.ObjectId | null;
+  @Prop() storeName?: string;
   @Prop({ required: true }) qty: number;
   @Prop({ default: 0 }) received: number;
   @Prop({ type: [ReceiptEntry], default: [] }) receipts: ReceiptEntry[];
@@ -207,6 +240,8 @@ export class ExecPurchase {
   @Prop({ required: true }) number: number;
   /** store: restocks the central store; site: bought for a specific request and delivered to that site */
   @Prop({ enum: ['store', 'site'], required: true }) type: 'store' | 'site';
+  /** type=store: the store that receives it */
+  @Prop({ type: Types.ObjectId, default: null }) storeId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
   @Prop({ required: true }) itemName: string;
   @Prop({ required: true }) unit: string;
@@ -246,6 +281,9 @@ export class ExecReturn {
   @Prop({ enum: ['created', 'approved_store', 'approved_vendor', 'received', 'rejected', 'cancelled'], default: 'created' }) status: 'created' | 'approved_store' | 'approved_vendor' | 'received' | 'rejected' | 'cancelled';
   @Prop() finalQty?: number;
   @Prop({ enum: ['store', 'vendor'] }) returnedTo?: 'store' | 'vendor';
+  /** returnedTo=store: the store procurement chose to take it back */
+  @Prop({ type: Types.ObjectId, default: null }) storeId?: Types.ObjectId | null;
+  @Prop() storeName?: string;
   @Prop({ type: Types.ObjectId }) processedBy?: Types.ObjectId;
   @Prop() processedAt?: Date;
   /** who decided (approved / rejected) and when, kept apart from who finally received it */
@@ -270,6 +308,8 @@ export class ExecStockTxn {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
   @Prop({ enum: ['store', 'site'], required: true }) scope: 'store' | 'site';
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
+  /** scope=store: which store */
+  @Prop({ type: Types.ObjectId, default: null }) storeId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
   /** opening, adjustment, purchase_receipt, issued_to_site, receipt_from_store, lent_to_site, borrowed_from_site, local_purchase, vendor_purchase, return_out, return_in */
   @Prop({ required: true }) type: string;
@@ -489,6 +529,9 @@ export class ExecPo {
   @Prop({ type: Types.ObjectId, required: true }) vendorId: Types.ObjectId;
   @Prop() vendorName?: string;
   @Prop({ enum: ['store', 'site'], required: true }) deliverTo: 'store' | 'site';
+  /** deliverTo=store: the store that receives it */
+  @Prop({ type: Types.ObjectId, default: null }) storeId?: Types.ObjectId | null;
+  @Prop() storeName?: string;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
   @Prop() projectName?: string;
   @Prop({ type: [PoLineSchema], default: [] }) lines: PoLine[];

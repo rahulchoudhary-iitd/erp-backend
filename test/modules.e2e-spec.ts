@@ -219,7 +219,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const after = await roles();
     names = after.map((r) => r.name);
     for (const n of ['Execution head', 'Execution site supervisor', 'Execution project manager', 'Execution procurement manager', 'Execution store manager', 'Social media team member', 'Social media team lead', 'Social media head', 'Studio head', 'Studio lead', 'Studio']) expect(names).toContain(n);
-    expect(after.find((r) => r.name === 'Execution site supervisor').permissions).toContain('execution.request');
+    expect(after.find((r) => r.name === 'Execution site supervisor').permissions).toContain('execution.site_supervisor');
     expect(after.find((r) => r.name === 'Employee').permissions).toContain('projects.view_assigned'); // existing role extended
 
     // the explicit action only adds what is missing

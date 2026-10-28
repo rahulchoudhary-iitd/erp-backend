@@ -92,8 +92,8 @@ export class NotificationsService {
   }
 
   /** Notify every active user whose role grants `permission` (system admin roles always qualify when the module is on). */
-  async notifyPermission(eid: string | Types.ObjectId, permission: string, n: NotifyInput, exceptUserId?: string) {
-    const roles = await this.roles.find({ enterpriseId: oid(eid), $or: [{ permissions: permission }, { isSystem: true }] }).select('_id').lean();
+  async notifyPermission(eid: string | Types.ObjectId, permission: string | string[], n: NotifyInput, exceptUserId?: string) {
+    const roles = await this.roles.find({ enterpriseId: oid(eid), $or: [{ permissions: { $in: [permission].flat() } }, { isSystem: true }] }).select('_id').lean();
     const people = await this.users
       .find({ enterpriseId: oid(eid), status: 'active', roleId: { $in: roles.map((r) => r._id) } })
       .select('_id')

@@ -1,8 +1,8 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
 import { AuthUser } from '../common/decorators';
-import { oid } from '../common/db/objectid';
+import { eq, oid } from '../common/db/objectid';
 import { TxService } from '../common/tx.service';
 import { escapeRegex } from '../common/utils/pagination';
 import { r2, r4 } from '../common/utils/num';
@@ -10,7 +10,8 @@ import { AuditService } from '../audit/audit.service';
 import { UsersService } from '../org/users.service';
 import { Project } from '../projects/projects.schemas';
 import { itemKey } from '../inventory/catalog.service';
-import { ExecItem, ExecSite, ExecSiteStock, ExecStockTxn, ExecVendor } from './execution.schemas';
+import { ExecItem, ExecSite, ExecSiteStock, ExecStockTxn, ExecStore, ExecStoreStock, ExecVendor } from './execution.schemas';
+import { ExecScopeService } from './scope.service';
 
 const tidy = (name: string) => name.trim().replace(/\s+/g, ' ');
 
@@ -25,7 +26,7 @@ export interface TxnCtx {
   note?: string;
 }
 
-/** Items, vendors, sites and the two kinds of stock (central store, per-site). */
+/** Items, vendors, sites, stores and the two kinds of stock (per store, per site). */
 @Injectable()
 export class ExecCatalogService {
   constructor(
@@ -35,6 +36,9 @@ export class ExecCatalogService {
     @InjectModel(ExecSiteStock.name) readonly siteStock: Model<ExecSiteStock>,
     @InjectModel(Project.name) private readonly projects: Model<Project>,
     @InjectModel(ExecStockTxn.name) readonly txns: Model<ExecStockTxn>,
+    @InjectModel(ExecStore.name) readonly stores: Model<ExecStore>,
+    @InjectModel(ExecStoreStock.name) readonly storeStock: Model<ExecStoreStock>,
+    private readonly scope: ExecScopeService,
     private readonly users: UsersService,
     private readonly tx: TxService,
     private readonly audit: AuditService,
@@ -42,10 +46,10 @@ export class ExecCatalogService {
 
   // ---------------------------------------------------------------- stock primitives
 
-  private async trail(eid: string | Types.ObjectId, scope: 'store' | 'site', itemId: Types.ObjectId, projectId: Types.ObjectId | null, delta: number, running: number, ctx: TxnCtx | undefined, session?: ClientSession, cost?: { unitCost: number; valueDelta: number }) {
+  private async trail(eid: string | Types.ObjectId, scope: 'store' | 'site', itemId: Types.ObjectId, projectId: Types.ObjectId | null, delta: number, running: number, ctx: TxnCtx | undefined, session?: ClientSession, cost?: { unitCost: number; valueDelta: number }, storeId?: Types.ObjectId | null) {
     if (!ctx) return;
     await this.txns.create([{
-      enterpriseId: oid(eid), scope, projectId, itemId, type: ctx.type, qtyDelta: r4(delta), runningQty: r4(running), unitCost: r4(cost?.unitCost ?? 0), valueDelta: r2(cost?.valueDelta ?? 0), refType: ctx.refType, refId: ctx.refId ? oid(ctx.refId) : undefined, refNumber: ctx.refNumber,
+      enterpriseId: oid(eid), scope, projectId, storeId: storeId ?? null, itemId, type: ctx.type, qtyDelta: r4(delta), runningQty: r4(running), unitCost: r4(cost?.unitCost ?? 0), valueDelta: r2(cost?.valueDelta ?? 0), refType: ctx.refType, refId: ctx.refId ? oid(ctx.refId) : undefined, refNumber: ctx.refNumber,
       counterparty: ctx.counterparty, by: ctx.actor?.sub ? oid(ctx.actor.sub) : undefined, byName: ctx.actor?.name, note: ctx.note,
     }], { session });
   }
@@ -63,18 +67,27 @@ export class ExecCatalogService {
     return { unitCost: r4(uc), valueDelta: r2(valueDelta) };
   }
 
-  /** Atomically changes the central store quantity and value; a decrease never takes it below zero. */
-  async addStoreStock(eid: string | Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession, ctx?: TxnCtx, unitCost?: number) {
-    const cur = await this.items.findOne({ _id: itemId, enterpriseId: oid(eid) }).session(session ?? null);
-    if (!cur) throw new NotFoundException('Item not found');
-    if (delta < 0 && cur.storeQty < -delta - 1e-9) throw new BadRequestException(`Not enough in the store: ${r4(cur.storeQty)} ${cur.unit} of ${cur.name} available`);
-    const cost = this.valueOf(cur.storeQty, cur.storeValue ?? 0, delta, unitCost);
-    const filter: any = { _id: itemId, enterpriseId: oid(eid) };
-    if (delta < 0) filter.storeQty = { $gte: -delta - 1e-9 };
-    const r = await this.items.findOneAndUpdate(filter, { $inc: { storeQty: r4(delta), storeValue: cost.valueDelta } }, { new: true, session });
-    if (!r) throw new BadRequestException(`Not enough in the store: ${r4(cur.storeQty)} ${cur.unit} of ${cur.name} available`);
-    await this.trail(eid, 'store', itemId, null, delta, r.storeQty, ctx, session, cost);
-    return Object.assign(r, { movedAt: cost });
+  /**
+   * Atomically changes what one store holds of an item (and its value); a decrease never takes it below zero. The item's
+   * own storeQty / storeValue stay the totals across every store. Without a store the default store is used.
+   */
+  async addStoreStock(eid: string | Types.ObjectId, itemId: Types.ObjectId, delta: number, session?: ClientSession, ctx?: TxnCtx, unitCost?: number, storeId?: Types.ObjectId | string | null) {
+    const item = await this.items.findOne({ _id: itemId, enterpriseId: oid(eid) }).session(session ?? null);
+    if (!item) throw new NotFoundException('Item not found');
+    const store = storeId ? await this.scope.storeOrFail(String(eid), storeId, delta > 0) : await this.scope.defaultStore(String(eid));
+    const cur = await this.storeStock.findOne({ enterpriseId: oid(eid), storeId: store._id, itemId }).session(session ?? null);
+    const have = cur?.qty ?? 0;
+    const short = () => new BadRequestException(`Not enough in ${store.name}: ${r4(have)} ${item.unit} of ${item.name} available`);
+    if (delta < 0 && have < -delta - 1e-9) throw short();
+    const cost = this.valueOf(have, cur?.value ?? 0, delta, unitCost);
+    const key = { enterpriseId: oid(eid), storeId: store._id, itemId };
+    const bal = delta < 0
+      ? await this.storeStock.findOneAndUpdate({ ...key, qty: { $gte: -delta - 1e-9 } }, { $inc: { qty: r4(delta), value: cost.valueDelta } }, { new: true, session })
+      : await this.storeStock.findOneAndUpdate(key, { $inc: { qty: r4(delta), value: cost.valueDelta } }, { upsert: true, new: true, session });
+    if (!bal) throw short();
+    const r = await this.items.findOneAndUpdate({ _id: itemId, enterpriseId: oid(eid) }, { $inc: { storeQty: r4(delta), storeValue: cost.valueDelta } }, { new: true, session });
+    await this.trail(eid, 'store', itemId, null, delta, bal.qty, ctx, session, cost, store._id);
+    return Object.assign(r!, { movedAt: cost, storeId: store._id, storeName: store.name });
   }
 
   /** Atomically changes what a site holds and its value; a decrease never takes it below zero. */
@@ -93,10 +106,14 @@ export class ExecCatalogService {
     return Object.assign(r!, { movedAt: cost });
   }
 
-  /** Average cost of an item at the store / at a site right now. */
-  async storeAvg(eid: string | Types.ObjectId, itemId: Types.ObjectId, session?: ClientSession) {
-    const it = await this.items.findOne({ _id: itemId, enterpriseId: oid(eid) }).select('storeQty storeValue').session(session ?? null).lean();
-    return it && it.storeQty > 1e-9 ? r4((it.storeValue ?? 0) / it.storeQty) : 0;
+  /** Average cost of an item in one store (default store when none is named). */
+  async storeAvg(eid: string | Types.ObjectId, itemId: Types.ObjectId, session?: ClientSession, storeId?: Types.ObjectId | string | null) {
+    const sid = storeId ? oid(storeId) : (await this.scope.defaultStore(String(eid)))._id;
+    const b = await this.storeStock.findOne({ enterpriseId: oid(eid), storeId: sid, itemId }).session(session ?? null).lean();
+    return b && b.qty > 1e-9 ? r4((b.value ?? 0) / b.qty) : 0;
+  }
+  async storeHolds(eid: string, storeId: Types.ObjectId | string, itemId: Types.ObjectId | string): Promise<number> {
+    return (await this.storeStock.findOne({ enterpriseId: oid(eid), storeId: oid(storeId), itemId: oid(itemId) }).lean())?.qty ?? 0;
   }
   async siteAvg(eid: string | Types.ObjectId, projectId: Types.ObjectId, itemId: Types.ObjectId, session?: ClientSession) {
     const s = await this.siteStock.findOne({ enterpriseId: oid(eid), projectId, itemId }).session(session ?? null).lean();
@@ -114,7 +131,11 @@ export class ExecCatalogService {
     if (!q.includeInactive) filter.active = true;
     if (q.q) filter.name = new RegExp(escapeRegex(q.q), 'i');
     const list = await this.items.find(filter).sort({ group: 1, name: 1 }).limit(2000).lean();
-    const out = list.map((i: any) => ({ ...i, id: String(i._id), _id: undefined, low: i.reorderLevel != null && i.storeQty <= i.reorderLevel }));
+    const bal = await this.storeStock.find({ enterpriseId: oid(eid), itemId: { $in: list.map((i) => i._id) }, qty: { $gt: 1e-9 } }).lean();
+    const names = new Map((await this.stores.find({ enterpriseId: oid(eid) }).select('name').lean()).map((x) => [String(x._id), x.name]));
+    const by = new Map<string, any[]>();
+    for (const b of bal) by.set(String(b.itemId), [...(by.get(String(b.itemId)) ?? []), { storeId: String(b.storeId), name: names.get(String(b.storeId)) ?? 'Store', qty: r4(b.qty), value: r2(b.value ?? 0) }]);
+    const out = list.map((i: any) => ({ ...i, id: String(i._id), _id: undefined, low: i.reorderLevel != null && i.storeQty <= i.reorderLevel, stores: (by.get(String(i._id)) ?? []).sort((a, b) => a.name.localeCompare(b.name)) }));
     return q.lowOnly ? out.filter((i) => i.low) : out;
   }
 
@@ -124,13 +145,14 @@ export class ExecCatalogService {
     if (clash) throw new ConflictException(`"${clash.name}" is already an item - an item can be registered only once`);
   }
 
-  async createItem(eid: string, actor: AuthUser, dto: { name: string; unit: string; group?: string; storeQty?: number; openingRate?: number; reorderLevel?: number }) {
+  async createItem(eid: string, actor: AuthUser, dto: { name: string; unit: string; group?: string; storeQty?: number; openingRate?: number; reorderLevel?: number; storeId?: string }) {
     await this.assertNewName(eid, dto.name);
     dto = { ...dto, name: tidy(dto.name) };
     try {
       const qty = dto.storeQty ?? 0, rate = dto.openingRate ?? 0;
-      const it = await this.items.create({ enterpriseId: oid(eid), name: dto.name, unit: dto.unit, group: dto.group, storeQty: qty, storeValue: r2(qty * rate), reorderLevel: dto.reorderLevel ?? null });
-      if (it.storeQty > 0) await this.trail(eid, 'store', it._id, null, it.storeQty, it.storeQty, { type: 'opening', actor, note: 'Opening stock' }, undefined, { unitCost: rate, valueDelta: r2(qty * rate) });
+      const store = qty > 0 ? await this.scope.storeFor(eid, dto.storeId) : null;
+      let it = await this.items.create({ enterpriseId: oid(eid), name: dto.name, unit: dto.unit, group: dto.group, reorderLevel: dto.reorderLevel ?? null });
+      if (qty > 0) it = (await this.addStoreStock(eid, it._id, qty, undefined, { type: 'opening', actor, note: 'Opening stock' }, rate, store!._id)) as any;
       this.audit.record(actor, 'execution.item_created', 'exec_item', it._id, { name: it.name });
       return it;
     } catch (e: any) {
@@ -149,7 +171,8 @@ export class ExecCatalogService {
   }
 
   /** Bulk create from a spreadsheet; existing names are skipped. */
-  async importItems(eid: string, actor: AuthUser, rows: Array<{ name: string; unit: string; group?: string; qty?: number; rate?: number }>) {
+  async importItems(eid: string, actor: AuthUser, rows: Array<{ name: string; unit: string; group?: string; qty?: number; rate?: number }>, storeId?: string) {
+    if (storeId) await this.scope.storeOrFail(eid, storeId);
     let created = 0;
     let skipped = 0;
     // items already registered and rows seen earlier in the sheet are skipped (and never get stock added)
@@ -159,18 +182,20 @@ export class ExecCatalogService {
       if (!key || !r.unit?.trim() || known.has(key)) { skipped++; continue; }
       known.add(key);
       const qty = Math.max(0, r.qty ?? 0), rate = Math.max(0, r.rate ?? 0);
-      const it = await this.items.create({ enterpriseId: oid(eid), name: tidy(r.name), unit: r.unit.trim(), group: r.group?.trim(), storeQty: qty, storeValue: r2(qty * rate) });
-      if (it.storeQty > 0) await this.trail(eid, 'store', it._id, null, it.storeQty, it.storeQty, { type: 'opening', actor, note: 'Opening stock (import)' }, undefined, { unitCost: rate, valueDelta: r2(qty * rate) });
+      const it = await this.items.create({ enterpriseId: oid(eid), name: tidy(r.name), unit: r.unit.trim(), group: r.group?.trim() });
+      if (qty > 0) await this.addStoreStock(eid, it._id, qty, undefined, { type: 'opening', actor, note: 'Opening stock (import)' }, rate, (await this.scope.storeFor(eid, storeId))._id);
       created++;
     }
     this.audit.record(actor, 'execution.items_imported', 'exec_item', undefined, { created, skipped });
     return { created, skipped };
   }
 
-  /** Counting the store: add or remove stock with a reason (damage, found, correction). Added stock comes in at `rate` (default: the current average). */
-  async adjustStore(eid: string, actor: AuthUser, id: string, delta: number, reason: string, rate?: number) {
+  /** Counting a store: add or remove stock with a reason (damage, found, correction). Added stock comes in at `rate` (default: the current average). Only that store's manager. */
+  async adjustStore(eid: string, actor: AuthUser, id: string, delta: number, reason: string, rate?: number, storeId?: string) {
     if (!delta) throw new BadRequestException('Enter a non-zero quantity');
-    const it = await this.addStoreStock(eid, oid(id), delta, undefined, { type: 'adjustment', actor, refType: 'exec_item', refId: id, note: reason }, delta > 0 ? rate : undefined);
+    const store = await this.scope.storeFor(eid, storeId);
+    await this.scope.assertManagesStore(eid, actor, store._id, 'count or adjust its stock');
+    const it = await this.addStoreStock(eid, oid(id), delta, undefined, { type: 'adjustment', actor, refType: 'exec_item', refId: id, note: reason }, delta > 0 ? rate : undefined, store._id);
     this.audit.record(actor, 'execution.store_adjusted', 'exec_item', it._id, { delta, reason });
     return it;
   }
@@ -196,26 +221,47 @@ export class ExecCatalogService {
 
   // ---------------------------------------------------------------- sites
 
-  /** Every project with its (optional) site assignment and a stock summary. */
+  /**
+   * Every project with its (optional) site assignment and a stock summary. People whose job is tied to particular sites
+   * (supervisor, project manager, procurement manager) see their own sites; jobs that span sites see them all.
+   */
   async listSites(eid: string, actor: AuthUser, mineOnly: boolean) {
     const sites = await this.sites.find({ enterpriseId: oid(eid) }).lean();
     const byProject = new Map(sites.map((s) => [String(s.projectId), s]));
     const projects = await this.projects.find({ enterpriseId: oid(eid), status: { $ne: 'cancelled' } }).select('name code').sort({ name: 1 }).lean();
     const stock = await this.siteStock.aggregate([{ $match: { enterpriseId: oid(eid), qty: { $gt: 0 } } }, { $group: { _id: '$projectId', items: { $sum: 1 } } }]);
     const items = new Map(stock.map((s) => [String(s._id), s.items]));
-    const people = await this.users.refs(sites.flatMap((s) => [s.supervisorId, s.managerId]));
+    const people = await this.users.refs(sites.flatMap((s) => [s.supervisorId, s.managerId, s.procurementManagerId]));
+    const person = (id?: Types.ObjectId | null) => (id ? people.get(String(id)) ?? null : null);
     let rows = projects.map((p: any) => {
       const s = byProject.get(String(p._id));
-      return { projectId: String(p._id), name: p.name, code: p.code, supervisor: s?.supervisorId ? people.get(String(s.supervisorId)) ?? null : null, manager: s?.managerId ? people.get(String(s.managerId)) ?? null : null, supervisorId: s?.supervisorId ? String(s.supervisorId) : null, managerId: s?.managerId ? String(s.managerId) : null, stockedItems: items.get(String(p._id)) ?? 0 };
+      return {
+        projectId: String(p._id), name: p.name, code: p.code,
+        supervisor: person(s?.supervisorId), manager: person(s?.managerId), procurementManager: person(s?.procurementManagerId),
+        supervisorId: s?.supervisorId ? String(s.supervisorId) : null, managerId: s?.managerId ? String(s.managerId) : null, procurementManagerId: s?.procurementManagerId ? String(s.procurementManagerId) : null,
+        stockedItems: items.get(String(p._id)) ?? 0,
+      };
     });
-    if (mineOnly) rows = rows.filter((r) => r.supervisorId === actor.sub || r.managerId === actor.sub);
+    if (mineOnly || !this.scope.seesAllSites(actor)) {
+      const mine = new Set((await this.scope.scope(eid, actor)).projects.map(String));
+      rows = rows.filter((r) => mine.has(r.projectId));
+    }
     return rows;
   }
 
-  async assignSite(eid: string, actor: AuthUser, projectId: string, supervisorId: string | null, managerId: string | null) {
+  /** Sets who supervises, manages (level 1) and procures for (level 2) a site. Fields left out are unchanged; null clears one. */
+  async assignSite(eid: string, actor: AuthUser, projectId: string, a: { supervisorId?: string | null; managerId?: string | null; procurementManagerId?: string | null }) {
     if (!(await this.projects.exists({ _id: oid(projectId), enterpriseId: oid(eid) }))) throw new NotFoundException('Project not found');
-    const s = await this.sites.findOneAndUpdate({ enterpriseId: oid(eid), projectId: oid(projectId) }, { supervisorId: supervisorId ? oid(supervisorId) : null, managerId: managerId ? oid(managerId) : null }, { upsert: true, new: true });
-    this.audit.record(actor, 'execution.site_assigned', 'exec_site', s._id, { projectId, supervisorId, managerId });
+    const cur = await this.sites.findOne({ enterpriseId: oid(eid), projectId: oid(projectId) }).lean();
+    const patch: any = {};
+    for (const [key, role] of [['supervisorId', 'supervisor'], ['managerId', 'project_manager'], ['procurementManagerId', 'procurement_manager']] as const) {
+      const v = (a as any)[key];
+      if (v === undefined) continue;
+      if (v && !eq((cur as any)?.[key] ?? '', v)) await this.scope.assertEligible(eid, v, role);
+      patch[key] = v ? oid(v) : null;
+    }
+    const s = await this.sites.findOneAndUpdate({ enterpriseId: oid(eid), projectId: oid(projectId) }, { $set: patch }, { upsert: true, new: true });
+    this.audit.record(actor, 'execution.site_assigned', 'exec_site', s._id, { projectId, ...a });
     return s;
   }
 
@@ -237,22 +283,96 @@ export class ExecCatalogService {
     return rows.map((r: any) => ({ siteId: String(r.projectId), name: ps.get(String(r.projectId)), qty: r.qty }));
   }
 
+  // ---------------------------------------------------------------- stores
+
+  /** Stores with their manager and what they hold. Everyone in execution sees what each store holds (it decides where a request is served from). */
+  async listStores(eid: string, actor: AuthUser, seeCosts: boolean) {
+    await this.scope.defaultStore(eid);
+    const [stores, bal] = await Promise.all([
+      this.stores.find({ enterpriseId: oid(eid) }).sort({ active: -1, name: 1 }).lean(),
+      this.storeStock.aggregate([{ $match: { enterpriseId: oid(eid), qty: { $gt: 1e-9 } } }, { $group: { _id: '$storeId', items: { $sum: 1 }, value: { $sum: '$value' } } }]),
+    ]);
+    const by = new Map(bal.map((b) => [String(b._id), b]));
+    const people = await this.users.refs(stores.map((s) => s.managerId));
+    const mine = (await this.scope.scope(eid, actor)).stores.map(String);
+    return stores.map((s: any) => ({
+      id: String(s._id), name: s.name, code: s.code ?? null, address: s.address ?? null, active: s.active !== false, isDefault: !!s.isDefault,
+      managerId: s.managerId ? String(s.managerId) : null, manager: s.managerId ? people.get(String(s.managerId)) ?? null : null,
+      items: by.get(String(s._id))?.items ?? 0, ...(seeCosts ? { value: r2(by.get(String(s._id))?.value ?? 0) } : {}),
+      mine: mine.includes(String(s._id)) || actor.permissions.has('execution.store'),
+    }));
+  }
+
+  /** Adds or changes a store. Details need "Manage stores"; the store manager needs "Assign" - two separate permissions, like for sites. */
+  async saveStore(eid: string, actor: AuthUser, id: string | null, dto: { name?: string; code?: string; address?: string; active?: boolean; managerId?: string | null }) {
+    const manage = actor.permissions.has('execution.stores_manage');
+    const assign = actor.permissions.has('execution.assign');
+    const changesDetails = ['name', 'code', 'address', 'active'].some((k) => (dto as any)[k] !== undefined);
+    if ((changesDetails || !id) && !manage) throw new ForbiddenException('You need "Manage stores" to add or edit stores');
+    if (dto.managerId !== undefined && !assign) throw new ForbiddenException('You need "Assign" to change a store manager');
+    const st = id ? await this.stores.findOne({ _id: oid(id), enterpriseId: oid(eid) }) : new this.stores({ enterpriseId: oid(eid), name: dto.name });
+    if (!st) throw new NotFoundException('Store not found');
+    if (!id) {
+      if (!dto.name?.trim()) throw new BadRequestException('Give the store a name');
+      st.isDefault = !(await this.stores.exists({ enterpriseId: oid(eid) }));
+    }
+    if (dto.name !== undefined) st.name = tidy(dto.name);
+    if (dto.code !== undefined) st.code = dto.code.trim() || undefined;
+    if (dto.address !== undefined) st.address = dto.address.trim() || undefined;
+    if (dto.active === false && st.active !== false) {
+      if (await this.storeStock.exists({ storeId: st._id, qty: { $gt: 1e-9 } })) throw new BadRequestException(`${st.name} still holds stock - issue, return or adjust it out before closing the store`);
+      if (st.isDefault) {
+        const next = await this.stores.findOne({ enterpriseId: oid(eid), _id: { $ne: st._id }, active: true }).sort({ createdAt: 1 });
+        if (next) { await this.stores.updateOne({ _id: next._id }, { $set: { isDefault: true } }); st.isDefault = false; }
+      }
+    }
+    if (dto.active !== undefined) st.active = dto.active;
+    if (dto.managerId !== undefined) {
+      if (dto.managerId) await this.scope.assertEligible(eid, dto.managerId, 'store_manager');
+      st.managerId = dto.managerId ? oid(dto.managerId) : null;
+    }
+    if ((await this.stores.find({ enterpriseId: oid(eid), _id: { $ne: st._id } }).select('name').lean()).some((x) => itemKey(x.name) === itemKey(st.name))) throw new ConflictException(`There is already a store called "${st.name}"`);
+    try {
+      await st.save();
+    } catch (e: any) {
+      if (e?.code === 11000) throw new ConflictException(`There is already a store called "${st.name}"`);
+      throw e;
+    }
+    this.audit.record(actor, id ? 'execution.store_updated' : 'execution.store_created', 'exec_store', st._id, { name: st.name, ...dto });
+    return st;
+  }
+
+  /** One store's stock, item by item. */
+  async stockInStore(eid: string, storeId: string, seeCosts: boolean) {
+    await this.scope.storeOrFail(eid, storeId, false);
+    const rows = await this.storeStock.find({ enterpriseId: oid(eid), storeId: oid(storeId), qty: { $gt: 1e-9 } }).lean();
+    const items = new Map((await this.items.find({ _id: { $in: rows.map((r) => r.itemId) } }).select('name unit group reorderLevel').lean()).map((i) => [String(i._id), i]));
+    return rows
+      .map((r: any) => { const i = items.get(String(r.itemId)); return { itemId: String(r.itemId), name: i?.name, unit: i?.unit, group: i?.group ?? null, qty: r4(r.qty), ...(seeCosts ? { value: r2(r.value ?? 0), avgCost: r.qty > 1e-9 ? r4((r.value ?? 0) / r.qty) : 0 } : {}) }; })
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+
   // ---------------------------------------------------------------- transactions
 
   /**
-   * The stock trail of the central store (scope=store) or of sites (scope=site, optionally one project).
-   * People who are not store / procurement / admin only see the sites they supervise or manage.
+   * The stock trail of the stores (scope=store, optionally one store) or of sites (scope=site, optionally one project).
+   * Store and site managers see the trail of the stores they run and the sites they have a part in; the blanket jobs see all.
    */
-  async transactions(eid: string, actor: AuthUser, q: { scope?: 'store' | 'site'; projectId?: string; itemId?: string; type?: string; from?: string; to?: string; q?: string; page?: number; limit?: number }) {
+  async transactions(eid: string, actor: AuthUser, q: { scope?: 'store' | 'site'; projectId?: string; storeId?: string; itemId?: string; type?: string; from?: string; to?: string; q?: string; page?: number; limit?: number }) {
     const filter: any = { enterpriseId: oid(eid) };
-    const seesAll = ['execution.view_all', 'execution.allocate', 'execution.store', 'execution.procure', 'execution.catalog'].some((p) => actor.permissions.has(p));
+    const seesAll = ['execution.view_all', 'execution.allocate', 'execution.store', 'execution.catalog', 'execution.approve_procurement'].some((p) => actor.permissions.has(p));
     if (q.scope) filter.scope = q.scope;
     if (q.projectId) filter.projectId = oid(q.projectId);
+    if (q.storeId) filter.storeId = oid(q.storeId);
     if (!seesAll) {
-      const mine = await this.sites.find({ enterpriseId: oid(eid), $or: [{ supervisorId: oid(actor.sub) }, { managerId: oid(actor.sub) }] }).select('projectId').lean();
-      const ids = mine.map((m) => m.projectId);
-      filter.scope = 'site';
-      filter.projectId = q.projectId ? (ids.some((i) => String(i) === q.projectId) ? oid(q.projectId) : { $in: [] }) : { $in: ids };
+      const sc = await this.scope.scope(eid, actor);
+      const inSites = (id?: string) => (id ? (sc.projects.some((p) => String(p) === id) ? [oid(id)] : []) : sc.projects);
+      const inStores = (id?: string) => (id ? (sc.stores.some((p) => String(p) === id) ? [oid(id)] : []) : sc.stores);
+      const sites = { scope: 'site', projectId: { $in: inSites(q.projectId) } };
+      const stores = { scope: 'store', storeId: { $in: inStores(q.storeId) } };
+      delete filter.scope; delete filter.projectId; delete filter.storeId;
+      const wants = q.scope === 'site' ? [sites] : q.scope === 'store' ? [stores] : [sites, stores];
+      filter.$or = wants;
     }
     if (q.itemId) filter.itemId = oid(q.itemId);
     if (q.type) filter.type = q.type;
@@ -265,8 +385,9 @@ export class ExecCatalogService {
     const [rows, total] = await Promise.all([this.txns.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.txns.countDocuments(filter)]);
     const items = new Map((await this.items.find({ _id: { $in: rows.map((r) => r.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
     const projects = new Map((await this.projects.find({ _id: { $in: rows.map((r) => r.projectId).filter(Boolean) } }).select('name').lean()).map((p) => [String(p._id), p.name]));
+    const storeNames = new Map((await this.stores.find({ enterpriseId: oid(eid) }).select('name').lean()).map((x) => [String(x._id), x.name]));
     return {
-      items: rows.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, itemName: items.get(String(r.itemId))?.name, unit: items.get(String(r.itemId))?.unit, siteName: r.projectId ? projects.get(String(r.projectId)) : null })),
+      items: rows.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, itemName: items.get(String(r.itemId))?.name, unit: items.get(String(r.itemId))?.unit, siteName: r.projectId ? projects.get(String(r.projectId)) : null, storeName: r.storeId ? storeNames.get(String(r.storeId)) ?? 'Store' : r.scope === 'store' ? 'Central store' : null })),
       total, page, limit,
     };
   }

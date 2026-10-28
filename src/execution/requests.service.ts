@@ -19,8 +19,12 @@ import { ExecFulfilment, ExecItem, ExecPurchase, ExecRequest, ExecSite } from '.
 import { refreshLine, unallocatedOf } from './line-state';
 import { ExecLoansService } from './loans.service';
 import { ExecPoService } from './po.service';
+import { ExecScopeService } from './scope.service';
 
 export interface AllocationInput {
+  /** quantity per store - procurement decides which store(s) provide the line */
+  stores?: Array<{ storeId: string; qty: number }>;
+  /** legacy: quantity from the default store */
   fromStore?: number;
   localPurchase?: number;
   purchase?: number;
@@ -31,6 +35,9 @@ export interface AllocationInput {
   siteToSite?: Array<{ siteId: string; qty: number; transferType?: 'permanent' | 'loan' }>;
 }
 export interface ReceiveInput {
+  /** what arrived from each store (a line can be served by several) */
+  stores?: Array<{ storeId: string; qty: number }>;
+  /** legacy: what arrived from the stores, in total (taken from the dispatched deliveries in turn) */
   fromStore?: number;
   localPurchase?: number;
   /** total bill amount of the local purchase received now (before GST) */
@@ -66,6 +73,7 @@ export class ExecRequestsService {
     @InjectModel(ExecSite.name) private readonly sites: Model<ExecSite>,
     @InjectModel(Project.name) private readonly projects: Model<Project>,
     private readonly catalog: ExecCatalogService,
+    private readonly scope: ExecScopeService,
     private readonly boq: ExecBoqService,
     private readonly cost: ExecCostService,
     private readonly po: ExecPoService,
@@ -76,10 +84,6 @@ export class ExecRequestsService {
     private readonly users: UsersService,
     private readonly audit: AuditService,
   ) {}
-
-  private seesAll(actor: AuthUser) {
-    return [P.viewAll, P.approveProcurement, P.store, P.procure].some((p) => actor.permissions.has(p));
-  }
 
   // ---------------------------------------------------------------- raising
 
@@ -180,7 +184,7 @@ export class ExecRequestsService {
       }
     }
     await r.save();
-    if (ok.length) await this.notifications.notifyPermission(eid, P.approveProcurement, { type: 'execution.request_pm_approved', title: `Request #${r.number} from ${r.projectName} is ready for procurement`, body: ok.join(', '), link: `/execution/requests/${r._id}` }, actor.sub);
+    if (ok.length) await this.scope.notifyProcurement(eid, r.projectId, { type: 'execution.request_pm_approved', title: `Request #${r.number} from ${r.projectName} is ready for procurement`, body: ok.join(', '), link: `/execution/requests/${r._id}` }, actor.sub);
     if (no.length) await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.line_rejected', title: `Not approved: ${no.join(', ')}`, body: `Request #${r.number}`, link: `/execution/requests/${r._id}` });
     this.audit.record(actor, 'execution.request_pm_decided', 'exec_request', r._id, { number: r.number, approved: ok.length, rejected: no.length });
     return r;
@@ -188,7 +192,8 @@ export class ExecRequestsService {
 
   // ---------------------------------------------------------------- level 2: procurement (approves + decides how)
 
-  private procurementChecks(actor: AuthUser, r: ExecRequest, l: { pmApprovedBy?: Types.ObjectId }) {
+  private async procurementChecks(eid: string, actor: AuthUser, r: ExecRequest, l: { pmApprovedBy?: Types.ObjectId }) {
+    await this.scope.assertProcurementOf(eid, actor, r.projectId, r.projectName, 'decide this request');
     notSelf(actor, r.requestedBy, 'request');
     if (l.pmApprovedBy && eq(l.pmApprovedBy, actor.sub)) throw new ForbiddenException('You approved this as project manager - procurement approval must come from someone else');
   }
@@ -197,7 +202,7 @@ export class ExecRequestsService {
     const r = await this.load(eid, id);
     const l = this.lineOf(r, lineId);
     if (l.status !== 'pm_approved') throw new BadRequestException(l.status === 'created' ? 'The project manager has to decide first' : 'This line has already been decided');
-    this.procurementChecks(actor, r, l);
+    await this.procurementChecks(eid, actor, r, l);
     Object.assign(l, { status: 'rejected', rejectionReason: reason, processedBy: oid(actor.sub), processedAt: new Date() });
     r.history.push(historyEntry(actor, 'rejected', `Procurement rejected ${l.itemName} (${l.pmQty ?? l.qty} ${l.unit})`, reason));
     await r.save();
@@ -207,8 +212,8 @@ export class ExecRequestsService {
   }
 
   /** Quantity of an item already promised (not yet received) from the store / from a given site. */
-  private async promised(eid: string, itemId: Types.ObjectId, kind: 'store' | 'site', fromSiteId?: Types.ObjectId, session?: ClientSession) {
-    const rows = await this.fulfilments.find({ enterpriseId: oid(eid), itemId, kind, status: { $in: ['awaiting_provider', 'created', 'dispatched'] }, ...(fromSiteId ? { fromSiteId } : {}) }).session(session ?? null).lean();
+  private async promised(eid: string, itemId: Types.ObjectId, kind: 'store' | 'site', fromSiteId?: Types.ObjectId, session?: ClientSession, storeId?: Types.ObjectId) {
+    const rows = await this.fulfilments.find({ enterpriseId: oid(eid), itemId, kind, status: { $in: ['awaiting_provider', 'created', 'dispatched'] }, ...(fromSiteId ? { fromSiteId } : {}), ...(storeId ? { storeId } : {}) }).session(session ?? null).lean();
     return r4(rows.reduce((a, f) => a + (f.qty - f.received - (f.closedQty ?? 0)), 0));
   }
 
@@ -223,10 +228,26 @@ export class ExecRequestsService {
       const line = this.lineOf(r, lineId);
       if (line.status === 'created') throw new BadRequestException('The project manager has to approve this line first');
       if (!['pm_approved', 'approved'].includes(line.status)) throw new BadRequestException('This line has already been decided');
-      this.procurementChecks(actor, r, line);
+      await this.procurementChecks(eid, actor, r, line);
       const existing = await this.fulfilments.find({ requestId: r._id, lineId: line._id }).session(session ?? null).lean();
       const open = unallocatedOf(line, existing);
-      const store = r4(a.fromStore ?? 0), local = r4(a.localPurchase ?? 0), buy = r4(a.purchase ?? 0);
+      // the store(s) that provide the line are procurement's decision; a bare quantity means the only / default store
+      const fromStores: Array<{ storeId: Types.ObjectId; qty: number; name: string }> = [];
+      const asked = (a.stores ?? []).filter((x) => x.qty > 0);
+      if (new Set(asked.map((x) => x.storeId)).size !== asked.length) throw new BadRequestException('List each store only once');
+      for (const x of asked) {
+        const st = await this.scope.storeOrFail(eid, x.storeId);
+        fromStores.push({ storeId: st._id, qty: r4(x.qty), name: st.name });
+      }
+      if ((a.fromStore ?? 0) > 0) {
+        const open = await this.catalog.stores.find({ enterpriseId: oid(eid), active: true }).select('_id').limit(2).lean();
+        if (open.length > 1) throw new BadRequestException('Choose which store provides this');
+        const st = await this.scope.defaultStore(eid);
+        const at = fromStores.find((x) => eq(x.storeId, st._id));
+        if (at) at.qty = r4(at.qty + a.fromStore!); else fromStores.push({ storeId: st._id, qty: r4(a.fromStore!), name: st.name });
+      }
+      const store = r4(fromStores.reduce((x, y) => x + y.qty, 0));
+      const local = r4(a.localPurchase ?? 0), buy = r4(a.purchase ?? 0);
       const borrow = (a.siteToSite ?? []).filter((s) => s.qty > 0);
       const total = r4(store + local + buy + borrow.reduce((x, s) => x + s.qty, 0));
       if ([store, local, buy].some((n) => n < 0)) throw new BadRequestException('Quantities cannot be negative');
@@ -236,9 +257,9 @@ export class ExecRequestsService {
 
       const item = await this.items.findById(line.itemId).session(session ?? null);
       if (!item) throw new NotFoundException('Item not found');
-      if (store > 0) {
-        const free = r4(item.storeQty - (await this.promised(eid, item._id, 'store', undefined, session)));
-        if (store > free + 1e-9) throw new BadRequestException(`Only ${free} ${item.unit} of ${item.name} is free in the store`);
+      for (const fs of fromStores) {
+        const free = r4((await this.catalog.storeHolds(eid, fs.storeId, item._id)) - (await this.promised(eid, item._id, 'store', undefined, session, fs.storeId)));
+        if (fs.qty > free + 1e-9) throw new BadRequestException(`Only ${Math.max(0, free)} ${item.unit} of ${item.name} is free in ${fs.name}`);
       }
       if (buy > 0) {
         if (!a.vendorId) throw new BadRequestException('Choose the vendor for the purchase');
@@ -256,7 +277,7 @@ export class ExecRequestsService {
       }
 
       const base = { history: [historyEntry(actor, 'created', 'Allocated by procurement')], enterpriseId: oid(eid), requestId: r._id, lineId: line._id, requestNumber: r.number, projectId: r.projectId, projectName: r.projectName, itemId: line.itemId, itemName: line.itemName, unit: line.unit };
-      if (store > 0) await this.fulfilments.create([{ ...base, kind: 'store', qty: store, status: 'created' }], { session });
+      for (const fs of fromStores) await this.fulfilments.create([{ ...base, kind: 'store', qty: fs.qty, storeId: fs.storeId, storeName: fs.name, status: 'created' }], { session });
       if (local > 0) await this.fulfilments.create([{ ...base, kind: 'local', qty: local, status: 'created' }], { session });
       for (const s of sources) await this.fulfilments.create([{ ...base, kind: 'site', qty: s.qty, fromSiteId: s.siteId, fromSiteName: s.siteName, transferType: s.transferType, status: 'awaiting_provider' }], { session });
       let vendorName: string | undefined;
@@ -275,12 +296,12 @@ export class ExecRequestsService {
         siteToSite: [...(prev.siteToSite ?? []), ...sources],
       } as any;
       Object.assign(line, { status: 'approved', processedBy: oid(actor.sub), processedAt: new Date() });
-      const parts = [store > 0 && `${store} from the store`, ...sources.map((x) => `${x.qty} from ${x.siteName}${x.transferType === 'loan' ? ' (loan)' : ''}`), local > 0 && `${local} bought locally`, buy > 0 && `${buy} on a PO to ${vendorName}`].filter(Boolean);
+      const parts = [...fromStores.map((x) => `${x.qty} from ${x.name}`), ...sources.map((x) => `${x.qty} from ${x.siteName}${x.transferType === 'loan' ? ' (loan)' : ''}`), local > 0 && `${local} bought locally`, buy > 0 && `${buy} on a PO to ${vendorName}`].filter(Boolean);
       r.history.push(historyEntry(actor, 'approved', `Procurement approved ${total} ${line.unit} ${line.itemName}: ${parts.join(', ')}`, undefined, { item: line.itemName, store, local, purchase: buy, vendor: vendorName, sites: sources.map((x) => ({ site: x.siteName, qty: x.qty, type: x.transferType })) }));
       await r.save({ session: session ?? undefined });
 
       await this.notifications.notify(eid, [r.requestedBy], { type: 'execution.line_approved', title: `${line.itemName} approved for ${r.projectName}`, body: `Request #${r.number}: ${parts.join(', ')}`, link: `/execution/requests/${r._id}` });
-      if (store > 0) await this.notifications.notifyPermission(eid, P.store, { type: 'execution.dispatch_needed', title: `Dispatch ${store} ${line.unit} ${line.itemName} to ${r.projectName}`, body: `Request #${r.number}`, link: '/execution/dispatches' }, actor.sub);
+      for (const fs of fromStores) await this.scope.notifyStore(eid, fs.storeId, { type: 'execution.dispatch_needed', title: `Dispatch ${fs.qty} ${line.unit} ${line.itemName} from ${fs.name} to ${r.projectName}`, body: `Request #${r.number}`, link: '/execution/dispatches' }, actor.sub);
       for (const s of sources) {
         const from = await this.catalog.siteFor(eid, s.siteId);
         await this.notifications.notify(eid, [from?.managerId], { type: 'execution.transfer_approval', title: `Approve giving ${s.qty} ${line.unit} ${line.itemName} to ${r.projectName}${s.transferType === 'loan' ? ' on loan' : ''}`, body: `Request #${r.number}`, link: '/execution/transfers' });
@@ -294,6 +315,7 @@ export class ExecRequestsService {
   async shortClose(eid: string, actor: AuthUser, id: string, lineId: string, reason?: string) {
     const r = await this.load(eid, id);
     const l = this.lineOf(r, lineId);
+    await this.scope.assertProcurementOf(eid, actor, r.projectId, r.projectName, 'close the rest of this request short');
     if (l.status !== 'approved') throw new BadRequestException('Only an approved line can be closed short');
     const fs = await this.fulfilments.find({ requestId: r._id, lineId: l._id }).lean();
     const open = unallocatedOf(l, fs);
@@ -323,7 +345,7 @@ export class ExecRequestsService {
       await this.notifications.notify(eid, [from.supervisorId], { type: 'execution.dispatch_needed', title: `Send ${f.qty} ${f.unit} ${f.itemName} to ${f.projectName}`, body: `Request #${f.requestNumber}`, link: '/execution/dispatches' });
     } else {
       await refreshLine(this.requests, this.fulfilments, f.requestId, f.lineId);
-      await this.notifications.notifyPermission(eid, P.approveProcurement, { type: 'execution.transfer_rejected', title: `${f.fromSiteName} will not provide ${f.qty} ${f.unit} ${f.itemName}`, body: `Request #${f.requestNumber} - allocate it another way`, link: `/execution/requests/${f.requestId}` }, actor.sub);
+      await this.scope.notifyProcurement(eid, f.projectId, { type: 'execution.transfer_rejected', title: `${f.fromSiteName} will not provide ${f.qty} ${f.unit} ${f.itemName}`, body: `Request #${f.requestNumber} - allocate it another way`, link: `/execution/requests/${f.requestId}` }, actor.sub);
     }
     this.audit.record(actor, `execution.transfer_${approve ? 'approved' : 'rejected'}`, 'exec_fulfilment', f._id, { qty: f.qty });
     return f;
@@ -339,7 +361,7 @@ export class ExecRequestsService {
     if (f.status === 'awaiting_provider') throw new BadRequestException(`${f.fromSiteName}'s project manager has not approved this transfer yet`);
     if (f.status !== 'created') throw new BadRequestException('Already dispatched');
     if (f.kind === 'store') {
-      if (!actor.permissions.has(P.store)) throw new ForbiddenException('Only the store can dispatch this');
+      await this.scope.assertManagesStore(eid, actor, f.storeId ?? (await this.scope.defaultStore(eid))._id, 'dispatch from it');
     } else {
       const from = await this.catalog.siteFor(eid, f.fromSiteId!);
       if (!from?.supervisorId || !eq(from.supervisorId, actor.sub)) throw new ForbiddenException('Only the supervisor of the providing site can dispatch this');
@@ -347,7 +369,7 @@ export class ExecRequestsService {
     f.status = 'dispatched';
     f.dispatchedBy = oid(actor.sub);
     f.dispatchedAt = new Date();
-    const from = f.kind === 'store' ? 'the store' : f.fromSiteName;
+    const from = f.kind === 'store' ? f.storeName ?? 'the store' : f.fromSiteName;
     f.history.push(historyEntry(actor, 'dispatched', `Dispatched ${f.qty} ${f.unit} from ${from}`));
     await f.save();
     await this.requests.updateOne({ _id: f.requestId }, { $push: { history: historyEntry(actor, 'dispatched', `Dispatched ${f.qty} ${f.unit} ${f.itemName} from ${from}`, undefined, { item: f.itemName, qty: f.qty, from }) } });
@@ -373,7 +395,7 @@ export class ExecRequestsService {
 
       const book = async (f: ExecFulfilment & { _id: Types.ObjectId; save: (o?: any) => Promise<any> }, qty: number) => {
         if (qty <= 0) return 0;
-        if (['store', 'site'].includes(f.kind) && f.status !== 'dispatched' && f.status !== 'received') throw new BadRequestException(`The ${f.kind === 'store' ? 'store' : f.fromSiteName} has not dispatched ${f.itemName} yet`);
+        if (['store', 'site'].includes(f.kind) && f.status !== 'dispatched' && f.status !== 'received') throw new BadRequestException(`${f.kind === 'store' ? f.storeName ?? 'The store' : f.fromSiteName} has not dispatched ${f.itemName} yet`);
         const due = r4(f.qty - f.received - (f.closedQty ?? 0));
         if (qty > due + 1e-9) throw new BadRequestException(`Only ${due} ${f.unit} is still due on that channel`);
         const ref = { refType: 'exec_request', refId: r._id, refNumber: r.number, actor };
@@ -382,11 +404,12 @@ export class ExecRequestsService {
         let bill: any = null;
         let channel = '';
         if (f.kind === 'store') {
-          const out = await this.catalog.addStoreStock(eid, f.itemId, -qty, session, { ...ref, type: 'issued_to_site', counterparty: r.projectName });
+          const out = await this.catalog.addStoreStock(eid, f.itemId, -qty, session, { ...ref, type: 'issued_to_site', counterparty: r.projectName }, undefined, f.storeId);
           amount = r2(-out.movedAt.valueDelta);
-          await this.catalog.addSiteStock(eid, r.projectId, f.itemId, qty, session, { ...ref, type: 'receipt_from_store', counterparty: 'Central store' }, amount / qty);
-          await this.cost.book(eid, { ...ledger, source: 'store_issue', qty, unitCost: amount / qty, amount, counterparty: 'Central store' }, actor, session);
-          channel = 'the store';
+          const storeName = f.storeName ?? out.storeName ?? 'Central store';
+          await this.catalog.addSiteStock(eid, r.projectId, f.itemId, qty, session, { ...ref, type: 'receipt_from_store', counterparty: storeName }, amount / qty);
+          await this.cost.book(eid, { ...ledger, source: 'store_issue', qty, unitCost: amount / qty, amount, counterparty: storeName }, actor, session);
+          channel = storeName;
         } else if (f.kind === 'site') {
           const loan = f.transferType === 'loan';
           const out = await this.catalog.addSiteStock(eid, f.fromSiteId!, f.itemId, -qty, session, { ...ref, type: loan ? 'lent_to_site' : 'transferred_to_site', counterparty: r.projectName });
@@ -432,10 +455,27 @@ export class ExecRequestsService {
       };
       const pick = (kind: string, siteId?: string) => fs.find((f) => f.kind === kind && f.status !== 'received' && (!siteId || String(f.fromSiteId) === siteId)) ?? fs.find((f) => f.kind === kind && (!siteId || String(f.fromSiteId) === siteId));
       let total = 0;
-      for (const [kind, qty] of [['store', input.fromStore], ['local', input.localPurchase], ['purchase', input.purchase]] as const) {
+      for (const s of input.stores ?? []) {
+        if (!(s.qty > 0)) continue;
+        const f = fs.find((x) => x.kind === 'store' && x.status !== 'received' && String(x.storeId) === s.storeId) ?? fs.find((x) => x.kind === 'store' && String(x.storeId) === s.storeId);
+        if (!f) throw new BadRequestException('That store is not providing this line');
+        total += await book(f as any, s.qty);
+      }
+      let spread = r4(input.fromStore ?? 0);
+      for (const f of fs.filter((x) => x.kind === 'store' && x.status === 'dispatched')) {
+        if (spread <= 1e-9) break;
+        const take = Math.min(spread, r4(f.qty - f.received - (f.closedQty ?? 0)));
+        if (take > 1e-9) { total += await book(f as any, take); spread = r4(spread - take); }
+      }
+      if (spread > 1e-9) {
+        const f = fs.find((x) => x.kind === 'store' && x.status !== 'received');
+        if (!f) throw new BadRequestException('This line has no store issue to receive');
+        total += await book(f as any, spread);
+      }
+      for (const [kind, qty] of [['local', input.localPurchase], ['purchase', input.purchase]] as const) {
         if (!qty || qty <= 0) continue;
         const f = pick(kind);
-        if (!f) throw new BadRequestException(`This line has no ${kind === 'store' ? 'store issue' : kind === 'local' ? 'local purchase' : 'vendor purchase'} to receive`);
+        if (!f) throw new BadRequestException(`This line has no ${kind === 'local' ? 'local purchase' : 'vendor purchase'} to receive`);
         total += await book(f as any, qty);
       }
       for (const s of input.siteToSite ?? []) {
@@ -453,22 +493,29 @@ export class ExecRequestsService {
 
   // ---------------------------------------------------------------- queries
 
+  /**
+   * Which requests a person sees. Everyone sees what they raised; supervisors, project managers and procurement managers
+   * see every request of the sites they have a part in (whatever its stage, so they can follow it through); sites asked to
+   * give material see those requests; store managers see the requests their store has to serve. The blanket jobs see all.
+   */
   private async scopeFilter(eid: string, actor: AuthUser) {
-    if (this.seesAll(actor)) return {};
-    const mine = await this.sites.find({ enterpriseId: oid(eid), $or: [{ supervisorId: oid(actor.sub) }, { managerId: oid(actor.sub) }] }).select('projectId').lean();
-    // providing sites see the requests they are asked to give to
-    const giving = await this.fulfilments.find({ enterpriseId: oid(eid), kind: 'site', fromSiteId: { $in: mine.map((m) => m.projectId) } }).select('requestId').lean();
-    return { $or: [{ requestedBy: oid(actor.sub) }, { projectId: { $in: mine.map((m) => m.projectId) } }, { _id: { $in: giving.map((g) => g.requestId) } }] };
+    const sc = await this.scope.scope(eid, actor);
+    if (sc.all) return {};
+    const giving = sc.projects.length ? await this.fulfilments.find({ enterpriseId: oid(eid), kind: 'site', fromSiteId: { $in: sc.projects } }).select('requestId').lean() : [];
+    const serving = sc.stores.length ? await this.fulfilments.find({ enterpriseId: oid(eid), kind: 'store', storeId: { $in: sc.stores } }).select('requestId').lean() : [];
+    return { $or: [{ requestedBy: oid(actor.sub) }, { projectId: { $in: sc.projects } }, { _id: { $in: [...giving, ...serving].map((g) => g.requestId) } }] };
   }
 
   async list(eid: string, actor: AuthUser, q: { projectId?: string; status?: string; awaiting?: string; page?: number; limit?: number }) {
     const filter: any = { enterpriseId: oid(eid), ...(await this.scopeFilter(eid, actor)) };
     if (q.projectId) filter.projectId = oid(q.projectId);
     if (q.awaiting === 'pm') {
-      const managed = await this.sites.find({ enterpriseId: oid(eid), managerId: oid(actor.sub) }).select('projectId').lean();
-      filter.projectId = { $in: managed.map((m) => m.projectId) };
+      filter.projectId = { $in: (await this.scope.scope(eid, actor)).managed };
       filter['lines.status'] = 'created';
-    } else if (q.awaiting === 'procurement') filter['lines.status'] = 'pm_approved';
+    } else if (q.awaiting === 'procurement') {
+      filter['lines.status'] = 'pm_approved';
+      if (!actor.permissions.has(P.approveProcurement)) filter.projectId = { $in: (await this.scope.scope(eid, actor)).procured };
+    }
     const all = await this.requests.find(filter).sort({ createdAt: -1 }).limit(1000).lean();
     let rows = all.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, status: requestStatus(r.lines), flagged: r.lines.some((l: any) => l.boq?.flagged && ['created', 'pm_approved'].includes(l.status)), lines: r.lines.map((l: any) => ({ ...l, id: String(l._id), _id: undefined })) }));
     if (q.status) rows = rows.filter((r) => r.status === q.status);
@@ -487,14 +534,27 @@ export class ExecRequestsService {
     }
     const fs = await this.fulfilments.find({ enterpriseId: oid(eid), requestId: r._id }).sort({ createdAt: 1 }).lean();
     const site = await this.catalog.siteFor(eid, r.projectId);
-    const people = await this.users.refs([r.requestedBy, site?.supervisorId, site?.managerId, ...r.lines.flatMap((l) => [l.processedBy, l.cancelledBy, l.pmApprovedBy]), ...fs.flatMap((f) => [f.dispatchedBy, f.receivedBy, f.providerDecidedBy])]);
+    const people = await this.users.refs([r.requestedBy, site?.supervisorId, site?.managerId, site?.procurementManagerId, ...r.lines.flatMap((l) => [l.processedBy, l.cancelledBy, l.pmApprovedBy]), ...fs.flatMap((f) => [f.dispatchedBy, f.receivedBy, f.providerDecidedBy])]);
     const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     const boq = await this.boq.approved(eid, r.projectId);
     const usage = await this.boq.usage(eid, r.projectId);
     const flagPercent = await this.boq.flagPercent(eid, r.projectId);
     const json: any = r.toJSON();
+    const procurement = await this.scope.isProcurementOf(eid, actor, r.projectId);
+    const sc = await this.scope.scope(eid, actor);
+    const stores = new Map((await this.catalog.stores.find({ enterpriseId: oid(eid) }).select('name managerId').lean()).map((x) => [String(x._id), x]));
+    const canDispatch = async (f: any) => {
+      if (f.status !== 'created') return false;
+      if (f.kind === 'store') return this.scope.managesStore(eid, actor, f.storeId);
+      return !!f.fromSiteId && sc.supervised.some((p) => eq(p, f.fromSiteId));
+    };
+    const canDispatchById = new Map<string, boolean>();
+    for (const f of fs) canDispatchById.set(String(f._id), await canDispatch(f));
     return {
       ...json, status: requestStatus(r.lines), requestedByName: nm(r.requestedBy), supervisorName: nm(site?.supervisorId), managerName: nm(site?.managerId), managerId: site?.managerId ? String(site.managerId) : null,
+      procurementManagerName: nm(site?.procurementManagerId), procurementManagerId: site?.procurementManagerId ? String(site.procurementManagerId) : null,
+      // what this person may do with the request, so screens show actions only to the people who can use them
+      can: { pmDecide: !!site?.managerId && eq(site.managerId, actor.sub) && !eq(r.requestedBy, actor.sub), procurementDecide: procurement && !eq(r.requestedBy, actor.sub), receive: eq(r.requestedBy, actor.sub), cancel: eq(r.requestedBy, actor.sub) },
       lines: json.lines.map((l: any) => {
         const bl = boq?.lines.find((x) => x.kind === 'material' && x.itemId && eq(x.itemId, l.itemId));
         const lfs = fs.filter((f) => String(f.lineId) === String(l.id));
@@ -504,7 +564,7 @@ export class ExecRequestsService {
           unallocated: ['pm_approved', 'approved'].includes(l.status) ? unallocatedOf(l, lfs) : 0,
           // "used" already includes this line while it is pending, so remaining is what is left after it
           boqNow: bl ? this.boq.position(bl.qty, used, 0, flagPercent) : null,
-          fulfilments: lfs.map((f: any) => ({ ...f, id: String(f._id), _id: undefined, dispatchedByName: nm(f.dispatchedBy), receivedByName: nm(f.receivedBy), providerDecidedByName: nm(f.providerDecidedBy) })),
+          fulfilments: lfs.map((f: any) => ({ ...f, id: String(f._id), _id: undefined, storeName: f.kind === 'store' ? f.storeName ?? (f.storeId ? stores.get(String(f.storeId))?.name : null) ?? 'Central store' : undefined, canDispatch: canDispatchById.get(String(f._id)) ?? false, dispatchedByName: nm(f.dispatchedBy), receivedByName: nm(f.receivedBy), providerDecidedByName: nm(f.providerDecidedBy) })),
         };
       }),
     };
@@ -512,16 +572,17 @@ export class ExecRequestsService {
 
   /** Transfers waiting for this person's approval as the project manager of the providing site. */
   async transferQueue(eid: string, actor: AuthUser) {
-    const managed = await this.sites.find({ enterpriseId: oid(eid), managerId: oid(actor.sub) }).select('projectId').lean();
-    const rows = await this.fulfilments.find({ enterpriseId: oid(eid), kind: 'site', status: 'awaiting_provider', fromSiteId: { $in: managed.map((m) => m.projectId) } }).sort({ createdAt: 1 }).lean();
+    const managed = (await this.scope.scope(eid, actor)).managed;
+    const rows = await this.fulfilments.find({ enterpriseId: oid(eid), kind: 'site', status: 'awaiting_provider', fromSiteId: { $in: managed } }).sort({ createdAt: 1 }).lean();
     return rows.map((f: any) => ({ ...f, id: String(f._id), _id: undefined }));
   }
 
   /** Work queues: what this person has to dispatch, and what is on its way to the sites they supervise. */
   async dispatchQueue(eid: string, actor: AuthUser) {
-    const mySites = await this.sites.find({ enterpriseId: oid(eid), supervisorId: oid(actor.sub) }).select('projectId').lean();
-    const or: any[] = [{ kind: 'site', fromSiteId: { $in: mySites.map((s) => s.projectId) } }];
+    const sc = await this.scope.scope(eid, actor);
+    const or: any[] = [{ kind: 'site', fromSiteId: { $in: sc.supervised } }];
     if (actor.permissions.has(P.store)) or.push({ kind: 'store' });
+    else if (sc.stores.length) or.push({ kind: 'store', $or: [{ storeId: { $in: sc.stores } }] });
     const rows = await this.fulfilments.find({ enterpriseId: oid(eid), status: 'created', $or: or }).sort({ createdAt: 1 }).lean();
     return rows.map((f: any) => ({ ...f, id: String(f._id), _id: undefined }));
   }
@@ -530,5 +591,24 @@ export class ExecRequestsService {
     const mine = await this.requests.find({ enterpriseId: oid(eid), requestedBy: oid(actor.sub) }).select('_id').lean();
     const rows = await this.fulfilments.find({ enterpriseId: oid(eid), requestId: { $in: mine.map((m) => m._id) }, status: { $in: ['awaiting_provider', 'created', 'dispatched'] } }).sort({ createdAt: 1 }).lean();
     return rows.map((f: any) => ({ ...f, id: String(f._id), _id: undefined }));
+  }
+
+  /** What every open store holds of the given items and how much of it is already promised to other requests - for deciding where to serve a line from. */
+  async availability(eid: string, itemIds: string[]) {
+    const ids = itemIds.map(oid);
+    const [stores, bal, promised] = await Promise.all([
+      this.catalog.stores.find({ enterpriseId: oid(eid), active: true }).sort({ isDefault: -1, name: 1 }).lean(),
+      this.catalog.storeStock.find({ enterpriseId: oid(eid), itemId: { $in: ids }, qty: { $gt: 1e-9 } }).lean(),
+      this.fulfilments.aggregate([
+        { $match: { enterpriseId: oid(eid), kind: 'store', itemId: { $in: ids }, status: { $in: ['created', 'dispatched'] } } },
+        { $group: { _id: { s: '$storeId', i: '$itemId' }, qty: { $sum: { $subtract: ['$qty', { $add: ['$received', { $ifNull: ['$closedQty', 0] }] }] } } } },
+      ]),
+    ]);
+    const def = stores.find((x) => x.isDefault) ?? stores[0];
+    const owed = new Map(promised.map((p) => [`${String(p._id.s ?? def?._id)}|${String(p._id.i)}`, p.qty as number]));
+    return {
+      stores: stores.map((x) => ({ id: String(x._id), name: x.name, code: x.code ?? null })),
+      items: Object.fromEntries(itemIds.map((i) => [i, Object.fromEntries(bal.filter((b) => eq(b.itemId, i)).map((b) => [String(b.storeId), { qty: r4(b.qty), free: r4(Math.max(0, b.qty - (owed.get(`${String(b.storeId)}|${i}`) ?? 0))) }]))])),
+    };
   }
 }

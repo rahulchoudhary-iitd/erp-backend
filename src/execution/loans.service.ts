@@ -14,6 +14,7 @@ import { ExecCatalogService } from './catalog.service';
 import { ExecCostService } from './cost.service';
 import { P, notSelf, seesCosts, strip } from './exec-access';
 import { ExecLoan, ExecSite } from './execution.schemas';
+import { ExecScopeService } from './scope.service';
 
 /** Still out on a loan (not returned, not made permanent). */
 export const loanOutstanding = (l: Pick<ExecLoan, 'qty' | 'returnedQty' | 'permanentQty'>) => r4(l.qty - l.returnedQty - l.permanentQty);
@@ -28,6 +29,7 @@ export class ExecLoansService {
   constructor(
     @InjectModel(ExecLoan.name) readonly loans: Model<ExecLoan>,
     @InjectModel(ExecSite.name) private readonly sites: Model<ExecSite>,
+    private readonly scope: ExecScopeService,
     private readonly catalog: ExecCatalogService,
     private readonly cost: ExecCostService,
     private readonly counters: CounterService,
@@ -112,8 +114,8 @@ export class ExecLoansService {
   async requestPermanent(eid: string, actor: AuthUser, id: string, qty: number, reason?: string) {
     const l = await this.load(eid, id);
     const to = await this.site(eid, l.toProjectId);
-    const mine = !!to && (eq(to.supervisorId ?? '', actor.sub) || eq(to.managerId ?? '', actor.sub));
-    if (!mine && !actor.permissions.has(P.approveProcurement)) throw new ForbiddenException('Only the borrowing site or procurement can ask for this');
+    const mine = !!to && (eq(to.supervisorId ?? '', actor.sub) || eq(to.managerId ?? '', actor.sub) || eq(to.procurementManagerId ?? '', actor.sub));
+    if (!mine && !(await this.scope.isProcurementOf(eid, actor, l.toProjectId))) throw new ForbiddenException('Only the borrowing site or procurement can ask for this');
     if (l.permanentRequest) throw new BadRequestException('A request to make this loan permanent is already waiting');
     const free = r4(loanOutstanding(l) - l.returningQty);
     if (!(qty > 0) || qty > free + 1e-9) throw new BadRequestException(`At most ${free} ${l.unit} can be made permanent`);
@@ -122,7 +124,7 @@ export class ExecLoansService {
     await l.save();
     const from = await this.site(eid, l.fromProjectId);
     await this.notifications.notify(eid, [from?.managerId], { type: 'execution.loan_permanent', title: `${l.toName} wants to keep ${qty} ${l.unit} ${l.itemName}`, body: `Loan #${l.number}`, link: `/execution/loans?open=${l._id}` });
-    await this.notifications.notifyPermission(eid, P.approveProcurement, { type: 'execution.loan_permanent', title: `${l.toName} wants to keep ${qty} ${l.unit} ${l.itemName}`, body: `Loan #${l.number}`, link: `/execution/loans?open=${l._id}` }, actor.sub);
+    await this.scope.notifyProcurement(eid, l.toProjectId, { type: 'execution.loan_permanent', title: `${l.toName} wants to keep ${qty} ${l.unit} ${l.itemName}`, body: `Loan #${l.number}`, link: `/execution/loans?open=${l._id}` }, actor.sub);
     return l;
   }
 
@@ -134,10 +136,10 @@ export class ExecLoansService {
     notSelf(actor, req.requestedBy, 'request');
     if (as === 'provider') {
       const from = await this.site(eid, l.fromProjectId);
-      if (!actor.permissions.has(P.approvePm) || !from?.managerId || !eq(from.managerId, actor.sub)) throw new ForbiddenException('Only the project manager of the lending site can approve this');
+      if (!['execution.approve_pm', 'execution.project_manager'].some((x) => actor.permissions.has(x)) || !from?.managerId || !eq(from.managerId, actor.sub)) throw new ForbiddenException('Only the project manager of the lending site can approve this');
       if (req.procurementApprovedBy && eq(req.procurementApprovedBy, actor.sub)) throw new ForbiddenException('The two approvals must come from different people');
     } else {
-      if (!actor.permissions.has(P.approveProcurement)) throw new ForbiddenException('Only procurement can approve this');
+      if (!(await this.scope.isProcurementOf(eid, actor, l.toProjectId))) throw new ForbiddenException(`Only the procurement manager of ${l.toName} can approve this`);
       if (req.providerApprovedBy && eq(req.providerApprovedBy, actor.sub)) throw new ForbiddenException('The two approvals must come from different people');
     }
     if (!approve) {
@@ -168,12 +170,26 @@ export class ExecLoansService {
     const filter: any = { enterpriseId: oid(eid) };
     if (q.status) filter.status = q.status;
     if (q.projectId) filter.$or = [{ fromProjectId: oid(q.projectId) }, { toProjectId: oid(q.projectId) }];
-    const seesAll = [P.viewAll, P.approveProcurement, P.store, P.procure].some((p) => actor.permissions.has(p));
-    if (!seesAll) {
-      const mine = (await this.sites.find({ enterpriseId: oid(eid), $or: [{ supervisorId: oid(actor.sub) }, { managerId: oid(actor.sub) }] }).select('projectId').lean()).map((s) => s.projectId);
+    const sc = await this.scope.scope(eid, actor);
+    if (!sc.all) {
+      const mine = sc.projects;
       filter.$and = [{ $or: [{ fromProjectId: { $in: mine } }, { toProjectId: { $in: mine } }] }];
     }
     const rows = await this.loans.find(filter).sort({ createdAt: -1 }).limit(500).lean();
+    // what this person may do with each loan, so the screen offers only that
+    const flags = new Map<string, { sendBack: boolean; receiveBack: boolean; ask: boolean; decideAsLender: boolean; decideAsProcurement: boolean }>();
+    const pmPerm = ['execution.approve_pm', 'execution.project_manager'].some((x) => actor.permissions.has(x));
+    for (const l of rows as any[]) {
+      const to = sc.supervised.some((p) => eq(p, l.toProjectId)), toMgr = sc.managed.some((p) => eq(p, l.toProjectId)), toProc = await this.scope.isProcurementOf(eid, actor, l.toProjectId);
+      const from = sc.supervised.some((p) => eq(p, l.fromProjectId)), fromMgr = sc.managed.some((p) => eq(p, l.fromProjectId));
+      const req = l.permanentRequest;
+      flags.set(String(l._id), {
+        sendBack: to, receiveBack: from,
+        ask: !req && (to || toMgr || toProc),
+        decideAsLender: !!req && !req.providerApprovedBy && pmPerm && fromMgr && !eq(req.requestedBy, actor.sub) && !(req.procurementApprovedBy && eq(req.procurementApprovedBy, actor.sub)),
+        decideAsProcurement: !!req && !req.procurementApprovedBy && toProc && !eq(req.requestedBy, actor.sub) && !(req.providerApprovedBy && eq(req.providerApprovedBy, actor.sub)),
+      });
+    }
     const people = await this.users.refs(rows.flatMap((r) => [r.permanentRequest?.requestedBy, r.permanentRequest?.providerApprovedBy, r.permanentRequest?.procurementApprovedBy]));
     const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     return rows.map((r: any) => {
@@ -183,6 +199,6 @@ export class ExecLoansService {
         permanentRequest: r.permanentRequest ? { ...r.permanentRequest, requestedByName: nm(r.permanentRequest.requestedBy), providerApprovedByName: nm(r.permanentRequest.providerApprovedBy), procurementApprovedByName: nm(r.permanentRequest.procurementApprovedBy) } : null,
       };
       return seesCosts(actor) ? row : strip(row, ['unitCost', 'outstandingValue']);
-    });
+    }).map((row: any) => ({ ...row, can: flags.get(String(row.id)) }));
   }
 }

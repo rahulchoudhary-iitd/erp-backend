@@ -11,6 +11,7 @@ import { r2, r4 } from '../common/utils/num';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
 import { ExecCatalogService } from './catalog.service';
+import { ExecScopeService } from './scope.service';
 import { P, notSelf, seesPoPrices, strip } from './exec-access';
 import { ExecFulfilment, ExecItem, ExecPo, ExecRequest, PoLine } from './execution.schemas';
 import { refreshLine } from './line-state';
@@ -47,6 +48,7 @@ export class ExecPoService {
     @InjectModel(ExecFulfilment.name) private readonly fulfilments: Model<ExecFulfilment>,
     @InjectModel(ExecRequest.name) private readonly requests: Model<ExecRequest>,
     private readonly catalog: ExecCatalogService,
+    private readonly scope: ExecScopeService,
     private readonly counters: CounterService,
     private readonly tx: TxService,
     private readonly notifications: NotificationsService,
@@ -68,9 +70,10 @@ export class ExecPoService {
 
   // ---------------------------------------------------------------- creating
 
-  /** A PO to restock the central store - waits for procurement approval. */
-  async createForStore(eid: string, actor: AuthUser, dto: { vendorId: string; lines: PoLineIn[]; expectedDate?: string; terms?: string; notes?: string }) {
+  /** A PO to restock a store - waits for procurement approval. */
+  async createForStore(eid: string, actor: AuthUser, dto: { vendorId: string; lines: PoLineIn[]; expectedDate?: string; terms?: string; notes?: string; storeId?: string }) {
     const v = await this.vendor(eid, dto.vendorId);
+    const store = await this.scope.storeFor(eid, dto.storeId);
     const ids = dto.lines.map((l) => l.itemId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each item can appear only once per PO');
     const items = new Map((await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid), active: true }).lean()).map((i) => [String(i._id), i]));
@@ -82,10 +85,10 @@ export class ExecPoService {
     });
     const number = await this.counters.next(oid(eid), 'EXEC_PO');
     const po = await this.pos.create({
-      enterpriseId: oid(eid), number, vendorId: v._id, vendorName: v.name, deliverTo: 'store', lines, ...this.totals(lines), expectedDate: dto.expectedDate, terms: dto.terms, notes: dto.notes,
-      status: 'pending_approval', createdBy: oid(actor.sub), history: [historyEntry(actor, 'created', `PO for the store with ${v.name}: ${lines.length} line(s)`)],
+      enterpriseId: oid(eid), number, vendorId: v._id, vendorName: v.name, deliverTo: 'store', storeId: store._id, storeName: store.name, lines, ...this.totals(lines), expectedDate: dto.expectedDate, terms: dto.terms, notes: dto.notes,
+      status: 'pending_approval', createdBy: oid(actor.sub), history: [historyEntry(actor, 'created', `PO for ${store.name} with ${v.name}: ${lines.length} line(s)`)],
     });
-    await this.notifications.notifyPermission(eid, P.approveProcurement, { type: 'execution.po_pending', title: `PO #${number} for the store needs approval`, body: `${v.name} · ${po.totalAmount}`, link: `/execution/pos/${po._id}` }, actor.sub);
+    await this.notifications.notifyPermission(eid, [P.approveProcurement, 'execution.procurement_manager'], { type: 'execution.po_pending', title: `PO #${number} for ${store.name} needs approval`, body: `${v.name} · ${po.totalAmount}`, link: `/execution/pos/${po._id}` }, actor.sub);
     this.audit.record(actor, 'execution.po_created', 'exec_po', po._id, { number });
     return po;
   }
@@ -110,6 +113,13 @@ export class ExecPoService {
     return { po, vendorName: v.name };
   }
 
+  /** Procurement's say over a PO: the blanket permission, a procurement manager (store POs), or the procurement manager of the PO's site. */
+  private async assertProcurement(eid: string, actor: AuthUser, po: Pick<ExecPo, 'deliverTo' | 'projectId'>, what: string) {
+    if (actor.permissions.has(P.approveProcurement)) return;
+    if (this.scope.isProcurementManager(actor) && (po.deliverTo === 'store' || !po.projectId || (await this.scope.isProcurementOf(eid, actor, po.projectId)))) return;
+    throw new ForbiddenException(`Only procurement can ${what}`);
+  }
+
   // ---------------------------------------------------------------- deciding
 
   private async load(eid: string, id: string, session?: ClientSession) {
@@ -121,6 +131,7 @@ export class ExecPoService {
   async decide(eid: string, actor: AuthUser, id: string, approve: boolean, reason?: string) {
     const po = await this.load(eid, id);
     if (po.status !== 'pending_approval') throw new BadRequestException('This PO is not waiting for approval');
+    await this.assertProcurement(eid, actor, po, 'approve this PO');
     notSelf(actor, po.createdBy, 'PO');
     po.status = approve ? 'approved' : 'rejected';
     if (approve) Object.assign(po, { approvedBy: oid(actor.sub), approvedAt: new Date() });
@@ -128,7 +139,7 @@ export class ExecPoService {
     po.history.push(historyEntry(actor, po.status, approve ? 'Approved' : 'Rejected', reason));
     await po.save();
     await this.notifications.notify(eid, [po.createdBy], { type: `execution.po_${po.status}`, title: `PO #${po.number} ${po.status}`, body: reason, link: `/execution/pos/${po._id}` });
-    if (approve) await this.notifications.notifyPermission(eid, P.store, { type: 'execution.po_expected', title: `Expect PO #${po.number} from ${po.vendorName}`, body: `${po.lines.length} line(s)`, link: `/execution/pos/${po._id}` }, actor.sub);
+    if (approve && po.deliverTo === 'store') await this.scope.notifyStore(eid, po.storeId, { type: 'execution.po_expected', title: `Expect PO #${po.number} from ${po.vendorName}`, body: `${po.lines.length} line(s)`, link: `/execution/pos/${po._id}` }, actor.sub);
     this.audit.record(actor, `execution.po_${po.status}`, 'exec_po', po._id, { number: po.number });
     return po;
   }
@@ -146,6 +157,8 @@ export class ExecPoService {
     return this.tx.run(async (session) => {
       const po = await this.load(eid, id, session);
       if (po.deliverTo !== 'store') throw new BadRequestException('This PO is delivered to a site - the site books it on its request');
+      const store = po.storeId ? { _id: po.storeId, name: po.storeName } : await this.scope.defaultStore(eid);
+      await this.scope.assertManagesStore(eid, actor, store._id, 'receive this PO');
       if (!OPEN_STATUSES.includes(po.status)) throw new BadRequestException('This PO is not open for receipt');
       const got: Array<{ lineId: Types.ObjectId; qty: number }> = [];
       for (const r of dto.lines.filter((x) => x.qty > 0)) {
@@ -153,14 +166,14 @@ export class ExecPoService {
         if (!l) throw new NotFoundException('Line not found on this PO');
         const due = poLineDue(l);
         if (r.qty > due + 1e-9) throw new BadRequestException(`Only ${due} ${l.unit} of ${l.itemName} is still due`);
-        await this.catalog.addStoreStock(eid, l.itemId, r.qty, session, { type: 'purchase_receipt', actor, refType: 'exec_po', refId: po._id, refNumber: po.number, counterparty: po.vendorName }, l.rate);
+        await this.catalog.addStoreStock(eid, l.itemId, r.qty, session, { type: 'purchase_receipt', actor, refType: 'exec_po', refId: po._id, refNumber: po.number, counterparty: po.vendorName }, l.rate, store._id);
         l.receivedQty = r4(l.receivedQty + r.qty);
         got.push({ lineId: l._id, qty: r.qty });
       }
       if (!got.length) throw new BadRequestException('Enter what arrived');
       const n = await this.addGrn(eid, po as any, actor, got, dto, session);
       po.status = poStatus(po.lines);
-      po.history.push(historyEntry(actor, 'received', `GRN #${n}: ${got.map((g) => { const l = po.lines.find((x) => eq(x._id, g.lineId))!; return `${g.qty} ${l.unit} ${l.itemName}`; }).join(', ')} into the store`, dto.note, { grn: n, challanNo: dto.challanNo }));
+      po.history.push(historyEntry(actor, 'received', `GRN #${n}: ${got.map((g) => { const l = po.lines.find((x) => eq(x._id, g.lineId))!; return `${g.qty} ${l.unit} ${l.itemName}`; }).join(', ')} into ${store.name ?? 'the store'}`, dto.note, { grn: n, challanNo: dto.challanNo }));
       await po.save({ session: session ?? undefined });
       this.audit.record(actor, 'execution.po_received', 'exec_po', po._id, { number: po.number, grn: n });
       return po;
@@ -187,6 +200,7 @@ export class ExecPoService {
   async closeLine(eid: string, actor: AuthUser, id: string, lineId: string, reason?: string) {
     return this.tx.run(async (session) => {
       const po = await this.load(eid, id, session);
+      if (!actor.permissions.has(P.procure)) await this.assertProcurement(eid, actor, po, 'close lines of this PO');
       if (!OPEN_STATUSES.includes(po.status)) throw new BadRequestException('Nothing is due on this PO');
       const l = po.lines.find((x) => String(x._id) === lineId);
       if (!l) throw new NotFoundException('Line not found');
@@ -217,7 +231,7 @@ export class ExecPoService {
     return this.tx.run(async (session) => {
       const po = await this.load(eid, id, session);
       if (!['pending_approval', 'approved'].includes(po.status) || po.lines.some((l) => l.receivedQty > 0)) throw new BadRequestException('Only a PO nothing has arrived on can be cancelled - close its lines instead');
-      if (!eq(po.createdBy, actor.sub) && !actor.permissions.has(P.approveProcurement)) throw new ForbiddenException('Only the person who raised it or procurement can cancel this PO');
+      if (!eq(po.createdBy, actor.sub)) await this.assertProcurement(eid, actor, po, 'cancel this PO unless they raised it');
       po.status = 'cancelled';
       po.history.push(historyEntry(actor, 'cancelled', 'Cancelled', reason));
       await po.save({ session: session ?? undefined });
@@ -243,8 +257,20 @@ export class ExecPoService {
     return seesPoPrices(actor) ? out : strip(out, ['subtotal', 'gstAmount', 'totalAmount'], { lines: ['rate', 'amount', 'gstPercent'] });
   }
 
+  /**
+   * Procurement and cost viewers see every PO; a procurement manager the store POs and those of their sites; a store
+   * manager the POs coming to their stores; a supervisor or project manager the POs delivered to their sites.
+   */
+  private async scopeFilter(eid: string, actor: AuthUser) {
+    const sc = await this.scope.scope(eid, actor);
+    if (sc.all || seesPoPrices(actor)) return {};
+    const or: any[] = [{ createdBy: oid(actor.sub) }, { deliverTo: 'site', projectId: { $in: sc.projects } }, { deliverTo: 'store', storeId: { $in: sc.stores } }];
+    if (this.scope.isProcurementManager(actor)) or.push({ deliverTo: 'store' });
+    return { $or: or };
+  }
+
   async list(eid: string, actor: AuthUser, q: { status?: string; deliverTo?: string; projectId?: string; vendorId?: string; page?: number; limit?: number }) {
-    const filter: any = { enterpriseId: oid(eid) };
+    const filter: any = { enterpriseId: oid(eid), ...(await this.scopeFilter(eid, actor)) };
     if (q.status === 'open') filter.status = { $in: ['pending_approval', ...OPEN_STATUSES] };
     else if (q.status) filter.status = q.status;
     if (q.deliverTo) filter.deliverTo = q.deliverTo;
@@ -257,10 +283,20 @@ export class ExecPoService {
   }
 
   async detail(eid: string, actor: AuthUser, id: string) {
-    const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).lean();
+    const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid), ...(await this.scopeFilter(eid, actor)) }).lean();
     if (!po) throw new NotFoundException('Purchase order not found');
     const people = await this.users.refs([po.createdBy, po.approvedBy]);
-    return this.view(po, actor, people);
+    const procurement = actor.permissions.has(P.approveProcurement) || (this.scope.isProcurementManager(actor) && (po.deliverTo === 'store' || !po.projectId || (await this.scope.isProcurementOf(eid, actor, po.projectId))));
+    return {
+      ...this.view(po, actor, people),
+      // what this person may do, so the screen offers only that
+      can: {
+        decide: procurement && po.status === 'pending_approval' && !eq(po.createdBy, actor.sub),
+        receive: po.deliverTo === 'store' && OPEN_STATUSES.includes(po.status) && (await this.scope.managesStore(eid, actor, po.storeId ?? (await this.scope.defaultStore(eid))._id)),
+        close: procurement || actor.permissions.has(P.procure),
+        cancel: eq(po.createdBy, actor.sub) || procurement,
+      },
+    };
   }
 
   /** Last prices paid for an item, newest first - shown when writing a PO. */

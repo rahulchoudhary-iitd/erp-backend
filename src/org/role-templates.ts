@@ -66,23 +66,23 @@ const RAW_TEMPLATES: RoleTemplate[] = [
   // ------------------------------------------------------------------ site execution
   {
     name: 'Execution head', needs: 'execution', description: 'Oversees every site: decides requests, assigns people, edits trackers, sees reports.',
-    permissions: ['execution.view_all', 'execution.allocate', 'execution.assign', 'execution.catalog', 'execution.reports', 'execution.boq_approve', 'execution.wo_approve', 'execution.view_costs', 'execution.configure', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'users.view', ...SELF, 'deliverables.manage_execution'],
+    permissions: ['execution.view_all', 'execution.allocate', 'execution.assign', 'execution.stores_manage', 'execution.catalog', 'execution.reports', 'execution.boq_approve', 'execution.wo_approve', 'execution.view_costs', 'execution.configure', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'users.view', ...SELF, 'deliverables.manage_execution'],
   },
   {
-    name: 'Execution site supervisor', needs: 'execution', description: 'Runs a site: raises material requests, receives deliveries, lends to other sites, returns surplus.',
-    permissions: ['execution.request', 'execution.wo_progress', 'projects.view_assigned', 'deliverables.update', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self'],
+    name: 'Execution site supervisor', needs: 'execution', description: 'Runs the sites they are assigned to: raises material requests, receives deliveries, lends to other sites, returns surplus.',
+    permissions: ['execution.site_supervisor', 'execution.wo_progress', 'projects.view_assigned', 'deliverables.update', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self'],
   },
   {
-    name: 'Execution project manager', needs: 'execution', description: 'Level 1 approval of the requests of the sites they manage; prepares BOQs and work orders; approves returns.',
-    permissions: ['execution.view_all', 'execution.allocate', 'execution.approve_pm', 'execution.boq_prepare', 'execution.wo_create', 'execution.view_costs', 'projects.view_all', 'deliverables.update', 'projects.comment', 'attendance.self', 'leave.self', 'deliverables.manage_execution'],
+    name: 'Execution project manager', needs: 'execution', description: 'Level 1 approval of the requests of the sites they are assigned to; prepares BOQs and work orders.',
+    permissions: ['execution.project_manager', 'execution.boq_prepare', 'execution.wo_create', 'execution.view_costs', 'projects.view_all', 'deliverables.update', 'projects.comment', 'attendance.self', 'leave.self', 'deliverables.manage_execution'],
   },
   {
-    name: 'Execution procurement manager', needs: 'execution', description: 'Level 2 approval of every request (and how it is provided); store POs, vendor returns and invoices.',
-    permissions: ['execution.procure', 'execution.approve_procurement', 'execution.view_costs', 'execution.view_all', 'execution.catalog', 'execution.reports', 'projects.view_all', 'deliverables.update', 'attendance.self', 'leave.self'],
+    name: 'Execution procurement manager', needs: 'execution', description: 'Level 2 for the sites they are assigned to: approves their requests and decides how, and from which store, they are provided; returns, store POs, vendor returns and invoices.',
+    permissions: ['execution.procurement_manager', 'execution.procure', 'execution.view_costs', 'execution.catalog', 'execution.reports', 'projects.view_all', 'deliverables.update', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Execution store manager', needs: 'execution', description: 'Runs the central store for site execution.',
-    permissions: ['execution.store', 'execution.view_all', 'execution.catalog', 'attendance.self', 'leave.self'],
+    name: 'Execution store manager', needs: 'execution', description: 'Runs the stores they are assigned to: dispatches, receives POs and returns, counts stock.',
+    permissions: ['execution.store_manager', 'execution.catalog', 'attendance.self', 'leave.self'],
   },
 
   // ------------------------------------------------------------------ social media

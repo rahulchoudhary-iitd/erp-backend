@@ -14,6 +14,8 @@ export class ExecItemDto {
   /** cost per unit of the opening store quantity */
   @IsOptional() @IsNumber() @Min(0) openingRate?: number;
   @IsOptional() @IsNumber() @Min(0) reorderLevel?: number;
+  /** store that receives the opening quantity (default: the default store) */
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 export class UpdateExecItemDto {
   @IsOptional() @IsString() @IsNotEmpty() name?: string;
@@ -31,12 +33,15 @@ export class ImportRowDto {
 }
 export class ImportExecItemsDto {
   @IsArray() @ArrayMaxSize(3000) @ValidateNested({ each: true }) @Type(() => ImportRowDto) rows: ImportRowDto[];
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 export class AdjustStoreDto {
   @IsNumber() delta: number;
   @IsString() @IsNotEmpty() reason: string;
   /** cost per unit of stock added (default: the current average) */
   @IsOptional() @IsNumber() @Min(0) rate?: number;
+  /** the store being counted (default: the default store) */
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 export class ExecVendorDto {
   @IsString() @IsNotEmpty() name: string;
@@ -50,7 +55,20 @@ export class ExecVendorDto {
 }
 export class AssignSiteDto {
   @IsOptional() @IsMongoId() supervisorId?: string | null;
+  /** level 1 approver */
   @IsOptional() @IsMongoId() managerId?: string | null;
+  /** level 2: decides how requests are provided, and from which store */
+  @IsOptional() @IsMongoId() procurementManagerId?: string | null;
+}
+export class StoreDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @IsString() address?: string;
+  @IsOptional() @IsBoolean() active?: boolean;
+  @IsOptional() @IsMongoId() managerId?: string | null;
+}
+export class EligibleQuery {
+  @IsIn(['supervisor', 'project_manager', 'procurement_manager', 'store_manager']) role: 'supervisor' | 'project_manager' | 'procurement_manager' | 'store_manager';
 }
 
 export class FileRefDto {
@@ -74,7 +92,14 @@ export class SiteQtyDto {
 export class SiteSourceDto extends SiteQtyDto {
   @IsOptional() @IsIn(['permanent', 'loan']) transferType?: 'permanent' | 'loan';
 }
+export class StoreQtyDto {
+  @IsMongoId() storeId: string;
+  @IsNumber() @Min(0) qty: number;
+}
 export class AllocateDto {
+  /** which store(s) provide how much - procurement's decision */
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => StoreQtyDto) stores?: StoreQtyDto[];
+  /** legacy: from the default store (only when there is a single open store) */
   @IsOptional() @IsNumber() @Min(0) fromStore?: number;
   @IsOptional() @IsNumber() @Min(0) localPurchase?: number;
   @IsOptional() @IsNumber() @Min(0) purchase?: number;
@@ -86,6 +111,8 @@ export class AllocateDto {
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => SiteSourceDto) siteToSite?: SiteSourceDto[];
 }
 export class ReceiveDto {
+  /** what arrived from each store */
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => StoreQtyDto) stores?: StoreQtyDto[];
   @IsOptional() @IsNumber() @Min(0) fromStore?: number;
   @IsOptional() @IsNumber() @Min(0) localPurchase?: number;
   @IsOptional() @IsNumber() @Min(0) localAmount?: number;
@@ -123,6 +150,7 @@ export class ReqQuery {
 export class TxnQuery {
   @IsOptional() @IsIn(['store', 'site']) scope?: 'store' | 'site';
   @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsMongoId() storeId?: string;
   @IsOptional() @IsMongoId() itemId?: string;
   @IsOptional() @IsString() type?: string;
   @IsOptional() @IsString() q?: string;
@@ -136,6 +164,7 @@ export class StorePurchaseDto {
   @IsMongoId() itemId: string;
   @IsNumber() @pos() qty: number;
   @IsOptional() @IsMongoId() vendorId?: string;
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 export class QuoteDto {
   @IsString() @IsNotEmpty() vendorName: string;
@@ -166,6 +195,8 @@ export class CreateReturnDto {
 }
 export class ApproveReturnDto {
   @IsBoolean() toVendor: boolean;
+  /** the store it goes back to - procurement chooses (default store when there is only one) */
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 export class ReceiveReturnDto {
   @IsOptional() @IsNumber() @pos() qty?: number;
@@ -225,6 +256,8 @@ export class CreatePoDto {
   @IsOptional() @Matches(YMD) expectedDate?: string;
   @IsOptional() @IsString() terms?: string;
   @IsOptional() @IsString() notes?: string;
+  /** the store that receives it (default: the default store) */
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 export class GrnLineDto {
   @IsMongoId() lineId: string;

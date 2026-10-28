@@ -13,6 +13,7 @@ import { LeaveRequest } from '../hr/leave/leave.schemas';
 import { Regularisation } from '../hr/attendance/attendance.schemas';
 import { InventoryItem, MaterialRequest, StockAdjustment, StockBalance, StockReturn } from '../inventory/inventory.schemas';
 import { ExecRequest } from '../execution/execution.schemas';
+import { ExecScopeService } from '../execution/scope.service';
 import { LINES, billViewableLines, canManageLine, canViewLine } from '../projects/lines';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { Deliverable, Project } from '../projects/projects.schemas';
@@ -36,6 +37,7 @@ export class DashboardService {
     @InjectModel(ExecRequest.name) private readonly execRequests: Model<ExecRequest>,
     @InjectModel(Invoice.name) private readonly invoices: Model<Invoice>,
     @InjectModel(TimeEntry.name) private readonly timers: Model<TimeEntry>,
+    private readonly execScope: ExecScopeService,
     private readonly attendance: AttendanceService,
     private readonly cal: WorkCalendarService,
     private readonly users: UsersService,
@@ -143,8 +145,14 @@ export class DashboardService {
           block.toFulfil = out.approvals?.toFulfil ?? null;
           block.lowStock = out.stock?.lowCount ?? null;
         }
-        if (L.key === 'execution' && can('execution.view_all', 'execution.allocate', 'execution.store', 'execution.request')) {
-          block.requestsToDecide = await this.execRequests.countDocuments({ enterpriseId: E, 'lines.status': 'created' });
+        if (L.key === 'execution') {
+          // request lines waiting for this person: level 1 on the sites they manage, level 2 on the sites they procure for (all, with the blanket permission)
+          const sc = await this.execScope.scope(eid, u);
+          const waiting: any[] = [];
+          if (sc.managed.length) waiting.push({ projectId: { $in: sc.managed }, 'lines.status': 'created' });
+          if (can('execution.approve_procurement')) waiting.push({ 'lines.status': 'pm_approved' });
+          else if (sc.procured.length) waiting.push({ projectId: { $in: sc.procured }, 'lines.status': 'pm_approved' });
+          if (waiting.length) block.requestsToDecide = await this.execRequests.countDocuments({ enterpriseId: E, $or: waiting });
         }
         result.push(block);
       }

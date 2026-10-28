@@ -14,6 +14,7 @@ import { ExecCostService } from './cost.service';
 import { P, seesCosts } from './exec-access';
 import { ExecBoq, ExecBoqChange, ExecFulfilment, ExecItem, ExecLoan, ExecPo, ExecRequest, ExecSite, ExecStockTxn, ExecWorkOrder } from './execution.schemas';
 import { unallocatedOf } from './line-state';
+import { ExecScopeService } from './scope.service';
 import { loanOutstanding } from './loans.service';
 import { poLineDue } from './po.service';
 
@@ -38,6 +39,7 @@ export class ExecInsightsService implements OnApplicationBootstrap, OnApplicatio
     @InjectModel(ExecBoq.name) private readonly boqs: Model<ExecBoq>,
     @InjectModel(ExecBoqChange.name) private readonly changes: Model<ExecBoqChange>,
     private readonly boq: ExecBoqService,
+    private readonly scopes: ExecScopeService,
     private readonly cost: ExecCostService,
     private readonly notifications: NotificationsService,
   ) {}
@@ -108,9 +110,9 @@ export class ExecInsightsService implements OnApplicationBootstrap, OnApplicatio
   // ---------------------------------------------------------------- undelivered at each stage
 
   private async scope(eid: string, actor: AuthUser, projectId?: string): Promise<Types.ObjectId[] | null> {
-    const all = [P.viewAll, P.approveProcurement, P.store, P.procure].some((p) => actor.permissions.has(p));
-    if (all) return projectId ? [oid(projectId)] : null;
-    const mine = (await this.sites.find({ enterpriseId: oid(eid), $or: [{ supervisorId: oid(actor.sub) }, { managerId: oid(actor.sub) }] }).select('projectId').lean()).map((s) => s.projectId);
+    const sc = await this.scopes.scope(eid, actor);
+    if (sc.all) return projectId ? [oid(projectId)] : null;
+    const mine = sc.projects;
     return projectId ? mine.filter((m) => eq(m, projectId)) : mine;
   }
 
@@ -244,7 +246,7 @@ export class ExecInsightsService implements OnApplicationBootstrap, OnApplicatio
       if (!days) continue;
       const before = new Date(Date.now() - days * DAY);
       const quiet = { $or: [{ lastReminderAt: null }, { lastReminderAt: { $exists: false } }, { lastReminderAt: { $lt: new Date(Date.now() - DAY) } }] };
-      const ping = async (to: { users?: any[]; perm?: string }, title: string, link: string) => {
+      const ping = async (to: { users?: any[]; perm?: string | string[] }, title: string, link: string) => {
         if (to.users?.length) await this.notifications.notify(eid, to.users, { type: 'execution.reminder', title, link });
         if (to.perm) await this.notifications.notifyPermission(eid, to.perm, { type: 'execution.reminder', title, link });
         sent++;
@@ -257,7 +259,7 @@ export class ExecInsightsService implements OnApplicationBootstrap, OnApplicatio
           const waitingSince = l.status === 'created' ? (r as any).createdAt : l.status === 'pm_approved' ? l.pmApprovedAt : null;
           if (!waitingSince || waitingSince > before || (l.lastReminderAt && l.lastReminderAt > new Date(Date.now() - DAY))) continue;
           if (l.status === 'created') await ping({ users: [sites.get(String(r.projectId))?.managerId] }, `Reminder: request #${r.number} (${l.itemName}) from ${r.projectName} is waiting for your approval`, `/execution/requests/${r._id}`);
-          else await ping({ perm: P.approveProcurement }, `Reminder: request #${r.number} (${l.itemName}) from ${r.projectName} is waiting for procurement`, `/execution/requests/${r._id}`);
+          else await ping(sites.get(String(r.projectId))?.procurementManagerId ? { users: [sites.get(String(r.projectId))!.procurementManagerId] } : { perm: P.approveProcurement }, `Reminder: request #${r.number} (${l.itemName}) from ${r.projectName} is waiting for procurement`, `/execution/requests/${r._id}`);
           l.lastReminderAt = new Date();
           touched = true;
         }
@@ -268,7 +270,7 @@ export class ExecInsightsService implements OnApplicationBootstrap, OnApplicatio
         await this.fulfilments.updateOne({ _id: f._id }, { lastReminderAt: new Date() });
       }
       for (const po of await this.pos.find({ enterpriseId: e._id, status: 'pending_approval', createdAt: { $lt: before }, ...quiet })) {
-        await ping({ perm: P.approveProcurement }, `Reminder: PO #${po.number} (${po.vendorName}) is waiting for approval`, `/execution/pos/${po._id}`);
+        await ping({ perm: [P.approveProcurement, 'execution.procurement_manager'] }, `Reminder: PO #${po.number} (${po.vendorName}) is waiting for approval`, `/execution/pos/${po._id}`);
         await this.pos.updateOne({ _id: po._id }, { lastReminderAt: new Date() });
       }
       for (const w of await this.wos.find({ enterpriseId: e._id, status: 'pending_approval', updatedAt: { $lt: before }, ...quiet })) {
