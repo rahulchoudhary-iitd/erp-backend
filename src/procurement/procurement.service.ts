@@ -10,6 +10,7 @@ import { r2, r4 } from '../common/utils/num';
 import { historyEntry } from '../common/history';
 import { AuditService } from '../audit/audit.service';
 import { CatalogService } from '../inventory/catalog.service';
+import { PlantsService } from '../inventory/plants.service';
 import { InventoryItem, Movement, StockLocation } from '../inventory/inventory.schemas';
 import { RequestsService } from '../inventory/requests.service';
 import { StockEngine } from '../inventory/stock.engine';
@@ -59,6 +60,7 @@ export class ProcurementService {
     private readonly engine: StockEngine,
     private readonly catalog: CatalogService,
     private readonly requestsSvc: RequestsService,
+    private readonly plants: PlantsService,
     private readonly counters: CounterService,
     private readonly tx: TxService,
     private readonly notifications: NotificationsService,
@@ -94,6 +96,26 @@ export class ProcurementService {
 
   // ---------------------------------------------------------------- purchase requests
 
+  /** Purchase requests and orders of a plant are handled by its purchase manager - or anyone with the blanket permission. */
+  private buyer(eid: string, actor: AuthUser, blanket: string, plantId: Types.ObjectId | null | undefined, what: string) {
+    return this.plants.assertBuyer(eid, actor, blanket, plantId, what);
+  }
+
+  /** Blanket viewers see their plants; purchase managers their plants; store managers the orders coming to their stores. */
+  private async visibility(eid: string, actor: AuthUser, kind: 'pr' | 'po') {
+    const or: any[] = [];
+    if (actor.permissions.has('procurement.view')) {
+      const mine = await this.plants.visiblePlantIds(eid, actor);
+      if (!mine) return {};
+      or.push({ plantId: { $in: mine } }, { plantId: null });
+    }
+    const buying = await this.plants.purchasingPlantIds(eid, actor);
+    if (buying.length) or.push({ plantId: { $in: buying } });
+    const stores = await this.plants.managedStoreIds(eid, actor);
+    if (stores.length) or.push(kind === 'po' ? { deliverToLocationId: { $in: stores } } : { 'lines.deliverToLocationId': { $in: stores } });
+    return or.length ? { $or: or } : { _id: null };
+  }
+
   private async loadPr(eid: string, id: string, session?: ClientSession) {
     const pr = await this.prs.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
     if (!pr) throw new NotFoundException('Purchase request not found');
@@ -112,19 +134,22 @@ export class ProcurementService {
     pr.status = prHeaderStatus(pr.lines.map((l) => l.status));
   }
 
-  async createStandalone(eid: string, actor: AuthUser, dto: { lines: Array<{ itemId: string; qty: number }>; notes?: string }) {
+  async createStandalone(eid: string, actor: AuthUser, dto: { lines: Array<{ itemId: string; qty: number }>; notes?: string; storeId?: string; plantId?: string }) {
     const ids = dto.lines.map((l) => l.itemId);
     const items = await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid) }).lean();
     if (new Set(ids).size !== ids.length || items.length !== ids.length) throw new BadRequestException('Check the items: each must exist and appear once');
     const by = new Map(items.map((i) => [String(i._id), i]));
-    const def = await this.catalog.defaultLocation(eid);
+    // bought for a store (by default the plant's primary store); the store's plant buys
+    const def = dto.storeId ? await this.plants.storeOrFail(eid, dto.storeId) : await this.plants.defaultStoreFor(eid, dto.plantId ?? (await this.plants.onlyPlant(eid)));
+    await this.buyer(eid, actor, 'procurement.request', def.plantId, 'raise purchase requests for this plant');
     const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST');
     const pr = await this.prs.create({
-      enterpriseId: oid(eid), number, initiation: 'standalone', createdBy: oid(actor.sub), notes: dto.notes,
+      enterpriseId: oid(eid), number, initiation: 'standalone', plantId: def.plantId ?? null, createdBy: oid(actor.sub), notes: dto.notes,
       lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: by.get(l.itemId)!.name, unit: by.get(l.itemId)!.unit, quantity: l.qty, deliverToLocationId: def._id, quotes: [], status: 'open' })),
       history: [historyEntry(actor, 'created', `Raised a purchase request for ${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'}`, dto.notes)],
     });
     this.audit.record(actor, 'procurement.pr_created', 'purchase_request', pr._id, { number });
+    await this.tellBuyer(eid, def.plantId, { type: 'procurement.pr_created', title: `Purchase request #${number} for ${def.name}`, body: `${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'}`, link: `/procurement/requests/${pr._id}` }, actor.sub);
     return pr;
   }
 
@@ -132,20 +157,32 @@ export class ProcurementService {
   async createFromRequestLine(eid: string, actor: AuthUser, dto: { requestId: string; lineId: string; qty: number }) {
     return this.tx.run(async (session) => {
       const { request, line } = await this.requestsSvc.markPurchaseRequested(eid, dto.requestId, dto.lineId, dto.qty, session, actor);
-      const deliverTo = (await this.catalog.defaultLocation(eid))._id;
+      // the shortage is bought into the line's store, for the requesting plant
+      const store = line.storeId ? await this.plants.storeOrFail(eid, line.storeId, false) : await this.plants.defaultStoreFor(eid, request.plantId);
+      if (!actor.permissions.has('procurement.request') && !(await this.plants.managesStore(eid, actor, store._id)) && !(await this.plants.isPurchaseManager(eid, actor, request.plantId))) throw new ForbiddenException('Only the store, the plant\'s purchase manager or purchasing can raise this purchase');
+      const deliverTo = store._id;
       const number = await this.counters.next(oid(eid), 'PURCHASE_REQUEST', session);
       const [pr] = await this.prs.create(
-        [{ enterpriseId: oid(eid), number, initiation: 'material_request', createdBy: oid(actor.sub), lines: [{ itemId: line.itemId, itemName: line.itemName, unit: line.unit, quantity: dto.qty, deliverToLocationId: deliverTo, originRequestId: request._id, originLineId: line._id, originNumber: request.number, quotes: [], status: 'open' }], history: [historyEntry(actor, 'created', `Raised from material request #${request.number} for ${dto.qty} ${line.unit} of ${line.itemName}`, undefined, { item: line.itemName, qty: dto.qty, request: request.number })] }],
+        [{ enterpriseId: oid(eid), number, initiation: 'material_request', plantId: request.plantId ?? store.plantId ?? null, createdBy: oid(actor.sub), lines: [{ itemId: line.itemId, itemName: line.itemName, unit: line.unit, quantity: dto.qty, deliverToLocationId: deliverTo, originRequestId: request._id, originLineId: line._id, originNumber: request.number, quotes: [], status: 'open' }], history: [historyEntry(actor, 'created', `Raised from material request #${request.number} for ${dto.qty} ${line.unit} of ${line.itemName}`, undefined, { item: line.itemName, qty: dto.qty, request: request.number })] }],
         { session },
       );
       this.audit.record(actor, 'procurement.pr_from_request', 'purchase_request', pr._id, { number, request: request.number });
+      await this.tellBuyer(eid, request.plantId ?? store.plantId, { type: 'procurement.pr_created', title: `Purchase request #${number}: ${dto.qty} ${line.unit} ${line.itemName}`, body: `For material request #${request.number}`, link: `/procurement/requests/${pr._id}` }, actor.sub);
       return pr;
     });
   }
 
-  async listPrs(eid: string, q: { status?: string; page?: number; limit?: number }) {
-    const filter: any = { enterpriseId: oid(eid) };
+  /** The plant's purchase manager is told about new purchase requests; with none set, everyone who allocates is. */
+  private async tellBuyer(eid: string, plantId: Types.ObjectId | null | undefined, n: { type: string; title: string; body?: string; link: string }, except: string) {
+    const p = plantId ? await this.plants.plantOrFail(eid, plantId).catch(() => null) : null;
+    if (p?.purchaseManagerId && !eq(p.purchaseManagerId, except)) await this.notifications.notify(eid, [p.purchaseManagerId], n);
+    else await this.notifications.notifyPermission(eid, 'procurement.allocate', n, except);
+  }
+
+  async listPrs(eid: string, actor: AuthUser, q: { status?: string; plantId?: string; page?: number; limit?: number }) {
+    const filter: any = { enterpriseId: oid(eid), ...(await this.visibility(eid, actor, 'pr')) };
     if (q.status) filter.status = q.status;
+    if (q.plantId) filter.plantId = oid(q.plantId);
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.prs.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.prs.countDocuments(filter)]);
@@ -178,6 +215,7 @@ export class ProcurementService {
   async cancelLine(eid: string, actor: AuthUser, prId: string, lineId: string) {
     return this.tx.run(async (session) => {
       const pr = await this.loadPr(eid, prId, session);
+      if (!actor.permissions.has('procurement.allocate')) await this.buyer(eid, actor, 'procurement.request', pr.plantId, 'cancel purchase request lines of this plant');
       const line = pr.lines.find((l) => String(l._id) === lineId);
       if (!line) throw new NotFoundException('Line not found');
       if (line.quotes.some((q) => q.allocation?.status === 'locked')) throw new BadRequestException('This line is already on a purchase order');
@@ -202,6 +240,7 @@ export class ProcurementService {
     if (!vendor) throw new BadRequestException('Unknown vendor');
     await this.tx.run(async (session) => {
       const pr = await this.loadPr(eid, prId, session);
+      await this.buyer(eid, actor, 'procurement.quote', pr.plantId, 'add quotes for this plant');
       const line = pr.lines.find((l) => String(l._id) === lineId);
       if (!line || line.status === 'cancelled') throw new NotFoundException('Line not found');
       if (line.quotes.some((q) => !q.cancelled && eq(q.vendorId, vendor._id))) throw new ConflictException('This vendor has already quoted for the line - edit that quote instead');
@@ -214,6 +253,7 @@ export class ProcurementService {
 
   async editQuote(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string, dto: { unitPrice?: number; quantityOffered?: number; validUntil?: string; leadTimeDays?: number; notes?: string }) {
     const pr = await this.loadPr(eid, prId);
+    await this.buyer(eid, actor, 'procurement.quote', pr.plantId, 'edit quotes for this plant');
     const q = pr.lines.find((l) => String(l._id) === lineId)?.quotes.find((x) => String(x._id) === quoteId);
     if (!q) throw new NotFoundException('Quote not found');
     if (q.allocation && q.allocation.status !== 'unapproved') throw new BadRequestException('Un-approve the allocation before changing this quote');
@@ -226,6 +266,7 @@ export class ProcurementService {
   async cancelQuote(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string) {
     await this.tx.run(async (session) => {
       const pr = await this.loadPr(eid, prId, session);
+      await this.buyer(eid, actor, 'procurement.quote', pr.plantId, 'cancel quotes for this plant');
       const line = pr.lines.find((l) => String(l._id) === lineId);
       const q = line?.quotes.find((x) => String(x._id) === quoteId);
       if (!line || !q) throw new NotFoundException('Quote not found');
@@ -242,6 +283,7 @@ export class ProcurementService {
   async allocate(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string, qty: number) {
     await this.tx.run(async (session) => {
       const pr = await this.loadPr(eid, prId, session);
+      await this.buyer(eid, actor, 'procurement.allocate', pr.plantId, 'allocate for this plant');
       const line = pr.lines.find((l) => String(l._id) === lineId);
       const q = line?.quotes.find((x) => String(x._id) === quoteId);
       if (!line || !q || q.cancelled) throw new NotFoundException('Quote not found');
@@ -261,6 +303,7 @@ export class ProcurementService {
   async unallocate(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string) {
     await this.tx.run(async (session) => {
       const pr = await this.loadPr(eid, prId, session);
+      await this.buyer(eid, actor, 'procurement.allocate', pr.plantId, 'change allocations for this plant');
       const q = pr.lines.find((l) => String(l._id) === lineId)?.quotes.find((x) => String(x._id) === quoteId);
       if (!q?.allocation) throw new NotFoundException('Nothing allocated');
       if (q.allocation.status === 'locked') throw new ForbiddenException('Already on a purchase order');
@@ -273,14 +316,17 @@ export class ProcurementService {
   }
 
   /** Approved, not-yet-ordered allocations across all requests - what a PO can be assembled from. */
-  async openAllocations(eid: string, vendorId?: string) {
-    const prs = await this.prs.find({ enterpriseId: oid(eid), status: { $in: ['partially_approved', 'fully_approved'] } }).lean();
+  async openAllocations(eid: string, vendorId?: string, actor?: AuthUser) {
+    // purchase managers without the blanket permission see only their plants' allocations
+    const onlyPlants = actor && !actor.permissions.has('procurement.order') && !actor.permissions.has('procurement.allocate') ? await this.plants.purchasingPlantIds(eid, actor) : null;
+    const prs = await this.prs.find({ enterpriseId: oid(eid), status: { $in: ['partially_approved', 'fully_approved'] }, ...(onlyPlants ? { plantId: { $in: onlyPlants } } : {}) }).lean();
     const originOf = await this.origins(eid, prs.flatMap((p) => p.lines));
+    const { storeName, plantName } = await this.plants.names(eid);
     const out: any[] = [];
     for (const p of prs) for (const l of p.lines) for (const q of l.quotes) {
       if (q.cancelled || q.allocation?.status !== 'approved') continue;
       if (vendorId && String(q.vendorId) !== vendorId) continue;
-      out.push({ origin: originOf(l), prId: String(p._id), prNumber: p.number, lineId: String(l._id), quoteId: String(q._id), itemId: String(l.itemId), itemName: l.itemName, unit: l.unit, qty: q.allocation!.qty, unitPrice: q.unitPrice, vendorId: String(q.vendorId), vendorName: q.vendorName, deliverToLocationId: l.deliverToLocationId ? String(l.deliverToLocationId) : null, originNumber: l.originNumber });
+      out.push({ origin: originOf(l), prId: String(p._id), prNumber: p.number, plantId: p.plantId ? String(p.plantId) : null, plantName: p.plantId ? plantName.get(String(p.plantId)) ?? null : null, deliverToName: l.deliverToLocationId ? storeName.get(String(l.deliverToLocationId)) ?? null : null, lineId: String(l._id), quoteId: String(q._id), itemId: String(l.itemId), itemName: l.itemName, unit: l.unit, qty: q.allocation!.qty, unitPrice: q.unitPrice, vendorId: String(q.vendorId), vendorName: q.vendorName, deliverToLocationId: l.deliverToLocationId ? String(l.deliverToLocationId) : null, originNumber: l.originNumber });
     }
     return out;
   }
@@ -305,8 +351,12 @@ export class ProcurementService {
         if (!eq(q.vendorId, vendor._id)) throw new BadRequestException('All lines on a purchase order must be for the same vendor');
         lines.push({ pr, line, q });
       }
-      const targetLoc = await this.catalog.defaultLocation(eid);
+      // a PO delivers to one store: the store its lines were raised for
+      const stores = [...new Set(lines.map(({ line }) => String(line.deliverToLocationId ?? '')))];
+      if (stores.length > 1) throw new BadRequestException('These lines are for different stores - make one purchase order per store');
+      const targetLoc = stores[0] ? await this.plants.storeOrFail(eid, stores[0], false) : await this.plants.defaultStoreFor(eid, lines[0].pr.plantId);
       const target = targetLoc._id;
+      for (const pr of new Set(lines.map((x) => x.pr))) await this.buyer(eid, actor, 'procurement.order', (pr as any).plantId, 'order for this plant');
       const total = r2(lines.reduce((s, x) => s + x.q.allocation.qty * x.q.unitPrice, 0));
       const number = await this.counters.next(oid(eid), 'PURCHASE_ORDER', session);
       const prefix = ent.settings?.poPrefix || 'PO';
@@ -316,7 +366,7 @@ export class ProcurementService {
           enterpriseId: oid(eid), number, poNumber: `${prefix}-${String(number).padStart(5, '0')}`, vendorId: vendor._id,
           vendorSnapshot: { name: vendor.name, gstNumber: vendor.gstNumber, address: vendor.address, contactName: vendor.contactName, contactPhone: vendor.contactPhone, contactEmail: vendor.contactEmail, bankAccountName: vendor.bankAccountName, bankAccountNumber: vendor.bankAccountNumber, bankIfsc: vendor.bankIfsc, paymentTerms: vendor.paymentTerms },
           enterpriseSnapshot: { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, country: ent.country, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone },
-          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total,
+          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total,
           createdBy: oid(actor.sub),
           history: [historyEntry(actor, 'created', `Created ${prefix}-${String(number).padStart(5, '0')} for ${vendor.name} (${lines.length} line${lines.length === 1 ? '' : 's'}, total ${total})`, dto.notes, { vendor: vendor.name, total, expectedDate: dto.expectedDate })],
           lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
@@ -338,8 +388,10 @@ export class ProcurementService {
     });
   }
 
-  async listPos(eid: string, q: { status?: string; vendorId?: string; open?: boolean; page?: number; limit?: number }) {
-    const filter: any = { enterpriseId: oid(eid) };
+  async listPos(eid: string, actor: AuthUser, q: { status?: string; vendorId?: string; open?: boolean; plantId?: string; storeId?: string; page?: number; limit?: number }) {
+    const filter: any = { enterpriseId: oid(eid), ...(await this.visibility(eid, actor, 'po')) };
+    if (q.plantId) filter.plantId = oid(q.plantId);
+    if (q.storeId) filter.deliverToLocationId = oid(q.storeId);
     if (q.status) filter.status = q.status;
     if (q.vendorId) filter.vendorId = oid(q.vendorId);
     if (q.open) filter.status = { $in: ['approved', 'partially_received'] };
@@ -380,6 +432,7 @@ export class ProcurementService {
     return this.tx.run(async (session) => {
       const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!po) throw new NotFoundException();
+      if (!actor.permissions.has('procurement.approve')) await this.buyer(eid, actor, 'procurement.order', po.plantId, 'cancel orders of this plant');
       if (po.status === 'cancelled') return po;
       if (po.lines.some((l) => l.receivedQty > 0)) throw new BadRequestException('Goods have already been received against this order');
       po.status = 'cancelled';
@@ -417,6 +470,7 @@ export class ProcurementService {
     return this.tx.run(async (session) => {
       const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!po) throw new NotFoundException('Purchase order not found');
+      if (!actor.permissions.has('procurement.approve')) await this.buyer(eid, actor, 'procurement.order', po.plantId, 'close order lines of this plant');
       if (!['approved', 'partially_received'].includes(po.status)) throw new BadRequestException(po.status === 'pending_approval' ? 'This order is not approved yet - change or cancel it instead' : 'Nothing is due on this order any more');
       const line = po.lines.find((l) => String(l._id) === lineId);
       if (!line) throw new NotFoundException('Line not found on this order');
@@ -463,6 +517,7 @@ export class ProcurementService {
     return this.tx.run(async (session) => {
       const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!po) throw new NotFoundException('Purchase order not found');
+      await this.plants.assertStoreHand(eid, actor, 'procurement.receive', po.deliverToLocationId, 'receive deliveries at this store');
       if (po.status === 'pending_approval') throw new BadRequestException('This purchase order has not been approved yet');
       if (po.status === 'cancelled') throw new BadRequestException('This purchase order is cancelled');
 

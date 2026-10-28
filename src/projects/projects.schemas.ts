@@ -89,6 +89,8 @@ export class Deliverable {
   @Prop({ enum: ['todo', 'active', 'blocked', 'done', 'cancelled'], default: 'todo' }) statusCategory: StatusCategory;
   @Prop({ type: Types.ObjectId, default: null }) ownerId?: Types.ObjectId | null;
   @Prop({ type: [Types.ObjectId], default: [] }) collaboratorIds: Types.ObjectId[];
+  /** furniture: the plant that produces it (its owner is the production in-charge there) */
+  @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   /** Hard dependencies: this cannot start until all of these are done / cancelled. Never mutated by status changes. */
   @Prop({ type: [Types.ObjectId], default: [] }) dependsOn: Types.ObjectId[];
   @Prop() startDate?: string;

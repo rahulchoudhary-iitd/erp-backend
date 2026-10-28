@@ -237,6 +237,8 @@ export class AuthService {
         // who this person reports to (approves their leave and regularisation)
         manager: manager ? { id: String(manager._id), name: manager.name, designation: manager.designation ?? null, email: manager.email, active: manager.status !== 'disabled' } : null,
         role: role ? { id: String(role._id), name: role.name, isSystem: role.isSystem } : null,
+        // furniture plants this person works at ('all' includes plants added later)
+        plants: user.allPlants !== false ? 'all' : (user.plantIds ?? []).map(String),
       },
       enterprise: { id: String(ent._id), name: ent.name, slug: ent.slug, branding: cleanBranding(ent.branding), settings: ent.settings },
       permissions: [...perms],

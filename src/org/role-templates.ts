@@ -40,23 +40,23 @@ const RAW_TEMPLATES: RoleTemplate[] = [
   // ------------------------------------------------------------------ furniture
   {
     name: 'Furniture head', needs: 'inventory', description: 'Oversees the furniture business: stock, purchasing, labour, costs and project trackers.',
-    permissions: ['inventory.view', 'procurement.view', 'labour.view', 'reports.cost', 'billing.view', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.view_all', 'users.view', 'attendance.self', 'leave.self', 'deliverables.manage_furniture'],
+    permissions: ['inventory.view', 'procurement.view', 'labour.view', 'reports.cost', 'billing.view', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.view_all', 'users.view', 'attendance.self', 'leave.self', 'deliverables.manage_furniture', 'inventory.plants_manage', 'inventory.assign_plant_roles', 'inventory.assign_store_managers'],
   },
   {
-    name: 'Furniture plant head', needs: 'inventory', description: 'Approves material requests, vendor quotes, purchase orders and wastage.',
-    permissions: ['inventory.view', 'inventory.approve', 'inventory.adjust_approve', 'procurement.view', 'procurement.allocate', 'procurement.approve', 'labour.view', 'reports.cost', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self', 'deliverables.manage_furniture'],
+    name: 'Furniture plant head', needs: 'inventory', description: 'Heads a plant: approves its material requests, returns and wastage; vendor quotes and purchase orders.',
+    permissions: ['inventory.view', 'inventory.plant_head', 'inventory.assign_store_managers', 'procurement.view', 'procurement.allocate', 'procurement.approve', 'labour.view', 'reports.cost', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self', 'deliverables.manage_furniture'],
   },
   {
-    name: 'Furniture purchase manager', needs: 'procurement', description: 'Vendors, quotes and purchase orders.',
-    permissions: ['inventory.view', 'procurement.view', 'procurement.vendors', 'procurement.quote', 'procurement.order', 'attendance.self', 'leave.self'],
+    name: 'Furniture purchase manager', needs: 'procurement', description: 'Buys for a plant: vendors, quotes and purchase orders.',
+    permissions: ['inventory.view', 'procurement.view', 'procurement.vendors', 'procurement.purchase_manager', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Furniture store manager', needs: 'inventory', description: 'Runs the store: catalog, issuing, goods receipt, returns, wastage and labour logging.',
-    permissions: ['inventory.view', 'inventory.catalog', 'inventory.issue', 'inventory.approve_return', 'inventory.receive_return', 'inventory.adjust', 'procurement.view', 'procurement.request', 'procurement.receive', 'labour.view', 'labour.log', 'projects.view_assigned', 'attendance.self', 'leave.self'],
+    name: 'Furniture store manager', needs: 'inventory', description: 'Runs a store: catalog, issuing, goods receipt, returns, stock counts and labour logging.',
+    permissions: ['inventory.view', 'inventory.catalog', 'inventory.store_manager', 'procurement.view', 'procurement.request', 'labour.view', 'labour.log', 'projects.view_assigned', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Furniture floor in-charge', needs: 'inventory', description: 'Runs the shop floor: owns deliverables, requests material, returns what is unused.',
-    permissions: ['inventory.view', 'inventory.request', 'projects.view_assigned', 'deliverables.update', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self', 'time.self'],
+    name: 'Furniture floor in-charge', needs: 'inventory', description: 'Production in-charge on the shop floor: produces deliverables, requests their material, returns what is unused.',
+    permissions: ['inventory.view', 'inventory.request', 'inventory.production_incharge', 'projects.view_assigned', 'deliverables.update', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self', 'time.self'],
   },
   {
     name: 'Furniture accounts', needs: 'procurement', description: 'Vendor invoices on purchase orders, customer invoices and payments.',

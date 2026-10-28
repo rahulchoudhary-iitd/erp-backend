@@ -206,10 +206,13 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(names).not.toContain('Support');
 
     const store = (await roles()).find((r) => r.name === 'Furniture store manager');
-    expect(store.permissions).toEqual(expect.arrayContaining(['inventory.issue', 'inventory.approve_return', 'inventory.receive_return', 'procurement.receive']));
+    // store and plant roles act for the store / plant they are assigned to, not everywhere
+    expect(store.permissions).toEqual(expect.arrayContaining(['inventory.store_manager', 'inventory.catalog', 'procurement.request']));
+    expect(store.permissions).not.toContain('inventory.issue');
     expect(store.permissions).not.toContain('inventory.approve'); // approving request lines is the plant head's job
     const plant = (await roles()).find((r) => r.name === 'Furniture plant head');
-    expect(plant.permissions).toEqual(expect.arrayContaining(['inventory.approve', 'procurement.approve', 'procurement.allocate', 'inventory.adjust_approve']));
+    expect(plant.permissions).toEqual(expect.arrayContaining(['inventory.plant_head', 'procurement.approve', 'procurement.allocate']));
+    expect(plant.permissions).not.toContain('inventory.approve');
 
     // switching modules on later brings the matching roles in
     await h.api(h.superToken).put(`/platform/enterprises/${enterpriseId}/modules`, { modules: ['inventory', 'procurement', 'execution', 'content', 'studio'] }).expect(200);

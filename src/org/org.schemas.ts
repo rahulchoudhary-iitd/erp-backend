@@ -54,6 +54,12 @@ export class User {
   @Prop({ type: Types.ObjectId, default: null }) shiftId?: Types.ObjectId | null;
   /** When false the person is not graded (e.g. consultants): punches are kept, no absences are computed */
   @Prop({ default: true }) attendanceTracked: boolean;
+
+  // ---- furniture plants ----
+  /** the plants this person works at (ignored when allPlants) */
+  @Prop({ type: [Types.ObjectId], default: [] }) plantIds: Types.ObjectId[];
+  /** every plant, including plants added later */
+  @Prop({ default: true }) allPlants: boolean;
 }
 export const UserSchema = SchemaFactory.createForClass(User);
 UserSchema.index({ enterpriseId: 1, employeeCode: 1 }, { unique: true, partialFilterExpression: { employeeCode: { $type: 'string' } } });

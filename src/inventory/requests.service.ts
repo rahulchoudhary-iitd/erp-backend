@@ -13,6 +13,7 @@ import { UsersService } from '../org/users.service';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { ProjectsService } from '../projects/projects.service';
 import { CatalogService } from './catalog.service';
+import { PlantsService } from './plants.service';
 import { Bom, InventoryItem, MaterialRequest, Movement, RequestLine } from './inventory.schemas';
 import { StockEngine } from './stock.engine';
 
@@ -55,17 +56,44 @@ export class RequestsService {
     private readonly notifications: NotificationsService,
     private readonly users: UsersService,
     private readonly audit: AuditService,
+    private readonly plants: PlantsService,
   ) {}
+
+  /** The plant head is told about new requests; with no head set, everyone who approves anywhere is. */
+  private async tellApprover(eid: string, plantId: Types.ObjectId | null | undefined, n: { type: string; title: string; body?: string; link: string }, except: string) {
+    const p = plantId ? await this.plants.plantOrFail(eid, plantId).catch(() => null) : null;
+    if (p?.headId && !eq(p.headId, except)) await this.notifications.notify(eid, [p.headId], n);
+    else await this.notifications.notifyPermission(eid, 'inventory.approve', n, except);
+  }
+  /** The managers of these stores are told; stores without one fall back to everyone who issues anywhere. */
+  private async tellStores(eid: string, storeIds: Array<Types.ObjectId | null | undefined>, n: { type: string; title: string; body?: string; link: string }, except: string) {
+    const ids = [...new Set(storeIds.filter(Boolean).map(String))];
+    const managers: string[] = [];
+    let orphan = !ids.length;
+    for (const id of ids) {
+      const st = await this.plants.storeOrFail(eid, id, false).catch(() => null);
+      if (st?.managerId) managers.push(String(st.managerId));
+      else orphan = true;
+    }
+    if (managers.length) await this.notifications.notify(eid, managers.filter((m) => m !== except), n);
+    if (orphan) await this.notifications.notifyPermission(eid, 'inventory.issue', n, except);
+  }
 
   // ---------------------------------------------------------------- create / approve
 
   /** Furniture rule: material is always requested against a deliverable, and only that deliverable's owner may request it. */
-  async create(eid: string, actor: AuthUser, dto: { deliverableId?: string; lines: Array<{ itemId: string; qty: number; note?: string }>; notes?: string; neededBy?: string }) {
+  async create(eid: string, actor: AuthUser, dto: { deliverableId?: string; lines: Array<{ itemId: string; qty: number; note?: string; storeId?: string }>; notes?: string; neededBy?: string }) {
     if (!dto.deliverableId) throw new BadRequestException('Choose the deliverable this material is for');
     const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
     if (!t.deliverable || !t.projectId) throw new NotFoundException('Deliverable not found');
     if ((t.deliverable as any).kind !== 'furniture') throw new BadRequestException('Material can only be requested for furniture deliverables');
-    if (!eq(t.deliverable.ownerId, actor.sub)) throw new ForbiddenException('You can only request material for a deliverable you own');
+    if (!eq(t.deliverable.ownerId, actor.sub)) throw new ForbiddenException('You can only request material for a deliverable you are the production in-charge of');
+    const plantId = (t.deliverable as any).plantId ?? (await this.plants.onlyPlant(eid));
+    if (!plantId) throw new BadRequestException('Set the plant producing this deliverable first');
+    // each line names the store it comes from (any store, in any plant); by default the plant's primary store
+    const fallback = await this.plants.defaultStoreFor(eid, plantId);
+    const storeOf = new Map<string, Types.ObjectId>();
+    for (const l of dto.lines) storeOf.set(l.itemId, l.storeId ? (await this.plants.storeOrFail(eid, l.storeId))._id : fallback._id);
 
     const ids = dto.lines.map((l) => l.itemId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each item can appear only once per request');
@@ -75,12 +103,12 @@ export class RequestsService {
 
     const number = await this.counters.next(oid(eid), 'MATERIAL_REQUEST');
     const req = await this.requests.create({
-      enterpriseId: oid(eid), number, projectId: t.projectId, deliverableId: t.deliverableId, projectName: t.project?.name, deliverableName: t.deliverable.name,
+      enterpriseId: oid(eid), number, projectId: t.projectId, deliverableId: t.deliverableId, plantId: oid(plantId), projectName: t.project?.name, deliverableName: t.deliverable.name,
       destination: { kind: 'work', locationId: null }, requestedBy: oid(actor.sub), notes: dto.notes, neededBy: dto.neededBy,
-      lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, requestedQty: l.qty, note: l.note, status: 'pending' })),
+      lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, requestedQty: l.qty, storeId: storeOf.get(l.itemId), note: l.note, status: 'pending' })),
       history: [historyEntry(actor, 'created', `Requested ${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'} for ${t.deliverable.name}`, dto.notes, { needed: dto.neededBy })],
     });
-    await this.notifications.notifyPermission(eid, 'inventory.approve', { type: 'inventory.request_created', title: `Material request #${number} needs approval`, body: `${actor.name} · ${t.deliverable.name}`, link: `/inventory/requests/${req._id}` }, actor.sub);
+    await this.tellApprover(eid, oid(plantId), { type: 'inventory.request_created', title: `Material request #${number} needs approval`, body: `${actor.name} · ${t.deliverable.name}`, link: `/inventory/requests/${req._id}` }, actor.sub);
     this.audit.record(actor, 'inventory.request_created', 'material_request', req._id, { number });
     return req;
   }
@@ -114,9 +142,21 @@ export class RequestsService {
     return r;
   }
 
-  async approve(eid: string, actor: AuthUser, id: string, lines: Array<{ lineId: string; approvedQty: number }>) {
+  async approve(eid: string, actor: AuthUser, id: string, lines: Array<{ lineId: string; approvedQty: number; storeId?: string }>) {
     const r = await this.load(eid, id);
     if (r.status !== 'pending') throw new BadRequestException('This request has already been actioned');
+    await this.plants.assertApprover(eid, actor, 'inventory.approve', r.plantId, 'approve material requests of this plant');
+    if (eq(r.requestedBy, actor.sub) && !actor.permissions.has('inventory.approve')) throw new ForbiddenException('You raised this request, so someone else has to approve it');
+    // the approver may send a line to another store
+    const moved: string[] = [];
+    for (const x of lines) {
+      if (!x.storeId) continue;
+      const l = r.lines.find((y) => String(y._id) === x.lineId);
+      if (!l || eq(l.storeId, x.storeId)) continue;
+      const st = await this.plants.storeOrFail(eid, x.storeId);
+      l.storeId = st._id;
+      moved.push(`${l.itemName} → ${st.name}`);
+    }
     const m = new Map(lines.map((l) => [l.lineId, l.approvedQty]));
     if (r.lines.some((l) => !m.has(String(l._id)))) throw new BadRequestException('Give an approved quantity for every line (0 to decline a line)');
     for (const l of r.lines) {
@@ -129,10 +169,10 @@ export class RequestsService {
     r.decidedBy = oid(actor.sub);
     r.decidedAt = new Date();
     const cut = r.lines.filter((l) => (l.approvedQty ?? 0) < l.requestedQty - 1e-9);
-    r.history.push(historyEntry(actor, r.status === 'rejected' ? 'rejected' : 'approved', r.status === 'rejected' ? 'Rejected - every line was set to 0' : cut.length ? `Approved with changes (${cut.length} line${cut.length === 1 ? '' : 's'} reduced)` : 'Approved as requested', undefined, { lines: r.lines.map((l) => ({ item: l.itemName, requested: l.requestedQty, approved: l.approvedQty, unit: l.unit })) }));
+    r.history.push(historyEntry(actor, r.status === 'rejected' ? 'rejected' : 'approved', r.status === 'rejected' ? 'Rejected - every line was set to 0' : cut.length || moved.length ? `Approved with changes (${[cut.length && `${cut.length} line${cut.length === 1 ? '' : 's'} reduced`, moved.length && `store changed: ${moved.join(', ')}`].filter(Boolean).join('; ')})` : 'Approved as requested', undefined, { lines: r.lines.map((l) => ({ item: l.itemName, requested: l.requestedQty, approved: l.approvedQty, unit: l.unit })) }));
     await r.save();
     await this.notifications.notify(eid, [r.requestedBy], { type: `inventory.request_${r.status}`, title: `Material request #${r.number} ${r.status}`, body: r.deliverableName ?? r.projectName, link: `/inventory/requests/${r._id}`, email: true });
-    if (r.status === 'approved') await this.notifications.notifyPermission(eid, 'inventory.issue', { type: 'inventory.request_approved', title: `Request #${r.number} approved - ready to fulfil`, body: `${r.lines.length} line(s) · ${r.deliverableName ?? r.projectName ?? ''}`, link: `/inventory/requests/${r._id}` }, actor.sub);
+    if (r.status === 'approved') await this.tellStores(eid, r.lines.filter((l) => (l.approvedQty ?? 0) > 0).map((l) => l.storeId), { type: 'inventory.request_approved', title: `Request #${r.number} approved - ready to fulfil`, body: `${r.lines.length} line(s) · ${r.deliverableName ?? r.projectName ?? ''}`, link: `/inventory/requests/${r._id}` }, actor.sub);
     this.audit.record(actor, 'inventory.request_approved', 'material_request', r._id, { number: r.number });
     return r;
   }
@@ -140,6 +180,7 @@ export class RequestsService {
   async reject(eid: string, actor: AuthUser, id: string, reason?: string) {
     const r = await this.load(eid, id);
     if (r.status !== 'pending') throw new BadRequestException('This request has already been actioned');
+    await this.plants.assertApprover(eid, actor, 'inventory.approve', r.plantId, 'reject material requests of this plant');
     r.status = 'rejected';
     r.rejectionReason = reason;
     r.decidedBy = oid(actor.sub);
@@ -175,18 +216,19 @@ export class RequestsService {
       const remaining = lineTarget(line) - line.providedQty;
       if (dto.qty > remaining + 1e-9) throw new BadRequestException(`Cannot provide more than the remaining unfulfilled quantity (${r4(remaining)})`);
 
-      const store = await this.catalog.defaultLocation(eid);
+      const store = line.storeId ? await this.plants.storeOrFail(eid, line.storeId) : await this.plants.defaultStoreFor(eid, r.plantId);
+      await this.plants.assertStoreHand(eid, actor, 'inventory.issue', store._id, 'issue from this store');
       const { unitCost } = await this.engine.decrease(
         eid,
-        { itemId: line.itemId, locationId: store._id, qty: dto.qty, type: 'issue', refType: 'request_line', refId: line._id, projectId: r.projectId, deliverableId: r.deliverableId, userId: actor.sub, note: `Request #${r.number}` },
+        { itemId: line.itemId, locationId: store._id, qty: dto.qty, type: 'issue', refType: 'request_line', refId: line._id, projectId: r.projectId, deliverableId: r.deliverableId, plantId: r.plantId, userId: actor.sub, note: `Request #${r.number}` },
         session,
       );
       await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId, projectId: r.projectId }, { material: dto.qty * unitCost }, session);
       const [mv] = await this.movements.create(
-        [{ enterpriseId: oid(eid), type: 'issue', itemId: line.itemId, qty: dto.qty, unitCost, fromLocationId: store._id, toLocationId: null, projectId: r.projectId ?? null, deliverableId: r.deliverableId ?? null, sourceType: 'request_line', requestId: r._id, lineId: line._id, sourceId: line._id, status: 'dispatched', dispatchedBy: oid(actor.sub), dispatchedAt: new Date() }],
+        [{ enterpriseId: oid(eid), type: 'issue', itemId: line.itemId, qty: dto.qty, unitCost, fromLocationId: store._id, toLocationId: null, projectId: r.projectId ?? null, deliverableId: r.deliverableId ?? null, plantId: r.plantId ?? null, sourceType: 'request_line', requestId: r._id, lineId: line._id, sourceId: line._id, status: 'dispatched', dispatchedBy: oid(actor.sub), dispatchedAt: new Date() }],
         { session },
       );
-      await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.providedQty': dto.qty }, $push: { history: historyEntry(actor, 'dispatched', `Issued ${dto.qty} ${line.unit} of ${line.itemName} from the store`, undefined, { item: line.itemName, qty: dto.qty, unit: line.unit, unitCost, value: dto.qty * unitCost, movementId: String(mv._id) }) } }, { session });
+      await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.providedQty': dto.qty }, $push: { history: historyEntry(actor, 'dispatched', `Issued ${dto.qty} ${line.unit} of ${line.itemName} from ${store.name}`, undefined, { item: line.itemName, qty: dto.qty, unit: line.unit, unitCost, value: dto.qty * unitCost, movementId: String(mv._id) }) } }, { session });
       await this.refreshLine(r._id, line._id, session);
       await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.dispatched', title: `${line.itemName} ready for pickup`, body: `${dto.qty} ${line.unit} dispatched for request #${r.number} - please confirm when you receive it`, link: `/inventory/requests/${r._id}` });
       this.audit.record(actor, 'inventory.provided', 'material_request', r._id, { number: r.number, item: line.itemName, qty: dto.qty });
@@ -222,7 +264,10 @@ export class RequestsService {
     return this.tx.run(async (session) => {
       const r = await this.load(eid, requestId, session);
       const isRequester = eq(r.requestedBy, actor.sub);
-      if (!isRequester && !actor.permissions.has('inventory.issue')) throw new ForbiddenException('Only the requester or the store can close a balance');
+      const lineStores = (lineId ? r.lines.filter((l) => String(l._id) === lineId) : r.lines).map((l) => l.storeId);
+      let storeSide = actor.permissions.has('inventory.issue');
+      for (const st of lineStores) if (!storeSide && (await this.plants.managesStore(eid, actor, st))) storeSide = true;
+      if (!isRequester && !storeSide) throw new ForbiddenException('Only the requester or the store can close a balance');
       if (r.status !== 'approved') throw new BadRequestException('Only an approved request has a balance to close');
       const targets = lineId ? r.lines.filter((l) => String(l._id) === lineId) : r.lines;
       if (lineId && !targets.length) throw new NotFoundException('Line not found');
@@ -245,7 +290,7 @@ export class RequestsService {
       r.history.push(historyEntry(actor, 'balance_closed', `Closed the balance not needed: ${what}`, reason, { lines: closed }));
       await r.save({ session: session ?? undefined });
       const n = { type: 'inventory.balance_closed', title: `Request #${r.number}: balance no longer needed`, body: `${what}${reason ? ` - ${reason}` : ''}`, link: `/inventory/requests/${r._id}` };
-      if (isRequester) await this.notifications.notifyPermission(eid, 'inventory.issue', n, actor.sub);
+      if (isRequester) await this.tellStores(eid, targets.map((l) => l.storeId), n, actor.sub);
       else await this.notifications.notify(eid, [r.requestedBy], n);
       this.audit.record(actor, 'inventory.balance_closed', 'material_request', r._id, { number: r.number, lines: closed });
       return r;
@@ -272,44 +317,77 @@ export class RequestsService {
     const r = await this.requests.findById(requestId).session(session ?? null);
     const line = r?.lines.find((l) => eq(l._id, lineId));
     if (!r || !line) return;
-    await this.notifications.notifyPermission(eid, 'inventory.issue', { type: 'inventory.stock_arrived', title: `${line.itemName} arrived - request #${r.number} can be fulfilled`, body: `${qty} ${line.unit} received into stock`, link: `/inventory/requests/${r._id}` }, actor.sub);
+    await this.tellStores(eid, [line.storeId], { type: 'inventory.stock_arrived', title: `${line.itemName} arrived - request #${r.number} can be fulfilled`, body: `${qty} ${line.unit} received into stock`, link: `/inventory/requests/${r._id}` }, actor.sub);
     await this.requests.updateOne({ _id: r._id }, { $push: { history: historyEntry(actor, 'stock_arrived', `${qty} ${line.unit} of ${line.itemName} arrived in the store`, undefined, { item: line.itemName, qty }) } }, { session });
     await this.refreshLine(r._id, line._id, session);
   }
 
   // ---------------------------------------------------------------- queries
 
-  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; projectId?: string; deliverableId?: string; actionable?: boolean; page?: number; limit?: number }) {
-    const filter: any = { enterpriseId: oid(eid) };
+  /**
+   * Who sees which requests: your own; with the blanket approve / issue permission, every request of your plants; as a
+   * plant head, your plants' requests; as a store manager, requests with lines at your stores.
+   */
+  private async visibility(eid: string, actor: AuthUser) {
+    const or: any[] = [{ requestedBy: oid(actor.sub) }];
+    if (actor.permissions.has('inventory.approve') || actor.permissions.has('inventory.issue')) {
+      const mine = await this.plants.visiblePlantIds(eid, actor);
+      if (!mine) return {};
+      or.push({ plantId: { $in: mine } });
+    }
+    const headed = await this.plants.headedPlantIds(eid, actor);
+    if (headed.length) or.push({ plantId: { $in: headed } });
+    const stores = await this.plants.managedStoreIds(eid, actor);
+    if (stores.length) or.push({ 'lines.storeId': { $in: stores } });
+    return { $or: or };
+  }
+
+  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; projectId?: string; deliverableId?: string; actionable?: boolean; plantId?: string; storeId?: string; page?: number; limit?: number }) {
+    const filter: any = { enterpriseId: oid(eid), ...(await this.visibility(eid, actor)) };
     if (q.status) filter.status = q.status;
     if (q.mine) filter.requestedBy = oid(actor.sub);
     if (q.projectId) filter.projectId = oid(q.projectId);
     if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
+    if (q.plantId) filter.plantId = oid(q.plantId);
+    if (q.storeId) filter['lines.storeId'] = oid(q.storeId);
     if (q.actionable) filter.status = 'approved';
-    // people who can only request see only their own requests
-    if (!actor.permissions.has('inventory.approve') && !actor.permissions.has('inventory.issue')) filter.requestedBy = oid(actor.sub);
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     let [items, total] = await Promise.all([this.requests.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.requests.countDocuments(filter)]);
-    if (q.actionable) items = items.filter((r) => r.lines.some((l) => lineTarget(l) - l.providedQty - l.directQty > 1e-9));
+    if (q.actionable) items = items.filter((r) => r.lines.some((l) => lineTarget(l) - l.providedQty - l.directQty > 1e-9 && (!q.storeId || eq(l.storeId, q.storeId))));
     const people = await this.users.refs(items.flatMap((i: any) => [i.requestedBy, i.decidedBy]));
-    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, requestedByUser: people.get(String(r.requestedBy)) ?? null, decidedByName: r.decidedBy ? people.get(String(r.decidedBy))?.name ?? null : null, lines: r.lines.map((l: any) => ({ ...l, id: String(l._id), _id: undefined })) })), total, page, limit };
+    const { storeName, plantName } = await this.plants.names(eid);
+    return {
+      items: items.map((r: any) => ({
+        ...r, id: String(r._id), _id: undefined, plantName: r.plantId ? plantName.get(String(r.plantId)) ?? null : null,
+        requestedByUser: people.get(String(r.requestedBy)) ?? null, decidedByName: r.decidedBy ? people.get(String(r.decidedBy))?.name ?? null : null,
+        lines: r.lines.map((l: any) => ({ ...l, id: String(l._id), _id: undefined, storeName: l.storeId ? storeName.get(String(l.storeId)) ?? null : null })),
+      })),
+      total, page, limit,
+    };
   }
 
   async detail(eid: string, actor: AuthUser, id: string) {
     const r = await this.load(eid, id);
-    const restricted = !actor.permissions.has('inventory.approve') && !actor.permissions.has('inventory.issue');
-    if (restricted && !eq(r.requestedBy, actor.sub)) throw new ForbiddenException();
+    if (!(await this.requests.exists({ _id: r._id, ...(await this.visibility(eid, actor)) }))) throw new ForbiddenException();
     const mvs = await this.movements.find({ enterpriseId: oid(eid), requestId: r._id }).sort({ createdAt: 1 }).lean();
     const people = await this.users.refs([r.requestedBy, r.decidedBy, r.cancelledBy, ...mvs.flatMap((m) => [m.dispatchedBy, m.receivedBy])]);
-    const locs = new Map((await this.catalog.listLocations(eid, true)).map((l: any) => [String(l._id), l.name]));
+    const { storeName, plantName } = await this.plants.names(eid);
     const nameOf = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
+    // what this person may do here (the screen shows only those buttons)
+    const canApprove = r.status === 'pending' && (actor.permissions.has('inventory.approve') || (await this.plants.isPlantHead(eid, actor, r.plantId))) && (!eq(r.requestedBy, actor.sub) || actor.permissions.has('inventory.approve'));
+    const issueLines: string[] = [];
+    for (const l of r.lines) if (actor.permissions.has('inventory.issue') || (await this.plants.managesStore(eid, actor, l.storeId))) issueLines.push(String(l._id));
+    const json: any = r.toJSON();
     return {
-      ...r.toJSON(),
+      ...json,
+      plantName: r.plantId ? plantName.get(String(r.plantId)) ?? null : null,
+      lines: json.lines.map((l: any) => ({ ...l, storeName: l.storeId ? storeName.get(String(l.storeId)) ?? null : null })),
+      can: { approve: canApprove, issueLines },
       requestedByName: nameOf(r.requestedBy),
       decidedByName: nameOf(r.decidedBy),
       cancelledByName: nameOf(r.cancelledBy),
-      movements: mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, dispatchedByName: nameOf(m.dispatchedBy), receivedByName: nameOf(m.receivedBy), fromName: m.fromLocationId ? locs.get(String(m.fromLocationId)) ?? null : null, toName: m.toLocationId ? locs.get(String(m.toLocationId)) ?? null : null })),
+      movements: mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, dispatchedByName: nameOf(m.dispatchedBy), receivedByName: nameOf(m.receivedBy), fromName: m.fromLocationId ? storeName.get(String(m.fromLocationId)) ?? null : null, toName: m.toLocationId ? storeName.get(String(m.toLocationId)) ?? null : null })),
     };
   }
 

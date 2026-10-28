@@ -139,7 +139,7 @@ export class CatalogService {
   }
 
   /** Items with stock per location, total value and a low-stock flag. */
-  async stock(eid: string, q: { q?: string; categoryId?: string; groupId?: string; locationId?: string; lowOnly?: boolean; page?: number; limit?: number; includeInactive?: boolean }) {
+  async stock(eid: string, q: { q?: string; categoryId?: string; groupId?: string; locationId?: string; plantId?: string; lowOnly?: boolean; page?: number; limit?: number; includeInactive?: boolean }) {
     const filter: any = { enterpriseId: oid(eid) };
     if (!q.includeInactive) filter.active = true;
     if (q.categoryId) filter.categoryId = oid(q.categoryId);
@@ -149,8 +149,12 @@ export class CatalogService {
     const limit = q.limit ?? 50;
     // low-stock needs balances, so compute over the filtered set then page
     const all = await this.items.find(filter).sort({ name: 1 }).lean();
-    const bal = await this.balances.find({ enterpriseId: oid(eid), itemId: { $in: all.map((i) => i._id) }, ...(q.locationId ? { locationId: oid(q.locationId) } : {}) }).lean();
-    const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).lean()).map((l) => [String(l._id), l.name]));
+    // a plant filter means "the stock in that plant's stores"
+    const plantStores = q.plantId && !q.locationId ? (await this.locations.find({ enterpriseId: oid(eid), plantId: oid(q.plantId) }).select('_id').lean()).map((l) => l._id) : null;
+    const bal = await this.balances.find({ enterpriseId: oid(eid), itemId: { $in: all.map((i) => i._id) }, ...(q.locationId ? { locationId: oid(q.locationId) } : plantStores ? { locationId: { $in: plantStores } } : {}) }).lean();
+    const locDocs = await this.locations.find({ enterpriseId: oid(eid) }).lean();
+    const locs = new Map(locDocs.map((l) => [String(l._id), l.name]));
+    const locPlant = new Map(locDocs.map((l) => [String(l._id), l.plantId ? String(l.plantId) : null]));
     const cats = new Map((await this.categories.find({ enterpriseId: oid(eid) }).lean()).map((c) => [String(c._id), c.name]));
     const grps = new Map((await this.groups.find({ enterpriseId: oid(eid) }).lean()).map((g) => [String(g._id), g.name]));
     const transit = new Map<string, number>((await this.movements.aggregate([{ $match: { enterpriseId: oid(eid), type: 'issue', status: 'dispatched' } }, { $group: { _id: '$itemId', qty: { $sum: '$qty' } } }])).map((t) => [String(t._id), r4(t.qty)]));
@@ -165,10 +169,10 @@ export class CatalogService {
         id: String(i._id), name: i.name, sku: i.sku, unit: i.unit, active: i.active, reorderLevel: i.reorderLevel,
         categoryId: String(i.categoryId), category: cats.get(String(i.categoryId)), groupId: String(i.groupId), group: grps.get(String(i.groupId)),
         qty, dispatchedNotReceived: transit.get(String(i._id)) ?? 0, value, avgCost: qty > 0 ? r4(value / qty) : 0, low: i.reorderLevel !== null && i.reorderLevel !== undefined && qty <= i.reorderLevel,
-        locations: bs.map((b) => ({ locationId: String(b.locationId), name: locs.get(String(b.locationId)), qty: b.qty, avgCost: b.avgCost })),
+        locations: bs.map((b) => ({ locationId: String(b.locationId), name: locs.get(String(b.locationId)), plantId: locPlant.get(String(b.locationId)) ?? null, qty: b.qty, avgCost: b.avgCost, value: r2(b.qty * b.avgCost) })),
       };
     });
-    if (q.locationId) rows = rows.filter((r) => r.qty > 0 || !q.lowOnly);
+    if (q.locationId || plantStores) rows = rows.filter((r) => r.qty > 0 || !q.lowOnly);
     if (q.lowOnly) rows = rows.filter((r) => r.low);
     const total = rows.length;
     const totals = { value: r2(rows.reduce((a, r) => a + r.value, 0)), lowCount: rows.filter((r) => r.low).length };
@@ -189,7 +193,7 @@ export class CatalogService {
     if (!item) throw new NotFoundException('Item not found');
     const bal = await this.balances.find({ itemId: item._id }).lean();
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).lean()).map((l) => [String(l._id), l]));
-    return { item, locations: bal.map((b: any) => ({ locationId: String(b.locationId), name: locs.get(String(b.locationId))?.name, kind: locs.get(String(b.locationId))?.kind, qty: b.qty, avgCost: b.avgCost, value: r2(b.qty * b.avgCost) })) };
+    return { item, locations: bal.map((b: any) => ({ locationId: String(b.locationId), name: locs.get(String(b.locationId))?.name, kind: locs.get(String(b.locationId))?.kind, plantId: locs.get(String(b.locationId))?.plantId ? String(locs.get(String(b.locationId))!.plantId) : null, qty: b.qty, avgCost: b.avgCost, value: r2(b.qty * b.avgCost) })) };
   }
 
   async ledgerFor(eid: string, q: { itemId?: string; locationId?: string; deliverableId?: string; projectId?: string; type?: string; page?: number; limit?: number }) {

@@ -64,6 +64,8 @@ export class DeliverableDto {
   @IsOptional() @Matches(YMD) dueDate?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
   @IsOptional() @IsMongoId() bomId?: string;
+  /** furniture: the plant producing it */
+  @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsNumber() @Min(0) bomQuantity?: number;
 }
 
@@ -78,6 +80,8 @@ export class UpdateDeliverableDto {
   @IsOptional() @Matches(YMD) dueDate?: string;
   @IsOptional() @IsArray() @IsString({ each: true }) tags?: string[];
   @IsOptional() @IsMongoId() bomId?: string | null;
+  /** furniture: the plant producing it */
+  @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsNumber() @Min(0) bomQuantity?: number | null;
 }
 

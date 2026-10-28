@@ -10,6 +10,7 @@ import { r4 } from '../common/utils/num';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
+import { PlantsService } from '../inventory/plants.service';
 import { Comment, Deliverable, Project, ReadMarker, StatusCategory, Workflow } from './projects.schemas';
 
 export const DEFAULT_STATUSES = [
@@ -35,6 +36,7 @@ export class ProjectsService {
     private readonly users: UsersService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
+    private readonly plants: PlantsService,
   ) {}
 
   // ---------------------------------------------------------------- access
@@ -342,6 +344,13 @@ export class ProjectsService {
     await this.assertDependenciesValid(eid, p._id, null, dependsOn);
     const last = await this.deliverables.findOne({ projectId: p._id }).sort({ order: -1 }).select('order').lean();
     if (dto.bomId && kind !== 'furniture') throw new BadRequestException('A bill of materials only applies to furniture deliverables');
+    // furniture is produced at a plant; its owner is the production in-charge there
+    let plantId: Types.ObjectId | null = null;
+    if (kind === 'furniture') {
+      plantId = dto.plantId ? (await this.plants.plantOrFail(eid, dto.plantId))._id : await this.plants.onlyPlant(eid);
+      if (!plantId) throw new BadRequestException('Choose the plant that produces this deliverable');
+      if (dto.ownerId) await this.plants.assertEligible(eid, dto.ownerId, 'production_incharge', plantId);
+    } else if (dto.plantId) throw new BadRequestException('Only furniture deliverables have a plant');
     const d = await this.deliverables.create({
       ...dto,
       kind,
@@ -353,6 +362,7 @@ export class ProjectsService {
       collaboratorIds: oids(dto.collaboratorIds ?? []),
       dependsOn,
       bomId: oidOrNull(dto.bomId),
+      plantId,
       order: (last?.order ?? -1) + 1,
       createdBy: oid(actor.sub),
     });
@@ -365,8 +375,15 @@ export class ProjectsService {
     if (!d) throw new NotFoundException('Deliverable not found');
     const p = await this.assertProjectAccess(eid, actor, String(d.projectId));
     this.assertCanManage(actor, d.kind ?? 'studio');
-    const { ownerId, collaboratorIds, dependsOn, bomId, kind: _kind, ...rest } = dto;
+    const { ownerId, collaboratorIds, dependsOn, bomId, plantId, kind: _kind, ...rest } = dto;
     if (bomId && (d.kind ?? 'studio') !== 'furniture') throw new BadRequestException('A bill of materials only applies to furniture deliverables');
+    if (plantId !== undefined) {
+      if ((d.kind ?? 'studio') !== 'furniture') throw new BadRequestException('Only furniture deliverables have a plant');
+      d.plantId = (await this.plants.plantOrFail(eid, plantId))._id;
+    }
+    // a new production in-charge, or the same one at another plant, must be allowed there
+    const nextOwner = ownerId !== undefined ? ownerId : plantId !== undefined && d.ownerId ? String(d.ownerId) : null;
+    if ((d.kind ?? 'studio') === 'furniture' && nextOwner && !(ownerId !== undefined && eq(ownerId, d.ownerId) && plantId === undefined)) await this.plants.assertEligible(eid, nextOwner, 'production_incharge', d.plantId);
     if (dependsOn) {
       const deps = oids(dependsOn);
       await this.assertDependenciesValid(eid, d.projectId, d._id, deps);

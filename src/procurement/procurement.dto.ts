@@ -25,6 +25,9 @@ export class PrLineDto {
 export class StandalonePrDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PrLineDto) lines: PrLineDto[];
   @IsOptional() @IsString() notes?: string;
+  /** the store to buy into (default: the plant's primary store) */
+  @IsOptional() @IsMongoId() storeId?: string;
+  @IsOptional() @IsMongoId() plantId?: string;
 }
 export class FromRequestDto {
   @IsMongoId() requestId: string;
@@ -91,4 +94,6 @@ export class ProcQuery extends PageQuery {
   @IsOptional() @IsMongoId() vendorId?: string;
   @IsOptional() @IsString() open?: string;
   @IsOptional() @IsString() includeInactive?: string;
+  @IsOptional() @IsMongoId() plantId?: string;
+  @IsOptional() @IsMongoId() storeId?: string;
 }

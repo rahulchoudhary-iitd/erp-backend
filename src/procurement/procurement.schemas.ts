@@ -78,6 +78,8 @@ export class PurchaseRequest {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
   @Prop({ required: true }) number: number;
   @Prop({ enum: ['material_request', 'standalone'], required: true }) initiation: 'material_request' | 'standalone';
+  /** the plant buying: its purchase manager handles the request */
+  @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, required: true }) createdBy: Types.ObjectId;
   @Prop({ enum: ['open', 'partially_approved', 'fully_approved', 'closed', 'cancelled'], default: 'open' }) status: string;
   @Prop() notes?: string;
@@ -126,6 +128,8 @@ export class PurchaseOrder {
   @Prop({ enum: ['pending_approval', 'approved', 'partially_received', 'fully_received', 'closed', 'cancelled'], default: 'pending_approval' }) status: string;
   @Prop({ type: Types.ObjectId, required: true }) deliverToLocationId: Types.ObjectId;
   @Prop() deliverToName?: string;
+  /** the plant buying (the delivery store's plant): its purchase manager handles the order */
+  @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop() expectedDate?: string;
   @Prop() notes?: string;
   @Prop({ required: true }) totalAmount: number;

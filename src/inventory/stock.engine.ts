@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
 import { oid } from '../common/db/objectid';
 import { r4 } from '../common/utils/num';
-import { InventoryItem, LedgerEntry, LedgerType, StockBalance } from './inventory.schemas';
+import { InventoryItem, LedgerEntry, LedgerType, StockBalance, StockLocation } from './inventory.schemas';
 
 export interface StockOp {
   itemId: Types.ObjectId | string;
@@ -14,6 +14,8 @@ export interface StockOp {
   refId?: Types.ObjectId | string;
   projectId?: Types.ObjectId | string | null;
   deliverableId?: Types.ObjectId | string | null;
+  /** issues / returns: the receiving plant; defaults to the store's plant */
+  plantId?: Types.ObjectId | string | null;
   note?: string;
   userId?: Types.ObjectId | string;
 }
@@ -33,7 +35,23 @@ export class StockEngine {
     @InjectModel(StockBalance.name) private readonly balances: Model<StockBalance>,
     @InjectModel(LedgerEntry.name) private readonly ledger: Model<LedgerEntry>,
     @InjectModel(InventoryItem.name) private readonly items: Model<InventoryItem>,
+    @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
   ) {}
+
+  /** a store's plant (cached per container: stores rarely move between plants) */
+  private storePlant = new Map<string, Types.ObjectId | undefined>();
+  private async plantOfStore(locationId: Types.ObjectId, session?: ClientSession) {
+    const k = String(locationId);
+    if (!this.storePlant.has(k)) {
+      const l = await this.locations.findById(locationId).select('plantId').session(session ?? null).lean();
+      if (!l) return undefined;
+      this.storePlant.set(k, l.plantId ?? undefined);
+    }
+    return this.storePlant.get(k);
+  }
+  forgetStore(locationId: Types.ObjectId | string) {
+    this.storePlant.delete(String(locationId));
+  }
 
   private async mutate<T>(eid: Types.ObjectId, itemId: Types.ObjectId, locationId: Types.ObjectId, session: ClientSession | undefined, fn: (qty: number, avg: number) => { qty: number; avg: number; out: T }): Promise<T> {
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -88,7 +106,7 @@ export class StockEngine {
       [{
         enterpriseId: e, itemId: oid(op.itemId), locationId: oid(op.locationId), type: op.type, qtyDelta: delta, unitCost: r4(unitCost),
         runningQty: run.runningQty, runningAvg: run.runningAvg, refType: op.refType, refId: op.refId ? oid(op.refId) : undefined,
-        projectId: op.projectId ? oid(op.projectId) : undefined, deliverableId: op.deliverableId ? oid(op.deliverableId) : undefined,
+        projectId: op.projectId ? oid(op.projectId) : undefined, deliverableId: op.deliverableId ? oid(op.deliverableId) : undefined, plantId: op.plantId ? oid(op.plantId) : await this.plantOfStore(oid(op.locationId), session),
         note: op.note, createdBy: op.userId ? oid(op.userId) : undefined,
       }],
       { session },

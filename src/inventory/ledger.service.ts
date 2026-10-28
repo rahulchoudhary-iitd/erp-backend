@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { AuthUser } from '../common/decorators';
 import { eq, oid } from '../common/db/objectid';
 import { r2 } from '../common/utils/num';
@@ -28,8 +28,9 @@ export class LedgerService {
     private readonly users: UsersService,
   ) {}
 
-  private filter(eid: string, q: { itemId?: string; locationId?: string; deliverableId?: string; projectId?: string; type?: string; from?: string; to?: string; q?: string }) {
+  private filter(eid: string, q: { itemId?: string; locationId?: string; deliverableId?: string; projectId?: string; plantId?: string; type?: string; from?: string; to?: string; q?: string }) {
     const f: any = { enterpriseId: oid(eid) };
+    if (q.plantId) f.plantId = oid(q.plantId);
     if (q.itemId) f.itemId = oid(q.itemId);
     if (q.locationId) f.locationId = oid(q.locationId);
     if (q.deliverableId) f.deliverableId = oid(q.deliverableId);
@@ -39,7 +40,7 @@ export class LedgerService {
     return f;
   }
 
-  async list(eid: string, q: { itemId?: string; locationId?: string; deliverableId?: string; projectId?: string; type?: string; from?: string; to?: string; q?: string; page?: number; limit?: number }, actor?: AuthUser) {
+  async list(eid: string, q: { itemId?: string; locationId?: string; deliverableId?: string; projectId?: string; plantId?: string; type?: string; from?: string; to?: string; q?: string; page?: number; limit?: number }, actor?: AuthUser) {
     // people who can request material but do not run the store may only look at the deliverables they own
     if (actor && !actor.permissions.has('inventory.view')) {
       const d = q.deliverableId ? await this.deliverables.findOne({ _id: oid(q.deliverableId), enterpriseId: oid(eid) }).select('ownerId').lean() : null;
@@ -105,6 +106,70 @@ export class LedgerService {
       })),
       totals: { inQty: a.inQty ?? 0, outQty: a.outQty ?? 0, inValue: r2(a.inValue ?? 0), outValue: r2(a.outValue ?? 0) },
       total, page, limit,
+    };
+  }
+
+  /**
+   * What each store sent to each plant: issues to deliverables less what came back (returns), by store and plant, by
+   * item and by deliverable, at the cost booked at the time. Limited to the person's plants unless they see all.
+   */
+  async storeToPlant(eid: string, q: { from?: string; to?: string; storeId?: string; plantId?: string; groupId?: string; categoryId?: string; itemId?: string }, visiblePlants: Types.ObjectId[] | null) {
+    const match: any = { enterpriseId: oid(eid), type: { $in: ['issue', 'return_in'] }, plantId: { $ne: null } };
+    if (q.storeId) match.locationId = oid(q.storeId);
+    if (q.plantId) match.plantId = oid(q.plantId);
+    else if (visiblePlants) match.plantId = { $in: visiblePlants };
+    if (q.itemId) match.itemId = oid(q.itemId);
+    else if (q.groupId || q.categoryId) match.itemId = { $in: (await this.items.find({ enterpriseId: oid(eid), ...(q.categoryId ? { categoryId: oid(q.categoryId) } : { groupId: oid(q.groupId!) }) }).select('_id').lean()).map((i) => i._id) };
+    if (q.from || q.to) match.createdAt = { ...(q.from ? { $gte: new Date(q.from) } : {}), ...(q.to ? { $lte: new Date(`${q.to}T23:59:59.999Z`) } : {}) };
+    const sums = {
+      issuedQty: { $sum: { $cond: [{ $eq: ['$type', 'issue'] }, { $abs: '$qtyDelta' }, 0] } },
+      returnedQty: { $sum: { $cond: [{ $eq: ['$type', 'return_in'] }, '$qtyDelta', 0] } },
+      issuedValue: { $sum: { $cond: [{ $eq: ['$type', 'issue'] }, { $multiply: [{ $abs: '$qtyDelta' }, '$unitCost'] }, 0] } },
+      returnedValue: { $sum: { $cond: [{ $eq: ['$type', 'return_in'] }, { $multiply: ['$qtyDelta', '$unitCost'] }, 0] } },
+    };
+    const [byItem, byDeliverable] = await Promise.all([
+      this.ledger.aggregate([{ $match: match }, { $group: { _id: { store: '$locationId', plant: '$plantId', item: '$itemId' }, ...sums } }]),
+      this.ledger.aggregate([{ $match: match }, { $group: { _id: { store: '$locationId', plant: '$plantId', deliverable: '$deliverableId', project: '$projectId' }, ...sums } }]),
+    ]);
+    const [locs, plants, items, dels, projs] = await Promise.all([
+      this.locations.find({ enterpriseId: oid(eid) }).select('name').lean(),
+      this.locations.db.collection('plants').find({ enterpriseId: oid(eid) }).project({ name: 1 }).toArray(),
+      this.items.find({ _id: { $in: byItem.map((r) => r._id.item) } }).select('name unit').lean(),
+      this.deliverables.find({ _id: { $in: byDeliverable.map((r) => r._id.deliverable).filter(Boolean) } }).select('name').lean(),
+      this.projects.find({ _id: { $in: byDeliverable.map((r) => r._id.project).filter(Boolean) } }).select('name').lean(),
+    ]);
+    const nm = <T extends { _id: any; name?: string }>(xs: T[]) => new Map(xs.map((x) => [String(x._id), x.name ?? '']));
+    const sn = nm(locs), pn = nm(plants as any), dn = nm(dels), prn = nm(projs);
+    const im = new Map(items.map((i) => [String(i._id), i]));
+    const money = (r: any) => ({ issuedValue: r2(r.issuedValue), returnedValue: r2(r.returnedValue), netValue: r2(r.issuedValue - r.returnedValue) });
+    const itemRows = byItem.map((r) => ({
+      storeId: String(r._id.store), store: sn.get(String(r._id.store)) ?? 'Store', plantId: String(r._id.plant), plant: pn.get(String(r._id.plant)) ?? 'Plant',
+      itemId: String(r._id.item), item: im.get(String(r._id.item))?.name ?? 'Item', unit: im.get(String(r._id.item))?.unit ?? '',
+      issuedQty: r2(r.issuedQty), returnedQty: r2(r.returnedQty), netQty: r2(r.issuedQty - r.returnedQty), ...money(r),
+    })).sort((a, b) => a.store.localeCompare(b.store) || a.plant.localeCompare(b.plant) || b.netValue - a.netValue);
+    const pairs = new Map<string, any>();
+    for (const r of itemRows) {
+      const k = `${r.storeId}|${r.plantId}`;
+      const p = pairs.get(k) ?? { storeId: r.storeId, store: r.store, plantId: r.plantId, plant: r.plant, items: 0, issuedValue: 0, returnedValue: 0, netValue: 0 };
+      Object.assign(p, { items: p.items + 1, issuedValue: r2(p.issuedValue + r.issuedValue), returnedValue: r2(p.returnedValue + r.returnedValue), netValue: r2(p.netValue + r.netValue) });
+      pairs.set(k, p);
+    }
+    return {
+      pairs: [...pairs.values()].sort((a, b) => b.netValue - a.netValue),
+      items: itemRows,
+      deliverables: byDeliverable.map((r) => ({
+        storeId: String(r._id.store), store: sn.get(String(r._id.store)) ?? 'Store', plantId: String(r._id.plant), plant: pn.get(String(r._id.plant)) ?? 'Plant',
+        deliverableId: r._id.deliverable ? String(r._id.deliverable) : null, deliverable: r._id.deliverable ? dn.get(String(r._id.deliverable)) ?? 'Deliverable' : '-', project: r._id.project ? prn.get(String(r._id.project)) ?? '' : '', ...money(r),
+      })).sort((a, b) => b.netValue - a.netValue),
+      totals: { issuedValue: r2(itemRows.reduce((a, r) => a + r.issuedValue, 0)), returnedValue: r2(itemRows.reduce((a, r) => a + r.returnedValue, 0)), netValue: r2(itemRows.reduce((a, r) => a + r.netValue, 0)) },
+    };
+  }
+
+  storeToPlantTable(d: Awaited<ReturnType<LedgerService['storeToPlant']>>) {
+    return {
+      title: 'Store to plant',
+      columns: ['From store', 'To plant', 'Item', 'Unit', 'Issued qty', 'Returned qty', 'Net qty', 'Issued value', 'Returned value', 'Net value'],
+      rows: d.items.map((r) => [r.store, r.plant, r.item, r.unit, r.issuedQty, r.returnedQty, r.netQty, r.issuedValue, r.returnedValue, r.netValue] as Array<string | number | null>),
     };
   }
 }

@@ -84,9 +84,12 @@ export class UsersService {
     await this.assertRefs(eid, dto);
     const email = dto.email.trim().toLowerCase();
     if ((await this.users.exists({ email })) || (await this.supers.exists({ email }))) throw new ConflictException('A user with this e-mail already exists');
-    const { sendInvite, roleId, departmentId, managerId, shiftId, ...rest } = dto;
+    const { sendInvite, roleId, departmentId, managerId, shiftId, plantIds, allPlants, ...rest } = dto;
+    if (plantIds?.length) await this.assertPlants(eid, plantIds);
     const user = await this.users.create({
       ...rest,
+      plantIds: (plantIds ?? []).map(oid),
+      allPlants: allPlants ?? !plantIds?.length,
       email,
       enterpriseId: oid(eid),
       roleId: oid(roleId),
@@ -110,8 +113,16 @@ export class UsersService {
     if (dto.roleId || dto.status === 'disabled') await this.assertNotLastAdmin(eid, user, dto);
 
     const prevBio = user.biometricId;
-    const { roleId, departmentId, managerId, shiftId, biometricId, exitDate, status, ...flat } = dto;
+    const { roleId, departmentId, managerId, shiftId, biometricId, exitDate, status, plantIds, allPlants, ...flat } = dto;
     Object.assign(user, defined(flat));
+    if (plantIds !== undefined || allPlants !== undefined) {
+      const nextAll = allPlants ?? user.allPlants !== false;
+      const nextIds = plantIds !== undefined ? plantIds : (user.plantIds ?? []).map(String);
+      if (plantIds?.length) await this.assertPlants(eid, plantIds);
+      if (!nextAll) await this.assertNoRolesLeftBehind(eid, user._id, nextIds);
+      user.allPlants = nextAll;
+      user.plantIds = nextIds.map(oid) as any;
+    }
     if (roleId) user.roleId = oid(roleId);
     if (departmentId !== undefined) user.departmentId = oidOrNull(departmentId);
     if (managerId !== undefined) user.managerId = oidOrNull(managerId);
@@ -124,6 +135,21 @@ export class UsersService {
     this.audit.record(actor, 'user.updated', 'user', user._id, { fields: Object.keys(dto) });
     if (biometricId !== undefined && biometricId !== prevBio) void track(this.events.emitAsync(USER_BIOMETRIC_CHANGED, { eid, userId: id, biometricId: user.biometricId }));
     return user;
+  }
+
+  private async assertPlants(eid: string, ids: string[]) {
+    const n = await this.users.db.collection('plants').countDocuments({ enterpriseId: oid(eid), _id: { $in: ids.map(oid) } });
+    if (n !== new Set(ids).size) throw new BadRequestException('Unknown plant');
+  }
+
+  /** Taking a plant away from someone who heads it, buys for it or runs one of its stores would leave the role orphaned. */
+  private async assertNoRolesLeftBehind(eid: string, userId: Types.ObjectId, keep: string[]) {
+    const db = this.users.db;
+    const keepIds = keep.map(oid);
+    const plant = await db.collection('plants').findOne({ enterpriseId: oid(eid), _id: { $nin: keepIds }, $or: [{ headId: userId }, { purchaseManagerId: userId }] });
+    if (plant) throw new BadRequestException(`They are the ${eq(plant.headId, userId) ? 'plant head' : 'purchase manager'} of ${plant.name} - assign someone else there before removing the plant`);
+    const store = await db.collection('stock_locations').findOne({ enterpriseId: oid(eid), managerId: userId, plantId: { $nin: keepIds } });
+    if (store) throw new BadRequestException(`They are the store manager of ${store.name} - assign someone else there before removing its plant`);
   }
 
   private async hasPassword(id: Types.ObjectId) {

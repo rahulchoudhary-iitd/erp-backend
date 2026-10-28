@@ -41,11 +41,37 @@ InventoryItemSchema.index({ enterpriseId: 1, categoryId: 1, name: 1 }, { unique:
 InventoryItemSchema.index({ enterpriseId: 1, name: 'text', sku: 'text' });
 InventoryItemSchema.index({ enterpriseId: 1, sku: 1 }, { unique: true, partialFilterExpression: { sku: { $type: 'string' } } });
 
+/**
+ * A furniture plant (factory / workshop): who heads it, who buys for it and the store it uses by default. Deliverables
+ * are produced at a plant; people work at one or more plants.
+ */
+@Schema({ collection: 'plants', ...baseOptions })
+export class Plant {
+  @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true, trim: true }) name: string;
+  @Prop({ trim: true }) code?: string;
+  @Prop() address?: string;
+  /** approves material requests, returns and stock adjustments of the plant */
+  @Prop({ type: Types.ObjectId, default: null }) headId?: Types.ObjectId | null;
+  /** gets the plant's purchase requests and handles its purchase orders */
+  @Prop({ type: Types.ObjectId, default: null }) purchaseManagerId?: Types.ObjectId | null;
+  /** default store for the plant's requests and purchases */
+  @Prop({ type: Types.ObjectId, default: null }) primaryStoreId?: Types.ObjectId | null;
+  @Prop({ default: true }) active: boolean;
+}
+export const PlantSchema = SchemaFactory.createForClass(Plant);
+PlantSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
+
+/** A store (warehouse): belongs to one plant and is run by its store manager. */
 @Schema({ collection: 'stock_locations', ...baseOptions })
 export class StockLocation {
   @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
   @Prop({ required: true, trim: true }) name: string;
   @Prop() code?: string;
+  @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
+  /** issues, receives purchases and returns, and counts stock for this store */
+  @Prop({ type: Types.ObjectId, default: null }) managerId?: Types.ObjectId | null;
+  @Prop() address?: string;
   /** free classification used for filtering only - the engine treats all kinds identically */
   @Prop({ enum: ['store', 'site', 'floor', 'other'], default: 'store' }) kind: 'store' | 'site' | 'floor' | 'other';
   /** For site locations: the project this stock belongs to */
@@ -88,6 +114,8 @@ export class LedgerEntry {
   @Prop({ type: Types.ObjectId }) refId?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) projectId?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) deliverableId?: Types.ObjectId;
+  /** issues / returns: the plant the material went to or came back from; otherwise the store's plant */
+  @Prop({ type: Types.ObjectId }) plantId?: Types.ObjectId;
   @Prop() note?: string;
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
 }
@@ -95,6 +123,7 @@ export const LedgerEntrySchema = SchemaFactory.createForClass(LedgerEntry);
 LedgerEntrySchema.index({ enterpriseId: 1, itemId: 1, createdAt: -1 });
 LedgerEntrySchema.index({ enterpriseId: 1, locationId: 1, createdAt: -1 });
 LedgerEntrySchema.index({ enterpriseId: 1, deliverableId: 1, itemId: 1 });
+LedgerEntrySchema.index({ enterpriseId: 1, type: 1, locationId: 1, plantId: 1, createdAt: -1 });
 
 /** Physical hand-offs that have a "sent" and a "received" moment. */
 @Schema({ collection: 'stock_movements', ...baseOptions })
@@ -109,6 +138,7 @@ export class Movement {
   @Prop({ type: Types.ObjectId, default: null }) toLocationId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId, default: null }) plantId?: Types.ObjectId | null;
   @Prop() sourceType?: string;
   @Prop({ type: Types.ObjectId }) requestId?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) lineId?: Types.ObjectId;
@@ -132,6 +162,8 @@ export class RequestLine {
   @Prop() itemName: string;
   @Prop() unit: string;
   @Prop({ required: true }) requestedQty: number;
+  /** the store this line is issued from - chosen by the requester, the approver may change it */
+  @Prop({ type: Types.ObjectId, default: null }) storeId?: Types.ObjectId | null;
   @Prop({ type: Number, default: null }) approvedQty: number | null;
   @Prop({ default: 0 }) providedQty: number;
   @Prop({ default: 0 }) purchaseRequestedQty: number;
@@ -162,6 +194,8 @@ export class MaterialRequest {
   @Prop({ required: true }) number: number;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  /** the plant producing the deliverable: its head approves */
+  @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop() projectName?: string;
   @Prop() deliverableName?: string;
   @Prop({ type: Destination, required: true }) destination: Destination;
@@ -197,6 +231,8 @@ export class StockReturn {
   @Prop() projectName?: string;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
+  /** the deliverable's plant: its head approves the return */
+  @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) fromLocationId?: Types.ObjectId | null;
   @Prop({ enum: ['store', 'vendor'], default: 'store' }) returnTo: 'store' | 'vendor';
   @Prop({ type: Types.ObjectId, default: null }) toLocationId?: Types.ObjectId | null;
@@ -229,6 +265,8 @@ export class StockAdjustment {
   @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
   @Prop() itemName?: string;
   @Prop({ type: Types.ObjectId, required: true }) locationId: Types.ObjectId;
+  /** the store's plant: its head approves */
+  @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   /** wastage with a deliverable only records the loss (the material was already costed to the deliverable) */
   @Prop({ enum: ['increase', 'decrease', 'wastage'], required: true }) kind: 'increase' | 'decrease' | 'wastage';
   @Prop({ required: true }) qty: number;

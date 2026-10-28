@@ -38,6 +38,7 @@ export class StockQuery extends PageQuery {
   @IsOptional() @IsMongoId() categoryId?: string;
   @IsOptional() @IsMongoId() groupId?: string;
   @IsOptional() @IsMongoId() locationId?: string;
+  @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsString() lowOnly?: string;
   @IsOptional() @IsString() includeInactive?: string;
 }
@@ -47,6 +48,7 @@ export class LedgerQuery extends PageQuery {
   @IsOptional() @IsMongoId() locationId?: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
   @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsString() type?: string;
   @IsOptional() @IsString() from?: string;
   @IsOptional() @IsString() to?: string;
@@ -84,6 +86,8 @@ export class BomDto {
 export class RequestLineDto {
   @IsMongoId() itemId: string;
   @IsNumber() @pos() qty: number;
+  /** store to issue from (default: the plant's primary store) */
+  @IsOptional() @IsMongoId() storeId?: string;
   @IsOptional() @IsString() note?: string;
 }
 export class CreateRequestDto {
@@ -99,6 +103,8 @@ export class FromBomDto {
 export class ApproveLineDto {
   @IsMongoId() lineId: string;
   @IsNumber() @Min(0) approvedQty: number;
+  /** the approver may send the line to another store */
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 export class ApproveRequestDto {
   @IsArray() @ValidateNested({ each: true }) @Type(() => ApproveLineDto) lines: ApproveLineDto[];
@@ -116,6 +122,8 @@ export class RequestQuery extends PageQuery {
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
   @IsOptional() @IsString() actionable?: string;
+  @IsOptional() @IsMongoId() plantId?: string;
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 
 export class CreateReturnDto {
@@ -124,6 +132,12 @@ export class CreateReturnDto {
   @IsOptional() @IsMongoId() deliverableId?: string;
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsString() reason?: string;
+  /** store it goes back to (default: the store it was issued from) */
+  @IsOptional() @IsMongoId() storeId?: string;
+}
+export class ApproveReturnDto {
+  /** the approver may send it to another store */
+  @IsOptional() @IsMongoId() storeId?: string;
 }
 
 export class CreateAdjustmentDto {
@@ -132,4 +146,39 @@ export class CreateAdjustmentDto {
   @IsNumber() @pos() qty: number;
   @IsString() @IsNotEmpty() reason: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
+  /** the store whose stock changes (default: the main store) */
+  @IsOptional() @IsMongoId() storeId?: string;
+}
+
+// ---------------------------------------------------------------- plants & stores
+export class PlantDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @IsString() address?: string;
+  @IsOptional() @IsBoolean() active?: boolean;
+  @IsOptional() @IsMongoId() primaryStoreId?: string | null;
+  @IsOptional() @IsMongoId() headId?: string | null;
+  @IsOptional() @IsMongoId() purchaseManagerId?: string | null;
+}
+export class StoreDto {
+  @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  @IsOptional() @IsString() code?: string;
+  @IsOptional() @IsString() address?: string;
+  @IsOptional() @IsBoolean() active?: boolean;
+  @IsOptional() @IsMongoId() plantId?: string;
+  @IsOptional() @IsMongoId() managerId?: string | null;
+}
+export class EligibleQuery {
+  @IsIn(['plant_head', 'purchase_manager', 'store_manager', 'production_incharge']) role: 'plant_head' | 'purchase_manager' | 'store_manager' | 'production_incharge';
+  @IsOptional() @IsMongoId() plantId?: string;
+}
+export class StoreToPlantQuery {
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) from?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) to?: string;
+  @IsOptional() @IsMongoId() storeId?: string;
+  @IsOptional() @IsMongoId() plantId?: string;
+  @IsOptional() @IsMongoId() groupId?: string;
+  @IsOptional() @IsMongoId() categoryId?: string;
+  @IsOptional() @IsMongoId() itemId?: string;
+  @IsOptional() @IsIn(['json', 'csv', 'xlsx']) format?: 'json' | 'csv' | 'xlsx';
 }

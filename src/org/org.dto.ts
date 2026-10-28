@@ -19,6 +19,9 @@ export class CreateUserDto {
   @IsOptional() @IsBoolean() attendanceTracked?: boolean;
   /** send the invitation e-mail (default true) */
   @IsOptional() @IsBoolean() sendInvite?: boolean;
+  /** furniture plants the person works at; allPlants = every plant, also future ones (the default) */
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) plantIds?: string[];
+  @IsOptional() @IsBoolean() allPlants?: boolean;
 }
 
 export class UpdateUserDto {
@@ -36,6 +39,8 @@ export class UpdateUserDto {
   @IsOptional() @IsNumber() @Min(0) hourlyRate?: number;
   @IsOptional() @IsBoolean() attendanceTracked?: boolean;
   @IsOptional() @IsIn(['active', 'disabled']) status?: 'active' | 'disabled';
+  @IsOptional() @IsArray() @IsMongoId({ each: true }) plantIds?: string[];
+  @IsOptional() @IsBoolean() allPlants?: boolean;
 }
 
 export class UserQuery extends PageQuery {
