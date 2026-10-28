@@ -70,6 +70,8 @@ export class ImportItemsDto {
   @IsArray() @ArrayMaxSize(5000) @ValidateNested({ each: true }) @Type(() => ImportRowDto) rows: ImportRowDto[];
   /** only check the sheet and return the preview - nothing is written */
   @IsOptional() @IsBoolean() preview?: boolean;
+  /** sheet columns that hold data but were not recognised (named by the client); any makes the sheet invalid */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) ignoredColumns?: string[];
 }
 
 export class BomLineDto {

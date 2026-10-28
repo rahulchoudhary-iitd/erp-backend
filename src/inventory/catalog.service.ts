@@ -218,7 +218,7 @@ export class CatalogService {
    * code), items already in the catalog, rows repeated in the sheet and reused SKUs. Returns each row as it would be
    * imported, with its problems, so the sheet can be previewed - and fixed - before anything is saved.
    */
-  async planImport(eid: string, rows: ImportRowIn[]) {
+  async planImport(eid: string, rows: ImportRowIn[], ignoredColumns: string[] = []) {
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');
     const [groups, categories, items, locations] = await Promise.all([
       this.groups.find({ enterpriseId: oid(eid) }).lean(),
@@ -251,11 +251,15 @@ export class CatalogService {
       const openingQty = num(r.openingQty, 'Qty', errors);
       const unitCost = num(r.unitCost, 'Unit cost', errors);
       if (openingQty && unitCost === undefined) errors.push('Unit cost is missing for the opening quantity');
+      // a price only exists as the cost of opening stock: refuse rather than quietly drop it
+      const noQty = !openingQty && (r.openingQty === undefined || r.openingQty === null || r.openingQty === '' || openingQty === 0);
+      if (unitCost !== undefined && noQty) errors.push('Unit cost is given but Qty is missing or zero - the cost is kept only with an opening quantity');
       // the store must exist; blank means the default store
       const storeText = tidy(String(r.location ?? ''));
       const store = storeText ? storeOf(storeText) : def;
       if (storeText && !store) errors.push(`Store "${storeText}" does not exist (stores: ${storeNames})`);
       if (!storeText && openingQty && !store) errors.push('There is no store to put the opening quantity in');
+      if (storeText && noQty) errors.push('Store is given but Qty is missing or zero - the store is used only for an opening quantity');
       if (name) {
         const key = itemKey(name);
         if (inFile.has(key)) errors.push(`Same item as row ${inFile.get(key)} of the sheet`);
@@ -279,8 +283,11 @@ export class CatalogService {
       };
     });
     const bad = out.filter((r) => r.errors.length);
+    // columns of the sheet that carry data but were not understood: importing would silently drop them
+    const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the import understands (it would be ignored). Give it a proper header (Group, Category, Name, Unit, SKU, Reorder level, Qty, Unit cost, Store) or remove it`);
     return {
-      ok: !bad.length && out.length > 0,
+      ok: !bad.length && !sheetErrors.length && out.length > 0,
+      sheetErrors,
       summary: {
         rows: out.length, valid: out.length - bad.length, invalid: bad.length, newGroups: newGroups.size, newCategories: newCats.size,
         withStock: out.filter((r) => r.openingQty > 0).length, stockValue: r2(out.reduce((a, r) => a + r.value, 0)),
@@ -294,10 +301,10 @@ export class CatalogService {
    * checked again and, if every row is clean, groups, categories, items and opening stock are written in one
    * transaction; any problem imports nothing.
    */
-  async importRows(eid: string, actor: AuthUser, rows: ImportRowIn[], preview = false) {
-    const plan = await this.planImport(eid, rows);
+  async importRows(eid: string, actor: AuthUser, rows: ImportRowIn[], preview = false, ignoredColumns: string[] = []) {
+    const plan = await this.planImport(eid, rows, ignoredColumns);
     if (preview) return plan;
-    if (!plan.ok) throw new BadRequestException({ message: plan.rows.length ? `Nothing was imported: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.` : 'The sheet has no rows', preview: plan });
+    if (!plan.ok) throw new BadRequestException({ message: !plan.rows.length ? 'The sheet has no rows' : plan.sheetErrors.length && !plan.summary.invalid ? `Nothing was imported: ${plan.sheetErrors[0]}.` : `Nothing was imported: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.`, preview: plan });
     const result = await this.tx.run(async (session) => {
       const gIds = new Map<string, Types.ObjectId>(), cIds = new Map<string, { _id: Types.ObjectId; groupId: Types.ObjectId }>();
       for (const g of await this.groups.find({ enterpriseId: oid(eid) }).session(session ?? null).lean()) gIds.set(itemKey(g.name), g._id);

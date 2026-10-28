@@ -124,7 +124,7 @@ export class InventoryController {
   }
   @Post('import') @Perm('inventory.catalog')
   import(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ImportItemsDto) {
-    return this.catalog.importRows(eid, u, b.rows as any, !!b.preview);
+    return this.catalog.importRows(eid, u, b.rows as any, !!b.preview, b.ignoredColumns ?? []);
   }
 
   @Get('boms') @Perm('inventory.view', 'inventory.catalog', 'deliverables.manage', 'inventory.request')

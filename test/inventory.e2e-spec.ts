@@ -338,5 +338,24 @@ describe('projects, inventory and procurement (e2e)', () => {
     const screw = rows2.find((i: any) => i.name === 'Screw 1"');
     await a.patch(`/inventory/items/${screw.id ?? screw.itemId}`, { name: 'drawer channel 18"' }).expect(409);
     await a.patch(`/inventory/items/${screw.id ?? screw.itemId}`, { name: 'Screw 1.5"' }).expect(200);
+
+    // data that would be silently dropped is refused: a price or store without a quantity, and unrecognised columns
+    const q = (await a.post('/inventory/import', { preview: true, rows: [
+      row('Cost no qty', { openingQty: undefined }),
+      row('Zero qty', { openingQty: 0 }),
+      row('Store no qty', { openingQty: undefined, unitCost: undefined }),
+      row('Plain item', { openingQty: undefined, unitCost: undefined, location: '' }),
+    ] }).expect(201)).body;
+    expect(q.rows[0].errors.join(' ')).toMatch(/Unit cost is given but Qty is missing or zero/);
+    expect(q.rows[1].errors.join(' ')).toMatch(/Unit cost is given but Qty is missing or zero/);
+    expect(q.rows[2].errors.join(' ')).toMatch(/Store is given but Qty is missing or zero/);
+    expect(q.rows[3].errors).toEqual([]);
+    const ignored = ['Column G (no header)'];
+    const q2 = (await a.post('/inventory/import', { preview: true, ignoredColumns: ignored, rows: [row('Clean one')] }).expect(201)).body;
+    expect(q2.ok).toBe(false);
+    expect(q2.summary.invalid).toBe(0);
+    expect(q2.sheetErrors[0]).toMatch(/Column G \(no header\) has data but is not a column the import understands/);
+    const refusedCols = (await a.post('/inventory/import', { ignoredColumns: ignored, rows: [row('Clean one')] }).expect(400)).body;
+    expect(refusedCols.message).toMatch(/Nothing was imported: Column G \(no header\)/);
   });
 });
