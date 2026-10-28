@@ -219,8 +219,9 @@ export class ContentService implements OnApplicationBootstrap, OnApplicationShut
     const ny = m === 12 ? y + 1 : y;
     const nm = m === 12 ? 1 : m + 1;
     if (await this.posts.exists({ enterpriseId: eid, year: ny, month: nm })) return;
-    const key = `${ny}-${nm}:${now.date}`;
-    const claimed = await this.settingsModel.findOneAndUpdate({ enterpriseId: eid, lastReminderKey: { $ne: key } }, { lastReminderKey: key });
+    // one reminder per month that is missing, not one per day of the window (older keys carried the day: "2026-11:2026-10-28")
+    const key = `${ny}-${nm}`;
+    const claimed = await this.settingsModel.findOneAndUpdate({ enterpriseId: eid, lastReminderKey: { $not: new RegExp(`^${key}(:|$)`) } }, { lastReminderKey: key });
     if (!claimed) return;
     await this.notifications.notifyPermission(eid, 'content.configure', { type: 'content.calendar_missing', title: `Content calendar for ${MONTHS[nm - 1]} ${ny} is not planned yet`, body: 'The month starts soon and no posts are scheduled.', link: `/content?y=${ny}&m=${nm}`, email: true });
   }
