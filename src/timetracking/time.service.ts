@@ -189,8 +189,9 @@ export class TimeService implements OnApplicationBootstrap, OnApplicationShutdow
 
   async start(eid: string, actor: AuthUser, dto: { title?: string; taskId?: string; projectId?: string }) {
     const task = dto.taskId ? await this.tasks.forTimer(eid, actor, dto.taskId) : null;
-    const title = dto.title?.trim() || task?.title;
-    if (!title) throw new BadRequestException('Say what you are working on, or pick a task');
+    // a timer is either on a task assigned to you (named after it) or on free text - never both
+    const title = task ? task.title : dto.title?.trim();
+    if (!title) throw new BadRequestException('Say what you are working on, or pick one of your tasks');
     await this.closeDays(eid, actor.sub);
     const tz = await this.cal.timezone(eid);
     // time on a task of a deliverable still counts as that deliverable's time and labour cost

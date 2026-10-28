@@ -69,4 +69,34 @@ describe('time tracker follows attendance (e2e)', () => {
     mine = (await a.get('/time/mine').expect(200)).body;
     expect(mine.find((x) => x.id === raw.id)).toMatchObject({ status: 'active', minutes: 12 * 60, attendanceTracked: false });
   });
+  it('a timer is on a task assigned to you or on free text, never a link between the two', async () => {
+    const { adminToken, adminId } = await h.createEnterprise('Assigned Co', ['studio', 'timetracking', 'tasks'], 'admin@assigned.test');
+    const a = h.api(adminToken);
+    const role = (await a.post('/roles', { name: 'Doer', permissions: ['tasks.use', 'time.self'] }).expect(201)).body;
+    const u = (await a.post('/users', { name: 'Dee Doer', email: 'dee@assigned.test', roleId: role.id ?? role._id }).expect(201)).body;
+    await h.http().post('/api/v1/auth/set-password').send({ token: new URL(u.setPasswordUrl).searchParams.get('token'), password: 'password1234' }).expect(200);
+    const dee = h.api(await h.login('dee@assigned.test', 'password1234'));
+    const deeId = (u.user.id ?? u.user._id) as string;
+
+    const mine = (await a.post('/tasks', { title: 'My drawing', assigneeId: adminId }).expect(201)).body;
+    const theirs = (await a.post('/tasks', { title: 'Dee drawing', assigneeId: deeId }).expect(201)).body;
+    const unassigned = (await a.post('/tasks', { title: 'Nobody yet' }).expect(201)).body;
+
+    // the picker for timers lists only my assigned open tasks
+    expect((await a.get('/tasks/options?mine=true').expect(200)).body.map((t: any) => t.title)).toEqual(['My drawing']);
+    expect((await a.get('/tasks/options').expect(200)).body.length).toBe(3);
+
+    // a task assigned to you starts a timer named after the task; the typed text is ignored
+    const t1 = (await a.post('/time/timers', { taskId: mine.id, title: 'something else' }).expect(201)).body;
+    expect(t1).toMatchObject({ title: 'My drawing', taskKey: mine.key });
+    // someone else's task, or one nobody has, cannot be timed
+    await a.post('/time/timers', { taskId: theirs.id }).expect(403);
+    await a.post('/time/timers', { taskId: unassigned.id }).expect(403);
+    // free text works as before and is not linked to any task
+    const t2 = (await a.post('/time/timers', { title: 'Site visit' }).expect(201)).body;
+    expect(t2.title).toBe('Site visit');
+    expect(t2.taskKey ?? null).toBeNull();
+    await a.post('/time/timers', {}).expect(400);
+    await dee.post('/time/timers', { taskId: theirs.id }).expect(201);
+  });
 });

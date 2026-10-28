@@ -27,8 +27,8 @@ export class TasksController {
     return this.svc.list(eid, u, q);
   }
   @Get('options') @Perm(...USE, 'time.self')
-  options(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('q') q?: string) {
-    return this.svc.options(eid, u, q);
+  options(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('q') q?: string, @Query('mine') mine?: string) {
+    return this.svc.options(eid, u, q, mine === 'true');
   }
   @Get('workload') @Perm(...USE)
   workload(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: WorkloadQuery) {

@@ -351,13 +351,14 @@ export class TasksService {
   }
 
   /** Open tasks to pick from (time tracker, parent picker): assigned to me first, then the rest I can see. */
-  async options(eid: string, actor: AuthUser, q?: string) {
+  /** Open tasks for a picker: the ones assigned to me first, then the rest (`mine` leaves the rest out). */
+  async options(eid: string, actor: AuthUser, q?: string, onlyMine = false) {
     const scope = await this.scope(eid, actor);
     const f: any = { enterpriseId: oid(eid), statusCategory: { $in: OPEN }, ...(scope ?? {}) };
     if (q) f.$and = [{ $or: [{ title: new RegExp(escapeRegex(q), 'i') }, { key: new RegExp(`^${escapeRegex(q)}`, 'i') }] }];
     const [mine, rest] = await Promise.all([
       this.tasks.find({ ...f, assigneeId: oid(actor.sub) }).sort({ priorityRank: -1, updatedAt: -1 }).limit(50).select('key title projectId parentId').lean(),
-      this.tasks.find({ ...f, assigneeId: { $ne: oid(actor.sub) } }).sort({ updatedAt: -1 }).limit(50).select('key title projectId parentId').lean(),
+      onlyMine ? Promise.resolve([] as any[]) : this.tasks.find({ ...f, assigneeId: { $ne: oid(actor.sub) } }).sort({ updatedAt: -1 }).limit(50).select('key title projectId parentId').lean(),
     ]);
     const projects = new Map((await this.projects.find({ _id: { $in: [...mine, ...rest].map((t) => t.projectId).filter(Boolean) } }).select('name').lean()).map((p: any) => [String(p._id), p.name]));
     return [...mine.map((t) => ({ t, mine: true })), ...rest.map((t) => ({ t, mine: false }))].map(({ t, mine: m }) => ({ id: String(t._id), key: t.key, title: t.title, project: t.projectId ? projects.get(String(t.projectId)) ?? null : null, isSubtask: !!t.parentId, mine: m }));
@@ -418,6 +419,7 @@ export class TasksService {
   async forTimer(eid: string, actor: AuthUser, id: string) {
     if (!actor.modules.has('tasks')) throw new BadRequestException('Tasks are not enabled for your enterprise');
     const t = await this.load(eid, actor, id);
+    if (!eq(t.assigneeId, actor.sub)) throw new ForbiddenException('You can only start a timer on a task assigned to you');
     return { id: t._id, key: t.key, title: t.title, projectId: t.projectId ?? null, deliverableId: t.deliverableId ?? null };
   }
 
