@@ -63,6 +63,14 @@ export const MODULES: ModuleManifest[] = [
     ],
   },
   {
+    key: 'chat',
+    name: 'Chat',
+    description: 'Direct messages and group chats between everyone in the organisation, with files, replies, reactions and mentions.',
+    group: 'People',
+    permissions: [],
+    nav: [{ key: 'chat', label: 'Chat', path: '/chat', icon: 'MessagesSquare' }],
+  },
+  {
     key: 'attendance',
     name: 'Attendance',
     description: 'Shifts, biometric (eSSL) devices, mobile check-in, regularisation, deductions and monthly reports.',
