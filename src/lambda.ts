@@ -3,6 +3,7 @@ import type { Context } from 'aws-lambda';
 import { drainBackground } from './common/background';
 import { ContentService } from './content/content.service';
 import { ExecInsightsService } from './execution/insights.service';
+import { RealtimeService } from './realtime/realtime.service';
 import { TimeService } from './timetracking/time.service';
 import { createApp } from './create-app';
 
@@ -47,6 +48,16 @@ export const handler = async (event: any, context: Context) => {
       // execution approvals waiting longer than the enterprise's reminder days
       await app.get(ExecInsightsService).remind();
       return { ok: true };
+    }
+    // WebSocket API (template.yaml): connect / disconnect / browser frames
+    const ws = event?.requestContext?.eventType as string | undefined;
+    if (ws && event.requestContext.connectionId) {
+      const rt = app.get(RealtimeService);
+      const id = event.requestContext.connectionId as string;
+      if (ws === 'CONNECT') return { statusCode: (await rt.connect(id, event.queryStringParameters?.token)) ? 200 : 401 };
+      if (ws === 'DISCONNECT') await rt.disconnect(id);
+      else await rt.message(id, event.body);
+      return { statusCode: 200 };
     }
     return await http(event, context);
   } finally {

@@ -58,9 +58,17 @@ Parameters:
   ApiCertificateArn:
     Type: String
     Default: ''
+  # optional custom domain for the WebSocket API (it cannot share the HTTP API's domain); empty = the execute-api address
+  WsDomain:
+    Type: String
+    Default: ''
+  WsCertificateArn:
+    Type: String
+    Default: ''
 
 Conditions:
   HasApiDomain: !And [!Not [!Equals [!Ref ApiDomain, '']], !Not [!Equals [!Ref ApiCertificateArn, '']]]
+  HasWsDomain: !And [!Not [!Equals [!Ref WsDomain, '']], !Not [!Equals [!Ref WsCertificateArn, '']]]
 
 Resources:
   FilesBucket:
@@ -121,9 +129,16 @@ Resources:
           STORAGE_DRIVER: s3
           S3_BUCKET: !Ref FilesBucket
           S3_REGION: !Ref AWS::Region
+          # real-time: the function pushes to browsers through the WebSocket API's management endpoint
+          WS_ENDPOINT: !Sub https://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/live
+          WS_PUBLIC_URL: !If [HasWsDomain, !Sub 'wss://${WsDomain}', !Sub 'wss://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/live']
       Policies:
         - S3CrudPolicy:
             BucketName: !Ref FilesBucket
+        - Statement:
+            - Effect: Allow
+              Action: execute-api:ManageConnections
+              Resource: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*
       # CORS is handled by the app itself (main.ts / create-app.ts), so it is not configured on the URL
       FunctionUrlConfig:
         AuthType: NONE
@@ -180,6 +195,81 @@ Resources:
       DomainName: !Ref ApiDomain
       Stage: $default
 
+  # WebSocket API for real-time chat and notifications. API Gateway holds the browser connections; the same function
+  # runs only on connect / disconnect / client messages, and pushes events through the management endpoint.
+  WsApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${AWS::StackName}-ws
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+
+  WsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WsApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ApiFunction.Arn}/invocations
+
+  WsConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WsApi
+      RouteKey: $connect
+      Target: !Sub integrations/${WsIntegration}
+
+  WsDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WsApi
+      RouteKey: $disconnect
+      Target: !Sub integrations/${WsIntegration}
+
+  WsDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WsApi
+      RouteKey: $default
+      Target: !Sub integrations/${WsIntegration}
+
+  WsStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: [WsConnectRoute, WsDisconnectRoute, WsDefaultRoute]
+    Properties:
+      ApiId: !Ref WsApi
+      StageName: live
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 500
+        ThrottlingRateLimit: 200
+
+  WsInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ApiFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*
+
+  WsDomainName:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasWsDomain
+    Properties:
+      DomainName: !Ref WsDomain
+      DomainNameConfigurations:
+        - CertificateArn: !Ref WsCertificateArn
+          EndpointType: REGIONAL
+          SecurityPolicy: TLS_1_2
+
+  WsMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasWsDomain
+    DependsOn: [WsDomainName, WsStage]
+    Properties:
+      ApiId: !Ref WsApi
+      DomainName: !Ref WsDomain
+      Stage: live
+
   ApiLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -202,3 +292,10 @@ Outputs:
     Value: !GetAtt HttpApiDomain.RegionalDomainName
   FilesBucketName:
     Value: !Ref FilesBucket
+  WsUrl:
+    Description: WebSocket address browsers connect to (the app gets it from /me/bootstrap)
+    Value: !If [HasWsDomain, !Sub 'wss://${WsDomain}', !Sub 'wss://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/live']
+  WsDomainTarget:
+    Condition: HasWsDomain
+    Description: Point the WebSocket domain's CNAME record at this
+    Value: !GetAtt WsDomainName.RegionalDomainName

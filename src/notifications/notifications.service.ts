@@ -7,6 +7,7 @@ import { MailService } from '../common/mail.service';
 import { Notification } from './notification.schema';
 import { Role, User } from '../org/org.schemas';
 import { MODULE_MAP } from '../platform/modules.catalog';
+import { RealtimeService } from '../realtime/realtime.service';
 
 export interface NotifyInput {
   type: string;
@@ -24,6 +25,7 @@ export class NotificationsService {
     @InjectModel(User.name) private readonly users: Model<User>,
     @InjectModel(Role.name) private readonly roles: Model<Role>,
     private readonly mail: MailService,
+    private readonly realtime: RealtimeService,
   ) {}
 
   async notify(eid: string | Types.ObjectId, userIds: Array<string | Types.ObjectId | null | undefined>, n: NotifyInput) {
@@ -32,6 +34,8 @@ export class NotificationsService {
     await this.model.insertMany(
       ids.map((u) => ({ enterpriseId: oid(eid), userId: oid(u), type: n.type, title: n.title, body: n.body, link: n.link })),
     );
+    // open tabs update the bell straight away (and may show the browser notification)
+    this.realtime.toUsers(eid, ids, { type: 'notification', notification: { type: n.type, title: n.title, body: n.body ?? null, link: n.link ?? null } });
     if (n.email) {
       const people = await this.users.find({ _id: { $in: ids.map(oid) }, status: 'active' }).select('email').lean();
       const emails = people.map((p: any) => p.email);

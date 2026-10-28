@@ -237,6 +237,8 @@ export class AuthService {
       permissions: [...perms],
       modules: modules.map((k) => ({ key: k, name: MODULE_MAP.get(k)?.name ?? k })),
       nav,
+      // where the browser opens its WebSocket for live chat and notifications (null = keep polling)
+      realtime: process.env.WS_PUBLIC_URL ? { url: process.env.WS_PUBLIC_URL } : null,
     };
   }
 }

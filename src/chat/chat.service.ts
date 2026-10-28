@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { AuthUser } from '../common/decorators';
@@ -6,6 +6,7 @@ import { eq, oid } from '../common/db/objectid';
 import { escapeRegex } from '../common/utils/pagination';
 import { NotificationsService } from '../notifications/notifications.service';
 import { User } from '../org/org.schemas';
+import { RealtimeEvent, RealtimeService } from '../realtime/realtime.service';
 import { ChatConversation, ChatMessage } from './chat.schemas';
 
 type ConvDoc = ChatConversation & { _id: Types.ObjectId };
@@ -19,13 +20,29 @@ const OVERLAP_MS = 3000;
  * messages (the API runs on Lambda without sockets); unread counts are kept on each membership so the inbox is cheap.
  */
 @Injectable()
-export class ChatService {
+export class ChatService implements OnModuleInit {
   constructor(
     @InjectModel(ChatConversation.name) private readonly convs: Model<ChatConversation>,
     @InjectModel(ChatMessage.name) private readonly msgs: Model<ChatMessage>,
     @InjectModel(User.name) private readonly users: Model<User>,
     private readonly notifications: NotificationsService,
+    private readonly realtime: RealtimeService,
   ) {}
+
+  onModuleInit() {
+    // "typing..." goes straight from one browser to the other members' browsers; nothing is stored
+    this.realtime.on('typing', async (client, body) => {
+      if (typeof body.conversationId !== 'string' || !/^[0-9a-f]{24}$/i.test(body.conversationId)) return;
+      const c = await this.convs.findOne({ _id: oid(body.conversationId), enterpriseId: oid(client.enterpriseId), memberIds: oid(client.userId) }).select('memberIds').lean();
+      if (!c) return;
+      this.realtime.toUsers(client.enterpriseId, c.memberIds.filter((m) => !eq(m, client.userId)), { type: 'chat.typing', conversationId: body.conversationId, userId: client.userId, name: client.name ?? null });
+    });
+  }
+
+  /** Live update to everyone in the conversation (plus anyone just removed from it). */
+  private push(c: { enterpriseId: Types.ObjectId; memberIds: Types.ObjectId[] }, event: RealtimeEvent, extra: Array<string | Types.ObjectId> = []) {
+    this.realtime.toUsers(c.enterpriseId, [...c.memberIds, ...extra], event);
+  }
 
   // ---------------------------------------------------------------- people
 
@@ -33,7 +50,8 @@ export class ChatService {
     const filter: any = { enterpriseId: oid(eid), status: { $ne: 'disabled' }, _id: { $ne: oid(actor.sub) } };
     if (q?.trim()) filter.$or = [{ name: new RegExp(escapeRegex(q.trim()), 'i') }, { email: new RegExp(escapeRegex(q.trim()), 'i') }, { designation: new RegExp(escapeRegex(q.trim()), 'i') }];
     const rows = await this.users.find(filter).select('name email designation').sort({ name: 1 }).limit(500).lean();
-    return rows.map((u) => ({ id: String(u._id), name: u.name, email: u.email, designation: u.designation ?? null }));
+    const online = await this.realtime.online(eid, rows.map((u) => u._id));
+    return rows.map((u) => ({ id: String(u._id), name: u.name, email: u.email, designation: u.designation ?? null, online: online.has(String(u._id)) }));
   }
 
   /** People of this enterprise who can be in a chat (not disabled), with names. */
@@ -84,6 +102,7 @@ export class ChatService {
       memberIds: [oid(actor.sub), ...people.map((p) => p._id)], members: [{ userId: oid(actor.sub), role: 'admin' }, ...people.map((p) => ({ userId: p._id }))],
     });
     await this.system(c, `${actor.name} created the group "${c.name}"`);
+    this.push(c, { type: 'chat.conversation', conversationId: String(c._id) });
     return this.view(eid, actor, (await this.convs.findById(c._id))!);
   }
 
@@ -95,6 +114,7 @@ export class ChatService {
     if (dto.description !== undefined) c.description = dto.description.trim() || undefined;
     await c.save();
     if (renamed) await this.system(c, `${actor.name} renamed the group to "${c.name}"`);
+    this.push(c, { type: 'chat.conversation', conversationId: String(c._id) });
     return this.view(eid, actor, c);
   }
 
@@ -106,8 +126,10 @@ export class ChatService {
     const people = await this.validPeople(eid, fresh);
     // new members start "read" at the moment they join, so earlier history does not count as unread
     await this.convs.updateOne({ _id: c._id }, { $push: { members: { $each: people.map((p) => ({ userId: p._id, role: 'member', joinedAt: new Date(), lastReadAt: new Date(), unread: 0, muted: false })) } }, $addToSet: { memberIds: { $each: people.map((p) => p._id) } } });
-    await this.system(c, `${actor.name} added ${people.map((p) => p.name).join(', ')}`);
-    return this.view(eid, actor, (await this.convs.findById(c._id))!);
+    const now = (await this.convs.findById(c._id))!;
+    await this.system(now, `${actor.name} added ${people.map((p) => p.name).join(', ')}`);
+    this.push(now, { type: 'chat.conversation', conversationId: String(c._id) });
+    return this.view(eid, actor, now);
   }
 
   /** An admin removes someone, or anyone leaves. The last admin leaving hands admin to the longest-standing member. */
@@ -123,6 +145,7 @@ export class ChatService {
     if (c.members.length && !c.members.some((m) => m.role === 'admin')) c.members[0].role = 'admin';
     await c.save();
     await this.system(c, self ? `${who?.name ?? 'Someone'} left the group` : `${actor.name} removed ${who?.name ?? 'someone'}`);
+    this.push(c, { type: 'chat.conversation', conversationId: String(c._id) }, [userId]);
     return { ok: true };
   }
 
@@ -134,6 +157,7 @@ export class ChatService {
     if (role === 'member' && m.role === 'admin' && c.members.filter((x) => x.role === 'admin').length === 1) throw new BadRequestException('A group needs at least one admin');
     m.role = role;
     await c.save();
+    this.push(c, { type: 'chat.conversation', conversationId: String(c._id) });
     return this.view(eid, actor, c);
   }
 
@@ -145,14 +169,17 @@ export class ChatService {
 
   async markRead(eid: string, actor: AuthUser, id: string) {
     const c = await this.load(eid, actor, id);
-    await this.convs.updateOne({ _id: c._id }, { $set: { 'members.$[m].lastReadAt': new Date(), 'members.$[m].unread': 0 } }, { arrayFilters: [{ 'm.userId': oid(actor.sub) }] });
+    const at = new Date();
+    await this.convs.updateOne({ _id: c._id }, { $set: { 'members.$[m].lastReadAt': at, 'members.$[m].unread': 0 } }, { arrayFilters: [{ 'm.userId': oid(actor.sub) }] });
+    // others see "Seen"; my other tabs clear their badge
+    this.push(c, { type: 'chat.read', conversationId: String(c._id), userId: actor.sub, lastReadAt: at.toISOString() });
     return { ok: true };
   }
 
   /** The inbox: my conversations, newest activity first, with names, last message and unread count. */
   async list(eid: string, actor: AuthUser) {
     const rows = await this.convs.find({ enterpriseId: oid(eid), memberIds: oid(actor.sub) }).sort({ lastMessageAt: -1 }).limit(300).lean();
-    const people = await this.names(rows.flatMap((c) => c.memberIds));
+    const people = await this.names(rows.flatMap((c) => c.memberIds), eid);
     return rows
       .filter((c) => c.kind === 'group' || c.lastMessage) // a direct chat shows once something was said in it
       .map((c) => this.summary(c, actor, people));
@@ -174,9 +201,10 @@ export class ChatService {
     return this.view(eid, actor, await this.load(eid, actor, id));
   }
 
-  private async names(ids: Array<Types.ObjectId | string>) {
+  private async names(ids: Array<Types.ObjectId | string>, eid?: string) {
     const rows = await this.users.find({ _id: { $in: [...new Set(ids.map(String))].map(oid) } }).select('name designation status').lean();
-    return new Map(rows.map((u) => [String(u._id), { id: String(u._id), name: u.name, designation: u.designation ?? null, active: u.status !== 'disabled' }]));
+    const online = eid ? await this.realtime.online(eid, rows.map((u) => u._id)) : new Set<string>();
+    return new Map(rows.map((u) => [String(u._id), { id: String(u._id), name: u.name, designation: u.designation ?? null, active: u.status !== 'disabled', online: online.has(String(u._id)) }]));
   }
 
   private summary(c: any, actor: AuthUser, people: Map<string, any>) {
@@ -191,10 +219,10 @@ export class ChatService {
 
   private async view(eid: string, actor: AuthUser, doc: any) {
     const c = typeof doc.toObject === 'function' ? doc.toObject() : doc;
-    const people = await this.names(c.members.map((m: any) => m.userId));
+    const people = await this.names(c.members.map((m: any) => m.userId), eid);
     return {
       ...this.summary(c, actor, people), description: c.description ?? null, createdAt: c.createdAt,
-      members: c.members.map((m: any) => ({ ...(people.get(String(m.userId)) ?? { id: String(m.userId), name: 'Former member', designation: null, active: false }), role: m.role, joinedAt: m.joinedAt, lastReadAt: m.lastReadAt })),
+      members: c.members.map((m: any) => ({ ...(people.get(String(m.userId)) ?? { id: String(m.userId), name: 'Former member', designation: null, active: false, online: false }), role: m.role, joinedAt: m.joinedAt, lastReadAt: m.lastReadAt })),
     };
   }
 
@@ -248,6 +276,7 @@ export class ChatService {
     const mentions = [...new Set(dto.mentions ?? [])].filter((u) => !eq(u, actor.sub) && c.memberIds.some((m) => eq(m, u)));
     const m = await this.msgs.create({ enterpriseId: c.enterpriseId, conversationId: c._id, senderId: oid(actor.sub), senderName: actor.name, kind: 'text', text, attachments, replyTo, mentions: mentions.map(oid) });
     await this.touch(c, m, actor.sub);
+    this.push(c, { type: 'chat.message', conversationId: String(c._id), message: this.out(m.toObject(), actor) });
     // a mention reaches people even if they muted the conversation
     if (mentions.length) {
       await this.notifications.notify(eid, mentions, { type: 'chat.mention', title: `${actor.name} mentioned you${c.kind === 'group' ? ` in ${c.name}` : ''}`, body: preview(text, attachments.length), link: `/chat/${c._id}` });
@@ -272,6 +301,7 @@ export class ChatService {
   private async system(c: ConvDoc, text: string) {
     const m = await this.msgs.create({ enterpriseId: c.enterpriseId, conversationId: c._id, kind: 'system', text });
     await this.touch(c, m, null);
+    this.push(c, { type: 'chat.message', conversationId: String(c._id), message: this.out(m.toObject(), { sub: '' } as AuthUser) });
   }
 
   private async own(eid: string, actor: AuthUser, messageId: string) {
@@ -279,6 +309,13 @@ export class ChatService {
     if (!m) throw new NotFoundException('Message not found');
     const c = await this.load(eid, actor, String(m.conversationId));
     return { m, c };
+  }
+
+  /** An edited / deleted / reacted message goes out to everyone; the browser works out "mine" for itself. */
+  private changed(c: { enterpriseId: Types.ObjectId; memberIds: Types.ObjectId[] }, m: any, actor: AuthUser) {
+    const out = this.out(m.toObject(), actor);
+    this.push(c, { type: 'chat.message', conversationId: String(m.conversationId), message: out });
+    return out;
   }
 
   async edit(eid: string, actor: AuthUser, messageId: string, text: string) {
@@ -289,7 +326,7 @@ export class ChatService {
     m.editedAt = new Date();
     await m.save();
     if (c.lastMessage && eq(c.lastMessage.id, m._id)) await this.convs.updateOne({ _id: c._id }, { $set: { 'lastMessage.text': preview(m.text, m.attachments.length) } });
-    return this.out(m.toObject(), actor);
+    return this.changed(c, m, actor);
   }
 
   /** The sender deletes their message; a group admin can remove anyone's. The message stays as "deleted". */
@@ -304,11 +341,11 @@ export class ChatService {
     m.reactions = [] as any;
     await m.save();
     if (c.lastMessage && eq(c.lastMessage.id, m._id)) await this.convs.updateOne({ _id: c._id }, { $set: { 'lastMessage.text': 'Message deleted' } });
-    return this.out(m.toObject(), actor);
+    return this.changed(c, m, actor);
   }
 
   async react(eid: string, actor: AuthUser, messageId: string, emoji: string) {
-    const { m } = await this.own(eid, actor, messageId);
+    const { m, c } = await this.own(eid, actor, messageId);
     if (m.deletedAt || m.kind === 'system') throw new BadRequestException('You cannot react to this message');
     const r = m.reactions.find((x) => x.emoji === emoji);
     if (!r) m.reactions.push({ emoji, userIds: [oid(actor.sub)] } as any);
@@ -317,7 +354,7 @@ export class ChatService {
     m.reactions = m.reactions.filter((x) => x.userIds.length) as any;
     m.markModified('reactions');
     await m.save();
-    return this.out(m.toObject(), actor);
+    return this.changed(c, m, actor);
   }
 
   /** Messages in my conversations containing the text. */

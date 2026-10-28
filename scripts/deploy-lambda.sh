@@ -106,6 +106,8 @@ add SMTP_PASS SmtpPass
 add MAIL_FROM MailFrom
 add API_DOMAIN ApiDomain
 add API_CERT_ARN ApiCertificateArn
+add WS_DOMAIN WsDomain
+add WS_CERT_ARN WsCertificateArn
 
 echo "==> deploy stack ${STACK} (${REGION})"
 aws cloudformation deploy --region "$REGION" --stack-name "$STACK" --template-file template.yaml \

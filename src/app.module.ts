@@ -12,6 +12,7 @@ import { HealthController } from './health.controller';
 import { NotificationsModule } from './notifications/notifications.module';
 import { OrgModule } from './org/org.module';
 import { PlatformModule } from './platform/platform.module';
+import { RealtimeModule } from './realtime/realtime.module';
 import { FEATURE_MODULES } from './features';
 
 @Module({
@@ -22,6 +23,7 @@ import { FEATURE_MODULES } from './features';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 600 }]),
     AuthModule,
     AuditModule,
+    RealtimeModule,
     NotificationsModule,
     OrgModule,
     PlatformModule,
