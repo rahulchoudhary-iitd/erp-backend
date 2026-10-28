@@ -275,44 +275,68 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(o.history.map((x: any) => x.action)).toEqual(['created', 'approved', 'received', 'line_closed', 'received', 'line_closed']);
   });
 
-  it('an item is registered only once: import never adds stock to an existing item or repeats one', async () => {
+  it('catalog import: preview first, all rows or none, the store must match, an item is registered once', async () => {
     const { adminToken } = await h.createEnterprise('Once Co', ['inventory'], 'admin@once.test');
     const a = h.api(adminToken);
     const qtyOf = async (name: string) => (await a.get('/inventory/stock').expect(200)).body.items.find((i: any) => i.name === name)?.qty;
-    const row = (name: string, extra: any = {}) => ({ group: 'Hardware', category: 'Hinges', name, unit: 'pcs', openingQty: 10, unitCost: 5, ...extra });
+    const count = async () => (await a.get('/inventory/stock').expect(200)).body.items.length;
+    const row = (name: string, extra: any = {}) => ({ group: 'Hardware', category: 'Hinges', name, unit: 'pcs', openingQty: 10, unitCost: 5, location: 'Main store', ...extra });
 
-    let r = (await a.post('/inventory/import', { rows: [row('Soft-close hinge'), row('Drawer channel 18"', { category: 'Channels', sku: 'DC-18' })] }).expect(201)).body;
-    expect(r).toMatchObject({ created: 2, openings: 2, rejected: 0 });
+    // preview writes nothing and shows each row as it would be imported
+    let p = (await a.post('/inventory/import', { preview: true, rows: [row('Soft-close hinge'), row('Drawer channel 18"', { category: 'Channels', sku: 'DC-18', location: ' main  STORE ' })] }).expect(201)).body;
+    expect(p.ok).toBe(true);
+    expect(p.summary).toMatchObject({ rows: 2, valid: 2, invalid: 0, newGroups: 1, newCategories: 2, withStock: 2, stockValue: 100 });
+    expect(p.rows[0]).toMatchObject({ row: 2, name: 'Soft-close hinge', store: 'Main store', value: 50, newGroup: true, errors: [] });
+    expect(await count()).toBe(0);
+
+    // a store name that does not match rejects the row - and then nothing in the sheet is imported
+    const bad = [row('Gas lift 100N'), row('Tower bolt', { location: 'MAIN STOR ' })];
+    p = (await a.post('/inventory/import', { preview: true, rows: bad }).expect(201)).body;
+    expect(p).toMatchObject({ ok: false, summary: { valid: 1, invalid: 1 } });
+    expect(p.rows[1].errors[0]).toMatch(/Store "MAIN STOR" does not exist \(stores: "Main store"\)/);
+    const refused = (await a.post('/inventory/import', { rows: bad }).expect(400)).body;
+    expect(refused.message).toMatch(/Nothing was imported: 1 row has problems/);
+    expect(await count()).toBe(0);
+
+    // a clean sheet is imported in full (the store also matches by its code), stock and price included
+    const ok = (await a.post('/inventory/import', { rows: [row('Soft-close hinge'), row('Drawer channel 18"', { category: 'Channels', sku: 'DC-18', location: 'MAIN' }), row('Screw 1"', { openingQty: undefined, unitCost: undefined, location: '' })] }).expect(201)).body;
+    expect(ok).toMatchObject({ ok: true, created: 3, openings: 2, groups: 1, categories: 2, stockValue: 100 });
     expect(await qtyOf('Soft-close hinge')).toBe(10);
+    expect(await qtyOf('Screw 1"')).toBe(0);
 
-    // the same file again: nothing created, no stock added
-    r = (await a.post('/inventory/import', { rows: [row('Soft-close hinge'), row('Drawer channel 18"', { category: 'Channels', sku: 'DC-18' })] }).expect(201)).body;
-    expect(r).toMatchObject({ created: 0, openings: 0, rejected: 2 });
-    expect(r.errors[0].error).toMatch(/already in the catalog/);
+    // the same sheet again: every row is already in the catalog, nothing changes
+    p = (await a.post('/inventory/import', { preview: true, rows: [row('Soft-close hinge')] }).expect(201)).body;
+    expect(p.rows[0].errors[0]).toMatch(/already in the catalog/);
+    await a.post('/inventory/import', { rows: [row('Soft-close hinge'), row('New thing')] }).expect(400);
     expect(await qtyOf('Soft-close hinge')).toBe(10);
+    expect(await count()).toBe(3);
 
-    // other spelling, other category, repeats inside the file and reused SKUs are all caught
-    r = (await a.post('/inventory/import', { rows: [
+    // other spellings, repeats in the sheet, reused SKUs, bad numbers and a missing price are all reported per row
+    p = (await a.post('/inventory/import', { preview: true, rows: [
       row('  soft-CLOSE   hinge '),
-      row('Soft-close hinge', { category: 'Fittings' }),
       row('Gas lift 100N'),
       row('gas lift 100n'),
       row('Gas lift 150N', { sku: 'DC-18' }),
-      row('Tower bolt', { sku: 'TB-1' }),
-      row('Tower bolt 4"', { sku: 'TB-1' }),
+      row('Tower bolt', { openingQty: 'ten' }),
+      row('Handle', { unitCost: undefined }),
+      row('', { unit: '' }),
     ] }).expect(201)).body;
-    expect(r).toMatchObject({ created: 2, rejected: 5 });
-    expect(r.errors.map((e: any) => e.row)).toEqual([1, 2, 4, 5, 7]); // 1-based data rows
-    expect(r.errors.find((e: any) => e.row === 4).error).toMatch(/row 4 of the sheet/); // 'Gas lift 100N' is sheet row 4 (after the header)
-    expect(await qtyOf('Soft-close hinge')).toBe(10);
+    expect(p.summary).toMatchObject({ rows: 7, valid: 1, invalid: 6 });
+    const err = (n: number) => p.rows.find((r: any) => r.row === n).errors.join(' | ');
+    expect(err(2)).toMatch(/already in the catalog/);
+    expect(err(4)).toMatch(/Same item as row 3 of the sheet/);
+    expect(err(5)).toMatch(/SKU DC-18 is already used/);
+    expect(err(6)).toMatch(/Qty "ten" is not a number/);
+    expect(err(7)).toMatch(/Unit cost is missing/);
+    expect(err(8)).toMatch(/Name is missing.*Unit is missing/);
 
     // adding or renaming one item by hand follows the same rule
     const rows2 = (await a.get('/inventory/stock').expect(200)).body.items;
     const hinge = rows2.find((i: any) => i.name === 'Soft-close hinge');
     const hingeItem = (await a.get(`/inventory/items/${hinge.id ?? hinge.itemId}`).expect(200)).body;
     await a.post('/inventory/items', { categoryId: String(hingeItem.categoryId ?? hingeItem.item?.categoryId), name: 'SOFT-CLOSE  HINGE', unit: 'pcs' }).expect(409);
-    const bolt = rows2.find((i: any) => i.name === 'Tower bolt');
-    await a.patch(`/inventory/items/${bolt.id ?? bolt.itemId}`, { name: 'gas lift 100N' }).expect(409);
-    await a.patch(`/inventory/items/${bolt.id ?? bolt.itemId}`, { name: 'Tower bolt 6"' }).expect(200);
+    const screw = rows2.find((i: any) => i.name === 'Screw 1"');
+    await a.patch(`/inventory/items/${screw.id ?? screw.itemId}`, { name: 'drawer channel 18"' }).expect(409);
+    await a.patch(`/inventory/items/${screw.id ?? screw.itemId}`, { name: 'Screw 1.5"' }).expect(200);
   });
 });

@@ -13,6 +13,7 @@ import { StockEngine } from './stock.engine';
 /** "  Teak   wood " and "teak wood" are the same item: names are compared trimmed, with single spaces, ignoring case */
 export const itemKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
 const tidy = (name: string) => name.trim().replace(/\s+/g, ' ');
+type ImportRowIn = { group?: unknown; category?: unknown; name?: unknown; unit?: unknown; sku?: unknown; reorderLevel?: unknown; openingQty?: unknown; unitCost?: unknown; location?: unknown };
 const sameName = (name: string) => new RegExp(`^\\s*${tidy(name).split(' ').map(escapeRegex).join('\\s+')}\\s*$`, 'i');
 
 @Injectable()
@@ -208,57 +209,115 @@ export class CatalogService {
 
   // ---------------------------------------------------------------- bulk import
 
-  /** Creates missing groups / categories / items and optional opening balances from tabular rows (parsed client-side from CSV / Excel). */
-  async importRows(eid: string, actor: AuthUser, rows: Array<{ group: string; category: string; name: string; unit: string; sku?: string; reorderLevel?: number; openingQty?: number; unitCost?: number; location?: string }>) {
+  /**
+   * Checks every row of a catalog sheet without writing anything: required columns, numbers, the store (by name or
+   * code), items already in the catalog, rows repeated in the sheet and reused SKUs. Returns each row as it would be
+   * imported, with its problems, so the sheet can be previewed - and fixed - before anything is saved.
+   */
+  async planImport(eid: string, rows: ImportRowIn[]) {
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');
-    const errors: Array<{ row: number; error: string }> = [];
-    let created = 0;
-    const updated = 0; // kept in the response for older clients: existing items are no longer touched by an import
-    let openings = 0;
-    const locCache = new Map<string, Types.ObjectId>();
-    const def = await this.defaultLocation(eid);
-    // every item already in the catalog, and every item seen earlier in this file
-    const known = new Map((await this.items.find({ enterpriseId: oid(eid) }).select('name sku').lean()).map((i) => [itemKey(i.name), i.name]));
-    const skus = new Set((await this.items.find({ enterpriseId: oid(eid), sku: { $type: 'string' } }).select('sku').lean()).map((i) => i.sku!.trim()));
-    const inFile = new Map<string, number>();
-    const skuInFile = new Map<string, number>();
-    for (const [idx, r] of rows.entries()) {
-      try {
-        if (!r.group?.trim() || !r.category?.trim() || !r.name?.trim() || !r.unit?.trim()) throw new Error('group, category, name and unit are required');
-        const key = itemKey(r.name);
-        if (inFile.has(key)) throw new Error(`Same item as row ${inFile.get(key)! + 2} of the sheet - an item can be listed only once`); // +2: 1-based and the header row
-        if (known.has(key)) throw new Error(`"${known.get(key)}" is already in the catalog - not imported again (change its stock with a stock adjustment)`);
-        const sku = r.sku?.trim();
-        if (sku && skuInFile.has(sku)) throw new Error(`SKU ${sku} is also on row ${skuInFile.get(sku)! + 2} of the sheet`);
-        if (sku && skus.has(sku)) throw new Error(`SKU ${sku} is already used by another item`);
-        inFile.set(key, idx);
-        if (sku) skuInFile.set(sku, idx);
-        const g = await this.groups.findOneAndUpdate({ enterpriseId: oid(eid), name: r.group.trim() }, { $setOnInsert: { enterpriseId: oid(eid), name: r.group.trim() } }, { upsert: true, new: true });
-        const c = await this.categories.findOneAndUpdate({ enterpriseId: oid(eid), groupId: g._id, name: r.category.trim() }, { $setOnInsert: { enterpriseId: oid(eid), groupId: g._id, name: r.category.trim() } }, { upsert: true, new: true });
-        const item = await this.items.create({ enterpriseId: oid(eid), groupId: g._id, categoryId: c._id, name: tidy(r.name), unit: r.unit.trim(), sku: sku || undefined, reorderLevel: r.reorderLevel ?? null, createdBy: oid(actor.sub) });
-        created++;
-        known.set(key, item.name);
-        if (sku) skus.add(sku);
-        if (r.openingQty && Number(r.openingQty) > 0) {
-          let locId = def._id;
-          if (r.location?.trim()) {
-            const key = r.location.trim().toLowerCase();
-            if (!locCache.has(key)) {
-              const l = await this.locations.findOne({ enterpriseId: oid(eid), name: new RegExp(`^${escapeRegex(r.location.trim())}$`, 'i') });
-              if (!l) throw new Error(`Unknown location "${r.location}"`);
-              locCache.set(key, l._id);
-            }
-            locId = locCache.get(key)!;
-          }
-          await this.tx.run((s) => this.engine.increase(eid, { itemId: item._id, locationId: locId, qty: Number(r.openingQty), type: 'opening', refType: 'import', userId: actor.sub, note: 'Opening balance (import)' }, Number(r.unitCost ?? 0), s));
-          openings++;
-        }
-      } catch (e: any) {
-        errors.push({ row: idx + 1, error: e.code === 11000 ? 'Duplicate item or SKU' : e.message });
+    const [groups, categories, items, locations] = await Promise.all([
+      this.groups.find({ enterpriseId: oid(eid) }).lean(),
+      this.categories.find({ enterpriseId: oid(eid) }).lean(),
+      this.items.find({ enterpriseId: oid(eid) }).select('name sku').lean(),
+      this.locations.find({ enterpriseId: oid(eid), active: { $ne: false } }).lean(),
+    ]);
+    const def = locations.find((l) => l.isDefault) ?? locations[0] ?? null;
+    const gKey = new Map(groups.map((g) => [itemKey(g.name), g]));
+    const cKey = new Map(categories.map((c) => [`${String(c.groupId)}|${itemKey(c.name)}`, c]));
+    const known = new Map(items.map((i) => [itemKey(i.name), i.name]));
+    const skus = new Set(items.filter((i) => i.sku).map((i) => i.sku!.trim()));
+    const storeOf = (s: string) => locations.find((l) => itemKey(l.name) === itemKey(s) || (l.code && itemKey(l.code) === itemKey(s)));
+    const storeNames = locations.map((l) => `"${l.name}"`).join(', ') || 'none';
+    const inFile = new Map<string, number>(), skuInFile = new Map<string, number>();
+    const newGroups = new Set<string>(), newCats = new Set<string>();
+    const num = (v: unknown, label: string, errors: string[]) => {
+      if (v === undefined || v === null || v === '') return undefined;
+      const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim());
+      if (!Number.isFinite(n)) { errors.push(`${label} "${v}" is not a number`); return undefined; }
+      if (n < 0) { errors.push(`${label} cannot be negative`); return undefined; }
+      return n;
+    };
+    const out = rows.map((r, idx) => {
+      const sheetRow = idx + 2; // 1-based, after the header row
+      const errors: string[] = [];
+      const group = tidy(String(r.group ?? '')), category = tidy(String(r.category ?? '')), name = tidy(String(r.name ?? '')), unit = tidy(String(r.unit ?? ''));
+      for (const [v, label] of [[group, 'Group'], [category, 'Category'], [name, 'Name'], [unit, 'Unit']] as const) if (!v) errors.push(`${label} is missing`);
+      const reorderLevel = num(r.reorderLevel, 'Reorder level', errors);
+      const openingQty = num(r.openingQty, 'Qty', errors);
+      const unitCost = num(r.unitCost, 'Unit cost', errors);
+      if (openingQty && unitCost === undefined) errors.push('Unit cost is missing for the opening quantity');
+      // the store must exist; blank means the default store
+      const storeText = tidy(String(r.location ?? ''));
+      const store = storeText ? storeOf(storeText) : def;
+      if (storeText && !store) errors.push(`Store "${storeText}" does not exist (stores: ${storeNames})`);
+      if (!storeText && openingQty && !store) errors.push('There is no store to put the opening quantity in');
+      if (name) {
+        const key = itemKey(name);
+        if (inFile.has(key)) errors.push(`Same item as row ${inFile.get(key)} of the sheet`);
+        else if (known.has(key)) errors.push(`"${known.get(key)}" is already in the catalog - change its stock with a stock adjustment`);
+        else inFile.set(key, sheetRow);
       }
-    }
-    this.audit.record(actor, 'inventory.imported', 'inventory', undefined, { created, updated, openings, errors: errors.length });
-    return { created, updated, openings, rejected: errors.length, errors: errors.slice(0, 100) };
+      const sku = String(r.sku ?? '').trim() || undefined;
+      if (sku) {
+        if (skuInFile.has(sku)) errors.push(`SKU ${sku} is also on row ${skuInFile.get(sku)} of the sheet`);
+        else if (skus.has(sku)) errors.push(`SKU ${sku} is already used by another item`);
+        else skuInFile.set(sku, sheetRow);
+      }
+      const g = group ? gKey.get(itemKey(group)) : undefined;
+      const c = g && category ? cKey.get(`${String(g._id)}|${itemKey(category)}`) : undefined;
+      if (group && !g) newGroups.add(itemKey(group));
+      if (category && !c) newCats.add(`${itemKey(group)}|${itemKey(category)}`);
+      return {
+        row: sheetRow, group: g?.name ?? group, category: c?.name ?? category, name, unit, sku, reorderLevel, openingQty: openingQty ?? 0, unitCost: unitCost ?? 0,
+        value: r2((openingQty ?? 0) * (unitCost ?? 0)), store: openingQty ? store?.name ?? null : null, storeId: store?._id ? String(store._id) : null,
+        newGroup: !!group && !g, newCategory: !!category && !c, errors,
+      };
+    });
+    const bad = out.filter((r) => r.errors.length);
+    return {
+      ok: !bad.length && out.length > 0,
+      summary: {
+        rows: out.length, valid: out.length - bad.length, invalid: bad.length, newGroups: newGroups.size, newCategories: newCats.size,
+        withStock: out.filter((r) => r.openingQty > 0).length, stockValue: r2(out.reduce((a, r) => a + r.value, 0)),
+      },
+      rows: out,
+    };
+  }
+
+  /**
+   * Imports a catalog sheet - all rows or none. `preview` only checks (nothing is written). Otherwise the sheet is
+   * checked again and, if every row is clean, groups, categories, items and opening stock are written in one
+   * transaction; any problem imports nothing.
+   */
+  async importRows(eid: string, actor: AuthUser, rows: ImportRowIn[], preview = false) {
+    const plan = await this.planImport(eid, rows);
+    if (preview) return plan;
+    if (!plan.ok) throw new BadRequestException({ message: plan.rows.length ? `Nothing was imported: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.` : 'The sheet has no rows', preview: plan });
+    const result = await this.tx.run(async (session) => {
+      const gIds = new Map<string, Types.ObjectId>(), cIds = new Map<string, { _id: Types.ObjectId; groupId: Types.ObjectId }>();
+      for (const g of await this.groups.find({ enterpriseId: oid(eid) }).session(session ?? null).lean()) gIds.set(itemKey(g.name), g._id);
+      for (const c of await this.categories.find({ enterpriseId: oid(eid) }).session(session ?? null).lean()) cIds.set(`${String(c.groupId)}|${itemKey(c.name)}`, c);
+      let groupsMade = 0, categoriesMade = 0, openings = 0;
+      const docs = [];
+      for (const r of plan.rows) {
+        let g = gIds.get(itemKey(r.group));
+        if (!g) { [{ _id: g }] = await this.groups.create([{ enterpriseId: oid(eid), name: r.group }], { session }); gIds.set(itemKey(r.group), g!); groupsMade++; }
+        const ck = `${String(g)}|${itemKey(r.category)}`;
+        let c = cIds.get(ck);
+        if (!c) { const [made] = await this.categories.create([{ enterpriseId: oid(eid), groupId: g, name: r.category }], { session }); c = { _id: made._id, groupId: g! }; cIds.set(ck, c); categoriesMade++; }
+        docs.push({ enterpriseId: oid(eid), groupId: g, categoryId: c._id, name: r.name, unit: r.unit, sku: r.sku, reorderLevel: r.reorderLevel ?? null, createdBy: oid(actor.sub) });
+      }
+      const made = await this.items.insertMany(docs, { session });
+      for (const [i, r] of plan.rows.entries()) {
+        if (!r.openingQty) continue;
+        await this.engine.increase(eid, { itemId: made[i]._id, locationId: oid(r.storeId!), qty: r.openingQty, type: 'opening', refType: 'import', userId: actor.sub, note: 'Opening balance (import)' }, r.unitCost, session);
+        openings++;
+      }
+      return { created: made.length, openings, groups: groupsMade, categories: categoriesMade, stockValue: plan.summary.stockValue };
+    });
+    this.audit.record(actor, 'inventory.imported', 'inventory', undefined, result);
+    return { ok: true, ...result };
   }
 
   // ---------------------------------------------------------------- BOM

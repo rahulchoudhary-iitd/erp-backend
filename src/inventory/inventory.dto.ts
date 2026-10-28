@@ -52,12 +52,13 @@ export class LedgerQuery extends PageQuery {
   @IsOptional() @IsString() to?: string;
 }
 
+/** Rows as read from the sheet: checked (and reported per row) by the import itself, not rejected wholesale here. */
 export class ImportRowDto {
-  @IsString() group: string;
-  @IsString() category: string;
-  @IsString() name: string;
-  @IsString() unit: string;
-  @IsOptional() @IsString() sku?: string;
+  @IsOptional() group?: string;
+  @IsOptional() category?: string;
+  @IsOptional() name?: string;
+  @IsOptional() unit?: string;
+  @IsOptional() sku?: string;
   @IsOptional() reorderLevel?: number;
   @IsOptional() openingQty?: number;
   @IsOptional() unitCost?: number;
@@ -65,6 +66,8 @@ export class ImportRowDto {
 }
 export class ImportItemsDto {
   @IsArray() @ArrayMaxSize(5000) @ValidateNested({ each: true }) @Type(() => ImportRowDto) rows: ImportRowDto[];
+  /** only check the sheet and return the preview - nothing is written */
+  @IsOptional() @IsBoolean() preview?: boolean;
 }
 
 export class BomLineDto {
