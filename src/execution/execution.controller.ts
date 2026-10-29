@@ -80,7 +80,7 @@ export class ExecutionController {
   }
   @Post('items/import') @Perm('execution.catalog')
   itemImport(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ImportExecItemsDto) {
-    return this.catalog.importItems(eid, u, b.rows, b.storeId);
+    return this.catalog.importItems(eid, u, b.rows as any, b.storeId, !!b.preview, b.ignoredColumns ?? []);
   }
   @Post('items/:id/adjust') @Perm(...STORE_HAND)
   itemAdjust(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: AdjustStoreDto) {

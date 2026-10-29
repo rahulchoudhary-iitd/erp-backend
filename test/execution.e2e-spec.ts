@@ -314,8 +314,12 @@ describe('site execution: BOQ, two-level approval, costing, loans, POs, work ord
   it('an execution item is registered only once (import and by hand)', async () => {
     const { adminToken } = await h.createEnterprise('Once Build', ['execution'], 'admin@oncebuild.test');
     const a = h.api(adminToken);
-    expect((await a.post('/execution/items/import', { rows: [{ name: 'Cement 50kg', unit: 'bag', qty: 100, rate: 400 }, { name: 'cement  50KG ', unit: 'bag', qty: 50, rate: 400 }] }).expect(201)).body).toMatchObject({ created: 1, skipped: 1 });
-    expect((await a.post('/execution/items/import', { rows: [{ name: 'Cement 50kg', unit: 'bag', qty: 100, rate: 400 }] }).expect(201)).body).toMatchObject({ created: 0, skipped: 1 });
+    // a sheet that repeats an item is refused as a whole - nothing is created
+    const dup = (await a.post('/execution/items/import', { rows: [{ name: 'Cement 50kg', unit: 'bag', qty: 100, rate: 400 }, { name: 'cement  50KG ', unit: 'bag', qty: 50, rate: 400 }] }).expect(400)).body;
+    expect(JSON.stringify(dup)).toMatch(/Nothing was imported: 1 row has problems/);
+    expect((await a.get('/execution/items').expect(200)).body).toHaveLength(0);
+    expect((await a.post('/execution/items/import', { rows: [{ name: 'Cement 50kg', unit: 'bag', qty: 100, rate: 400 }] }).expect(201)).body).toMatchObject({ created: 1 });
+    await a.post('/execution/items/import', { rows: [{ name: 'Cement 50kg', unit: 'bag', qty: 100, rate: 400 }] }).expect(400); // already registered
     const items = (await a.get('/execution/items').expect(200)).body;
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ name: 'Cement 50kg', storeQty: 100 });

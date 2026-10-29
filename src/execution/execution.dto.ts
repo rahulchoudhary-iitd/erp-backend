@@ -6,6 +6,11 @@ const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 const pos = () => Min(0.0001);
 
+export class ExecOpeningDto {
+  @IsMongoId() storeId: string;
+  @IsNumber() @Min(0) qty: number;
+  @IsNumber() @Min(0) rate: number;
+}
 export class ExecItemDto {
   @IsString() @IsNotEmpty() name: string;
   @IsString() @IsNotEmpty() unit: string;
@@ -16,6 +21,8 @@ export class ExecItemDto {
   @IsOptional() @IsNumber() @Min(0) reorderLevel?: number;
   /** store that receives the opening quantity (default: the default store) */
   @IsOptional() @IsMongoId() storeId?: string;
+  /** opening stock in several stores at once (a quantity and its rate for each) */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => ExecOpeningDto) openings?: ExecOpeningDto[];
 }
 export class UpdateExecItemDto {
   @IsOptional() @IsString() @IsNotEmpty() name?: string;
@@ -24,16 +31,28 @@ export class UpdateExecItemDto {
   @IsOptional() @IsNumber() @Min(0) reorderLevel?: number | null;
   @IsOptional() @IsBoolean() active?: boolean;
 }
+export class ImportStoreDto {
+  @IsString() store: string;
+  @IsOptional() qty?: number | string;
+  @IsOptional() rate?: number | string;
+}
 export class ImportRowDto {
-  @IsString() name: string;
-  @IsString() unit: string;
-  @IsOptional() @IsString() group?: string;
-  @IsOptional() @IsNumber() @Min(0) qty?: number;
-  @IsOptional() @IsNumber() @Min(0) rate?: number;
+  @IsOptional() name?: string;
+  @IsOptional() unit?: string;
+  @IsOptional() group?: string;
+  @IsOptional() qty?: number | string;
+  @IsOptional() rate?: number | string;
+  @IsOptional() @IsString() store?: string;
+  /** "Qty (Store)" / "Rate (Store)" columns: the opening stock in each named store */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => ImportStoreDto) stores?: ImportStoreDto[];
 }
 export class ImportExecItemsDto {
   @IsArray() @ArrayMaxSize(3000) @ValidateNested({ each: true }) @Type(() => ImportRowDto) rows: ImportRowDto[];
   @IsOptional() @IsMongoId() storeId?: string;
+  /** only check the sheet and return the preview - nothing is written */
+  @IsOptional() @IsBoolean() preview?: boolean;
+  /** sheet columns that hold data but were not recognised (named by the client); any makes the sheet invalid */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) ignoredColumns?: string[];
 }
 export class AdjustStoreDto {
   @IsNumber() delta: number;

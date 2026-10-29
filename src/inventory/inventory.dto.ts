@@ -12,6 +12,11 @@ export class CategoryDto extends NameCodeDto {
   @IsMongoId() groupId: string;
 }
 
+export class OpeningDto {
+  @IsMongoId() locationId: string;
+  @IsNumber() @Min(0) qty: number;
+  @IsNumber() @Min(0) unitCost: number;
+}
 export class ItemDto {
   @IsMongoId() categoryId: string;
   @IsString() @IsNotEmpty() name: string;
@@ -22,6 +27,8 @@ export class ItemDto {
   @IsOptional() @IsNumber() @Min(0) openingQty?: number;
   @IsOptional() @IsNumber() @Min(0) openingUnitCost?: number;
   @IsOptional() @IsMongoId() openingLocationId?: string;
+  /** opening balance in several stores at once (a quantity and its unit cost for each) */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => OpeningDto) openings?: OpeningDto[];
 }
 export class UpdateItemDto {
   @IsOptional() @IsMongoId() categoryId?: string;
@@ -55,6 +62,11 @@ export class LedgerQuery extends PageQuery {
 }
 
 /** Rows as read from the sheet: checked (and reported per row) by the import itself, not rejected wholesale here. */
+export class ImportStoreDto {
+  @IsString() store: string;
+  @IsOptional() qty?: number;
+  @IsOptional() unitCost?: number;
+}
 export class ImportRowDto {
   @IsOptional() group?: string;
   @IsOptional() category?: string;
@@ -65,6 +77,8 @@ export class ImportRowDto {
   @IsOptional() openingQty?: number;
   @IsOptional() unitCost?: number;
   @IsOptional() @IsString() location?: string;
+  /** "Qty (Store)" / "Unit cost (Store)" columns: the opening balance in each named store */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @ValidateNested({ each: true }) @Type(() => ImportStoreDto) stores?: ImportStoreDto[];
 }
 export class ImportItemsDto {
   @IsArray() @ArrayMaxSize(5000) @ValidateNested({ each: true }) @Type(() => ImportRowDto) rows: ImportRowDto[];

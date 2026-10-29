@@ -13,7 +13,7 @@ import { StockEngine } from './stock.engine';
 /** "  Teak   wood " and "teak wood" are the same item: names are compared trimmed, with single spaces, ignoring case */
 export const itemKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
 const tidy = (name: string) => name.trim().replace(/\s+/g, ' ');
-type ImportRowIn = { group?: unknown; category?: unknown; name?: unknown; unit?: unknown; sku?: unknown; reorderLevel?: unknown; openingQty?: unknown; unitCost?: unknown; location?: unknown };
+type ImportRowIn = { stores?: Array<{ store?: unknown; qty?: unknown; unitCost?: unknown }>; group?: unknown; category?: unknown; name?: unknown; unit?: unknown; sku?: unknown; reorderLevel?: unknown; openingQty?: unknown; unitCost?: unknown; location?: unknown };
 const sameName = (name: string) => new RegExp(`^\\s*${tidy(name).split(' ').map(escapeRegex).join('\\s+')}\\s*$`, 'i');
 
 @Injectable()
@@ -110,10 +110,29 @@ export class CatalogService {
     const cat = await this.categories.findOne({ _id: oid(dto.categoryId), enterpriseId: oid(eid) });
     if (!cat) throw new BadRequestException('Unknown category');
     await this.assertUnique(eid, dto.name, dto.sku);
+    const lines = await this.openingLines(eid, dto);
     const item = await this.items.create({ ...dto, name: tidy(dto.name), enterpriseId: oid(eid), groupId: cat.groupId, categoryId: cat._id, createdBy: oid(actor.sub) });
-    if (dto.openingQty > 0) await this.opening(eid, actor, item._id, dto.openingLocationId, dto.openingQty, dto.openingUnitCost ?? 0);
+    if (lines.length) await this.tx.run(async (session) => { for (const l of lines) await this.engine.increase(eid, { itemId: item._id, locationId: l.locationId, qty: l.qty, type: 'opening', refType: 'opening', userId: actor.sub, note: 'Opening balance' }, l.unitCost, session); });
     this.audit.record(actor, 'inventory.item_created', 'item', item._id, { name: item.name });
     return item;
+  }
+
+  /** The opening balances of a new item, checked before anything is saved: one line per store, a quantity above zero and a cost for each. */
+  private async openingLines(eid: string, dto: any) {
+    const asked: Array<{ locationId?: string; qty: number; unitCost?: number }> = dto.openings?.length ? dto.openings : dto.openingQty > 0 ? [{ locationId: dto.openingLocationId, qty: dto.openingQty, unitCost: dto.openingUnitCost ?? 0 }] : [];
+    const seen = new Set<string>();
+    const out: Array<{ locationId: Types.ObjectId; qty: number; unitCost: number }> = [];
+    for (const a of asked) {
+      if (!(a.qty > 0)) throw new BadRequestException('Each opening quantity must be above zero');
+      if (a.unitCost === undefined || a.unitCost === null || !(a.unitCost >= 0)) throw new BadRequestException('Give the unit cost of each opening quantity');
+      const loc = a.locationId ? await this.locations.findOne({ _id: oid(a.locationId), enterpriseId: oid(eid) }) : await this.defaultLocation(eid);
+      if (!loc) throw new BadRequestException('Unknown store');
+      if (loc.active === false) throw new BadRequestException(`${loc.name} is closed`);
+      if (seen.has(String(loc._id))) throw new BadRequestException(`${loc.name} appears twice in the opening balances`);
+      seen.add(String(loc._id));
+      out.push({ locationId: loc._id, qty: a.qty, unitCost: a.unitCost });
+    }
+    return out;
   }
 
   async updateItem(eid: string, actor: AuthUser, id: string, dto: any) {
@@ -248,18 +267,36 @@ export class CatalogService {
       const group = tidy(String(r.group ?? '')), category = tidy(String(r.category ?? '')), name = tidy(String(r.name ?? '')), unit = tidy(String(r.unit ?? ''));
       for (const [v, label] of [[group, 'Group'], [category, 'Category'], [name, 'Name'], [unit, 'Unit']] as const) if (!v) errors.push(`${label} is missing`);
       const reorderLevel = num(r.reorderLevel, 'Reorder level', errors);
-      const openingQty = num(r.openingQty, 'Qty', errors);
-      const unitCost = num(r.unitCost, 'Unit cost', errors);
-      if (openingQty && unitCost === undefined) errors.push('Unit cost is missing for the opening quantity');
-      // a price only exists as the cost of opening stock: refuse rather than quietly drop it
-      const noQty = !openingQty && (r.openingQty === undefined || r.openingQty === null || r.openingQty === '' || openingQty === 0);
-      if (unitCost !== undefined && noQty) errors.push('Unit cost is given but Qty is missing or zero - the cost is kept only with an opening quantity');
-      // the store must exist; blank means the default store
-      const storeText = tidy(String(r.location ?? ''));
-      const store = storeText ? storeOf(storeText) : def;
-      if (storeText && !store) errors.push(`Store "${storeText}" does not exist (stores: ${storeNames})`);
-      if (!storeText && openingQty && !store) errors.push('There is no store to put the opening quantity in');
-      if (storeText && noQty) errors.push('Store is given but Qty is missing or zero - the store is used only for an opening quantity');
+      // opening stock: the single Qty / Unit cost / Store columns, plus any "Qty (Store)" / "Unit cost (Store)" columns
+      const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === '';
+      const entries = [
+        ...(blank(r.openingQty) && blank(r.unitCost) && blank(r.location) ? [] : [{ tag: '', store: String(r.location ?? ''), qty: r.openingQty, cost: r.unitCost, single: true }]),
+        ...(r.stores ?? []).map((x) => ({ tag: ` (${tidy(String(x.store ?? ''))})`, store: String(x.store ?? ''), qty: x.qty, cost: x.unitCost, single: false })),
+      ];
+      const openings: Array<{ storeId: string; store: string; qty: number; unitCost: number; value: number }> = [];
+      const usedStores = new Set<string>();
+      for (const en of entries) {
+        const qty = num(en.qty, `Qty${en.tag}`, errors);
+        const cost = num(en.cost, `Unit cost${en.tag}`, errors);
+        if (qty && cost === undefined) errors.push(`Unit cost${en.tag} is missing for the opening quantity`);
+        // a price or store only exists as part of opening stock: refuse rather than quietly drop it
+        const noQty = !qty && (blank(en.qty) || qty === 0);
+        if (cost !== undefined && noQty) errors.push(`Unit cost${en.tag} is given but Qty${en.tag} is missing or zero - the cost is kept only with an opening quantity`);
+        // the store must exist; a blank single Store column means the default store
+        const storeText = tidy(en.store);
+        if (!en.single && !storeText) { errors.push('A Qty / Unit cost column names no store'); continue; }
+        const store = storeText ? storeOf(storeText) : def;
+        if (storeText && !store) errors.push(`Store "${storeText}" does not exist (stores: ${storeNames})`);
+        if (!storeText && qty && !store) errors.push('There is no store to put the opening quantity in');
+        if (en.single && storeText && noQty) errors.push('Store is given but Qty is missing or zero - the store is used only for an opening quantity');
+        if (qty && store && cost !== undefined) {
+          const sid = String(store._id);
+          if (usedStores.has(sid)) errors.push(`${store.name} has an opening quantity twice on this row`);
+          else { usedStores.add(sid); openings.push({ storeId: sid, store: store.name, qty, unitCost: cost, value: r2(qty * cost) }); }
+        }
+      }
+      const openingQty = r4(openings.reduce((x, o) => x + o.qty, 0));
+      const value = r2(openings.reduce((x, o) => x + o.value, 0));
       if (name) {
         const key = itemKey(name);
         if (inFile.has(key)) errors.push(`Same item as row ${inFile.get(key)} of the sheet`);
@@ -277,8 +314,8 @@ export class CatalogService {
       if (group && !g) newGroups.add(itemKey(group));
       if (category && !c) newCats.add(`${itemKey(group)}|${itemKey(category)}`);
       return {
-        row: sheetRow, group: g?.name ?? group, category: c?.name ?? category, name, unit, sku, reorderLevel, openingQty: openingQty ?? 0, unitCost: unitCost ?? 0,
-        value: r2((openingQty ?? 0) * (unitCost ?? 0)), store: openingQty ? store?.name ?? null : null, storeId: store?._id ? String(store._id) : null,
+        row: sheetRow, group: g?.name ?? group, category: c?.name ?? category, name, unit, sku, reorderLevel, openingQty, unitCost: openingQty ? r4(value / openingQty) : 0,
+        value, openings, store: openings.length ? openings.map((x) => x.store).join(', ') : null,
         newGroup: !!group && !g, newCategory: !!category && !c, errors,
       };
     });
@@ -321,8 +358,8 @@ export class CatalogService {
       }
       const made = await this.items.insertMany(docs, { session });
       for (const [i, r] of plan.rows.entries()) {
-        if (!r.openingQty) continue;
-        await this.engine.increase(eid, { itemId: made[i]._id, locationId: oid(r.storeId!), qty: r.openingQty, type: 'opening', refType: 'import', userId: actor.sub, note: 'Opening balance (import)' }, r.unitCost, session);
+        if (!r.openings.length) continue;
+        for (const o of r.openings) await this.engine.increase(eid, { itemId: made[i]._id, locationId: oid(o.storeId), qty: o.qty, type: 'opening', refType: 'import', userId: actor.sub, note: 'Opening balance (import)' }, o.unitCost, session);
         openings++;
       }
       return { created: made.length, openings, groups: groupsMade, categories: categoriesMade, stockValue: plan.summary.stockValue };

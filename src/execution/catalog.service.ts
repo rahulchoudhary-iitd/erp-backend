@@ -27,6 +27,8 @@ export interface TxnCtx {
 }
 
 /** Items, vendors, sites, stores and the two kinds of stock (per store, per site). */
+type ImportExecRow = { name?: unknown; unit?: unknown; group?: unknown; qty?: unknown; rate?: unknown; store?: unknown; stores?: Array<{ store?: unknown; qty?: unknown; rate?: unknown }> };
+
 @Injectable()
 export class ExecCatalogService {
   constructor(
@@ -145,14 +147,22 @@ export class ExecCatalogService {
     if (clash) throw new ConflictException(`"${clash.name}" is already an item - an item can be registered only once`);
   }
 
-  async createItem(eid: string, actor: AuthUser, dto: { name: string; unit: string; group?: string; storeQty?: number; openingRate?: number; reorderLevel?: number; storeId?: string }) {
+  async createItem(eid: string, actor: AuthUser, dto: { name: string; unit: string; group?: string; storeQty?: number; openingRate?: number; reorderLevel?: number; storeId?: string; openings?: Array<{ storeId?: string; qty: number; rate?: number }> }) {
     await this.assertNewName(eid, dto.name);
     dto = { ...dto, name: tidy(dto.name) };
     try {
-      const qty = dto.storeQty ?? 0, rate = dto.openingRate ?? 0;
-      const store = qty > 0 ? await this.scope.storeFor(eid, dto.storeId) : null;
+      // opening stock in one or several stores, all checked before the item is saved
+      const asked = dto.openings?.length ? dto.openings : (dto.storeQty ?? 0) > 0 ? [{ storeId: dto.storeId, qty: dto.storeQty!, rate: dto.openingRate ?? 0 }] : [];
+      const lines: Array<{ storeId: Types.ObjectId; qty: number; rate: number }> = [];
+      for (const a of asked) {
+        if (!(a.qty > 0)) throw new BadRequestException('Each opening quantity must be above zero');
+        if (a.rate === undefined || a.rate === null || !(a.rate >= 0)) throw new BadRequestException('Give the rate of each opening quantity');
+        const store = await this.scope.storeFor(eid, a.storeId);
+        if (lines.some((l) => String(l.storeId) === String(store._id))) throw new BadRequestException(`${store.name} appears twice in the opening stock`);
+        lines.push({ storeId: store._id, qty: a.qty, rate: a.rate });
+      }
       let it = await this.items.create({ enterpriseId: oid(eid), name: dto.name, unit: dto.unit, group: dto.group, reorderLevel: dto.reorderLevel ?? null });
-      if (qty > 0) it = (await this.addStoreStock(eid, it._id, qty, undefined, { type: 'opening', actor, note: 'Opening stock' }, rate, store!._id)) as any;
+      for (const l of lines) it = (await this.addStoreStock(eid, it._id, l.qty, undefined, { type: 'opening', actor, note: 'Opening stock' }, l.rate, l.storeId)) as any;
       this.audit.record(actor, 'execution.item_created', 'exec_item', it._id, { name: it.name });
       return it;
     } catch (e: any) {
@@ -170,24 +180,92 @@ export class ExecCatalogService {
     return it;
   }
 
-  /** Bulk create from a spreadsheet; existing names are skipped. */
-  async importItems(eid: string, actor: AuthUser, rows: Array<{ name: string; unit: string; group?: string; qty?: number; rate?: number }>, storeId?: string) {
-    if (storeId) await this.scope.storeOrFail(eid, storeId);
-    let created = 0;
-    let skipped = 0;
-    // items already registered and rows seen earlier in the sheet are skipped (and never get stock added)
-    const known = new Set((await this.items.find({ enterpriseId: oid(eid) }).select('name').lean()).map((i) => itemKey(i.name)));
-    for (const r of rows) {
-      const key = r.name ? itemKey(r.name) : '';
-      if (!key || !r.unit?.trim() || known.has(key)) { skipped++; continue; }
-      known.add(key);
-      const qty = Math.max(0, r.qty ?? 0), rate = Math.max(0, r.rate ?? 0);
-      const it = await this.items.create({ enterpriseId: oid(eid), name: tidy(r.name), unit: r.unit.trim(), group: r.group?.trim() });
-      if (qty > 0) await this.addStoreStock(eid, it._id, qty, undefined, { type: 'opening', actor, note: 'Opening stock (import)' }, rate, (await this.scope.storeFor(eid, storeId))._id);
-      created++;
-    }
-    this.audit.record(actor, 'execution.items_imported', 'exec_item', undefined, { created, skipped });
-    return { created, skipped };
+  /**
+   * Checks a catalog sheet without writing anything: every row as it would be imported, with its problems. Opening stock
+   * comes from the Qty / Rate columns (into `storeId` or the default store, or the row's Store) and from any
+   * "Qty (Store)" / "Rate (Store)" columns, one store each.
+   */
+  async planImport(eid: string, rows: ImportExecRow[], storeId?: string, ignoredColumns: string[] = []) {
+    if (rows.length > 3000) throw new BadRequestException('Import at most 3,000 rows at a time');
+    const [stores, existing] = await Promise.all([
+      this.stores.find({ enterpriseId: oid(eid), active: true }).lean(),
+      this.items.find({ enterpriseId: oid(eid) }).select('name').lean(),
+    ]);
+    const storeOf = (name: string) => stores.find((x) => itemKey(x.name) === itemKey(name) || (x.code && itemKey(x.code) === itemKey(name)));
+    const storeNames = stores.map((x) => `"${x.name}"`).join(', ') || 'none';
+    const dflt = storeId ? stores.find((x) => String(x._id) === String(storeId)) : await this.scope.defaultStore(eid);
+    if (storeId && !dflt) throw new BadRequestException('Unknown or closed store');
+    const known = new Map(existing.map((i) => [itemKey(i.name), i.name]));
+    const inFile = new Map<string, number>();
+    const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === '';
+    const num = (v: unknown, label: string, errors: string[]) => {
+      if (blank(v)) return undefined;
+      const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim());
+      if (!Number.isFinite(n)) { errors.push(`${label} "${v}" is not a number`); return undefined; }
+      if (n < 0) { errors.push(`${label} cannot be negative`); return undefined; }
+      return n;
+    };
+    const out = rows.map((r, idx) => {
+      const sheetRow = idx + 2;
+      const errors: string[] = [];
+      const name = tidy(String(r.name ?? '')), unit = tidy(String(r.unit ?? '')), group = tidy(String(r.group ?? ''));
+      if (!name) errors.push('Name is missing');
+      if (!unit) errors.push('Unit is missing');
+      if (name) {
+        const key = itemKey(name);
+        if (inFile.has(key)) errors.push(`Same item as row ${inFile.get(key)} of the sheet`);
+        else if (known.has(key)) errors.push(`"${known.get(key)}" is already in the catalog - change its stock with a store adjustment`);
+        else inFile.set(key, sheetRow);
+      }
+      const entries = [
+        ...(blank(r.qty) && blank(r.rate) && blank(r.store) ? [] : [{ tag: '', store: String(r.store ?? ''), qty: r.qty, rate: r.rate, single: true }]),
+        ...(r.stores ?? []).map((x) => ({ tag: ` (${tidy(String(x.store ?? ''))})`, store: String(x.store ?? ''), qty: x.qty, rate: x.rate, single: false })),
+      ];
+      const openings: Array<{ storeId: string; store: string; qty: number; rate: number; value: number }> = [];
+      const used = new Set<string>();
+      for (const en of entries) {
+        const qty = num(en.qty, `Qty${en.tag}`, errors);
+        const rate = num(en.rate, `Rate${en.tag}`, errors);
+        if (qty && rate === undefined) errors.push(`Rate${en.tag} is missing for the opening quantity`);
+        const noQty = !qty && (blank(en.qty) || qty === 0);
+        if (rate !== undefined && noQty) errors.push(`Rate${en.tag} is given but Qty${en.tag} is missing or zero - the rate is kept only with an opening quantity`);
+        const text = tidy(en.store);
+        if (!en.single && !text) { errors.push('A Qty / Rate column names no store'); continue; }
+        const store = text ? storeOf(text) : dflt;
+        if (text && !store) errors.push(`Store "${text}" does not exist or is closed (stores: ${storeNames})`);
+        if (en.single && text && noQty) errors.push('Store is given but Qty is missing or zero - the store is used only for an opening quantity');
+        if (qty && store && rate !== undefined) {
+          if (used.has(String(store._id))) errors.push(`${store.name} has an opening quantity twice on this row`);
+          else { used.add(String(store._id)); openings.push({ storeId: String(store._id), store: store.name, qty, rate, value: r2(qty * rate) }); }
+        }
+      }
+      const totalQty = r4(openings.reduce((a, o) => a + o.qty, 0));
+      const value = r2(openings.reduce((a, o) => a + o.value, 0));
+      return { row: sheetRow, name, unit, group, openings, totalQty, value, store: openings.length ? openings.map((o) => o.store).join(', ') : null, errors };
+    });
+    const bad = out.filter((r) => r.errors.length);
+    const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the import understands (it would be ignored). Give it a proper header (Name, Unit, Group, Qty, Rate, Store, or "Qty (Store name)" / "Rate (Store name)") or remove it`);
+    return {
+      ok: !bad.length && !sheetErrors.length && out.length > 0,
+      sheetErrors,
+      summary: { rows: out.length, valid: out.length - bad.length, invalid: bad.length, withStock: out.filter((r) => r.totalQty > 0).length, stockValue: r2(out.reduce((a, r) => a + r.value, 0)) },
+      rows: out,
+    };
+  }
+
+  /** Bulk create from a spreadsheet - all rows or none. `preview` only checks. */
+  async importItems(eid: string, actor: AuthUser, rows: ImportExecRow[], storeId?: string, preview = false, ignoredColumns: string[] = []) {
+    const plan = await this.planImport(eid, rows, storeId, ignoredColumns);
+    if (preview) return plan;
+    if (!plan.ok) throw new BadRequestException({ message: !plan.rows.length ? 'The sheet has no rows' : plan.sheetErrors.length && !plan.summary.invalid ? `Nothing was imported: ${plan.sheetErrors[0]}.` : `Nothing was imported: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.`, preview: plan });
+    await this.tx.run(async (session) => {
+      for (const r of plan.rows) {
+        const [it] = await this.items.create([{ enterpriseId: oid(eid), name: r.name, unit: r.unit, group: r.group || undefined }], { session });
+        for (const o of r.openings) await this.addStoreStock(eid, it._id, o.qty, session, { type: 'opening', actor, note: 'Opening stock (import)' }, o.rate, o.storeId);
+      }
+    });
+    this.audit.record(actor, 'execution.items_imported', 'exec_item', undefined, { created: plan.rows.length });
+    return { ok: true, created: plan.rows.length, openings: plan.summary.withStock, stockValue: plan.summary.stockValue };
   }
 
   /** Counting a store: add or remove stock with a reason (damage, found, correction). Added stock comes in at `rate` (default: the current average). Only that store's manager. */
