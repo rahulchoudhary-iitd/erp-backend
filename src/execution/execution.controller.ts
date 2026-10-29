@@ -9,7 +9,7 @@ import { ExecBoqService } from './boq.service';
 import { ExecCostService } from './cost.service';
 import { P, seesCosts, strip } from './exec-access';
 import {
-  AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, EligibleQuery, StoreDto, BoqChangeDto, BoqDecisionDto, CostQuery, CreateExecRequestDto, CreatePoDto, CreateReturnDto, DecideDto, DecisionDto, ExecItemDto, ExecSettingsDto,
+  AdjustImportDto, AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, EligibleQuery, StoreDto, BoqChangeDto, BoqDecisionDto, CostQuery, CreateExecRequestDto, CreatePoDto, CreateReturnDto, DecideDto, DecisionDto, ExecItemDto, ExecSettingsDto,
   ExecVendorDto, GrnDto, ImportExecItemsDto, InvoiceDto, LoanDecisionDto, LoanQtyDto, LoanQuery, PmDecisionDto, PoQuery, ProjectReportQuery, PurchaseQuery, QuoteDto, RangeQuery, ReasonDto, ReceiveDto,
   ReceiveReturnDto, ReqQuery, SaveBoqDto, BoqTemplateDto, BoqChangesQuery, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
 } from './execution.dto';
@@ -81,6 +81,10 @@ export class ExecutionController {
   @Post('items/import') @Perm('execution.catalog')
   itemImport(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ImportExecItemsDto) {
     return this.catalog.importItems(eid, u, b.rows as any, b.storeId, !!b.preview, b.ignoredColumns ?? []);
+  }
+  @Post('items/adjust-import') @Perm(...STORE_HAND)
+  itemAdjustImport(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: AdjustImportDto) {
+    return this.catalog.adjustImport(eid, u, b.rows as any, !!b.preview, b.ignoredColumns ?? []);
   }
   @Post('items/:id/adjust') @Perm(...STORE_HAND)
   itemAdjust(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: AdjustStoreDto) {

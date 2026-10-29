@@ -11,8 +11,8 @@ import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
 import { ProjectsService } from '../projects/projects.service';
-import { CatalogService } from './catalog.service';
-import { PlantsService } from './plants.service';
+import { CatalogService, itemKey } from './catalog.service';
+import { PlantsService, stockChangeDenied } from './plants.service';
 import { InventoryItem, LedgerEntry, MaterialRequest, Movement, StockAdjustment, StockBalance, StockLocation, StockReturn } from './inventory.schemas';
 import { StockEngine } from './stock.engine';
 
@@ -201,6 +201,8 @@ export class ReturnsService {
   }
 }
 
+type AdjustmentRowIn = { item?: unknown; store?: unknown; kind?: unknown; qty?: unknown; price?: unknown; reason?: unknown };
+
 @Injectable()
 export class AdjustmentsService {
   constructor(
@@ -226,7 +228,8 @@ export class AdjustmentsService {
     // the store whose stock changes: as asked, else the one store this person runs, else the main store
     const mine = dto.storeId ? [] : await this.plants.managedStoreIds(eid, actor);
     const store = dto.storeId ? await this.plants.storeOrFail(eid, dto.storeId) : mine.length === 1 ? await this.plants.storeOrFail(eid, mine[0]) : await this.plants.defaultStoreFor(eid, null);
-    await this.plants.assertStoreHand(eid, actor, 'inventory.adjust', store._id, 'raise adjustments for this store');
+    // a quantity change: only this store's manager (or the Admin) may ask for it
+    await this.plants.assertStockAuthority(eid, actor, store._id, 'raise adjustments for this store');
     const locationId = String(store._id);
     if (dto.kind === 'wastage' && dto.deliverableId) {
       const held = await this.returnsSvc.heldByDeliverable(eid, dto.deliverableId, dto.itemId);
@@ -245,6 +248,110 @@ export class AdjustmentsService {
     return a;
   }
 
+  /**
+   * Checks an adjustment sheet (item, store, increase / decrease, qty, price, reason) without writing anything. Every row is a
+   * request for the store's plant head to approve, and only that store's manager may ask for it. Returns each row with its problems.
+   */
+  async planUpload(eid: string, actor: AuthUser, rows: AdjustmentRowIn[], ignoredColumns: string[] = []) {
+    if (rows.length > 2000) throw new BadRequestException('Upload at most 2,000 rows at a time');
+    const [items, stores, mine] = await Promise.all([
+      this.items.find({ enterpriseId: oid(eid) }).select('name sku unit active').lean(),
+      this.locations.find({ enterpriseId: oid(eid), active: { $ne: false } }).select('name code plantId').lean(),
+      this.plants.managedStoreIds(eid, actor),
+    ]);
+    const byName = new Map(items.map((i) => [itemKey(i.name), i]));
+    const bySku = new Map(items.filter((i) => i.sku?.trim()).map((i) => [i.sku!.trim().toLowerCase(), i]));
+    const storeNames = stores.map((s) => `"${s.name}"`).join(', ') || 'none';
+    const storeOf = (t: string) => stores.find((s) => itemKey(s.name) === itemKey(t) || (s.code && itemKey(s.code) === itemKey(t)));
+    const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === '';
+    const num = (v: unknown, label: string, errors: string[]) => {
+      if (blank(v)) return undefined;
+      const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim());
+      if (!Number.isFinite(n)) { errors.push(`${label} "${v}" is not a number`); return undefined; }
+      if (n < 0) { errors.push(`${label} cannot be negative`); return undefined; }
+      return n;
+    };
+    const authority = new Map<string, string | null>();
+    const seen = new Map<string, number>();
+    const out: any[] = [];
+    for (const [idx, r] of rows.entries()) {
+      const errors: string[] = [];
+      const itemText = String(r.item ?? '').trim();
+      const item = itemText ? byName.get(itemKey(itemText)) ?? bySku.get(itemText.toLowerCase()) : undefined;
+      if (!itemText) errors.push('Item is missing');
+      else if (!item) errors.push(`"${itemText}" is not in the catalog`);
+      else if (item.active === false) errors.push(`${item.name} is switched off`);
+      // the store: as written, else the one store this person runs
+      const storeText = String(r.store ?? '').trim();
+      const store = storeText ? storeOf(storeText) : mine.length === 1 ? stores.find((s) => eq(s._id, mine[0])) : undefined;
+      if (!storeText && mine.length !== 1) errors.push('Store is missing');
+      else if (storeText && !store) errors.push(`Store "${storeText}" does not exist (stores: ${storeNames})`);
+      const k = String(r.kind ?? '').trim().toLowerCase();
+      const kind = /^(inc|add|in\b|\+)/.test(k) ? 'increase' : /^(dec|red|rem|out\b|-)/.test(k) ? 'decrease' : null;
+      if (!k) errors.push('Increase / decrease is missing');
+      else if (!kind) errors.push(`"${r.kind}" is not increase or decrease`);
+      const qty = num(r.qty, 'Qty', errors);
+      if (blank(r.qty)) errors.push('Qty is missing'); else if (qty !== undefined && !(qty > 0)) errors.push('Qty must be above zero');
+      const price = num(r.price, 'Price', errors);
+      if (kind === 'increase' && blank(r.price)) errors.push('Price is missing - an increase comes in at the price you give');
+      if (kind === 'decrease' && !blank(r.price)) errors.push('Price is given for a decrease - leave it empty (stock goes out at the store\'s average cost)');
+      if (store) {
+        const sid = String(store._id);
+        if (!authority.has(sid)) authority.set(sid, await stockChangeDenied(this.locations, eid, actor, sid));
+        const why = authority.get(sid);
+        if (why) errors.push(`${why} - you cannot ask for an adjustment there`);
+      }
+      if (item && store) {
+        const key = `${item._id}|${store._id}`;
+        if (seen.has(key)) errors.push(`Same item and store as row ${seen.get(key)} of the sheet - use one row per item and store`);
+        else seen.set(key, idx + 2);
+        if (kind === 'decrease' && qty && qty > 0) {
+          const avail = await this.engine.available(String(item._id), String(store._id));
+          if (qty > avail + 1e-9) errors.push(`Only ${avail} ${item.unit} of ${item.name} in ${store.name}`);
+        }
+      }
+      out.push({
+        row: idx + 2, item: item?.name ?? itemText, itemId: item ? String(item._id) : null, unit: item?.unit ?? '', store: store?.name ?? storeText, storeId: store ? String(store._id) : null,
+        plantId: store?.plantId ? String(store.plantId) : null, kind, qty: qty ?? 0, price: kind === 'increase' ? price ?? null : null, value: kind === 'increase' ? r2((qty ?? 0) * (price ?? 0)) : 0,
+        reason: String(r.reason ?? '').trim() || 'Stock adjustment upload', errors,
+      });
+    }
+    const bad = out.filter((x) => x.errors.length);
+    const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the upload understands (it would be ignored). Give it a proper header (Item, Store, Increase/Decrease, Qty, Price, Reason) or remove it`);
+    return {
+      ok: !bad.length && !sheetErrors.length && out.length > 0,
+      sheetErrors,
+      summary: { rows: out.length, valid: out.length - bad.length, invalid: bad.length, increases: out.filter((x) => x.kind === 'increase').length, decreases: out.filter((x) => x.kind === 'decrease').length, increaseValue: r2(out.reduce((a, x) => a + x.value, 0)) },
+      rows: out,
+    };
+  }
+
+  /** Raises one adjustment request per row - all rows or none - and tells each plant head once. */
+  async createUpload(eid: string, actor: AuthUser, rows: AdjustmentRowIn[], preview = false, ignoredColumns: string[] = []) {
+    const plan = await this.planUpload(eid, actor, rows, ignoredColumns);
+    if (preview) return plan;
+    if (!plan.ok) throw new BadRequestException({ message: !plan.rows.length ? 'The sheet has no rows' : plan.sheetErrors.length && !plan.summary.invalid ? `Nothing was requested: ${plan.sheetErrors[0]}.` : `Nothing was requested: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.`, preview: plan });
+    const numbers: number[] = [];
+    await this.tx.run(async (session) => {
+      for (const r of plan.rows) {
+        const number = await this.counters.next(oid(eid), 'STOCK_ADJUSTMENT');
+        numbers.push(number);
+        await this.adj.create([{ enterpriseId: oid(eid), number, itemId: oid(r.itemId!), itemName: r.item, locationId: oid(r.storeId!), plantId: r.plantId ? oid(r.plantId) : null, kind: r.kind!, qty: r.qty, unitCost: r.price, reason: r.reason, requestedBy: oid(actor.sub), status: 'pending', history: [historyEntry(actor, 'created', `Stock ${r.kind} of ${r.qty} ${r.unit} of ${r.item} requested (upload)`, r.reason, { item: r.item, qty: r.qty, kind: r.kind })] }], { session });
+      }
+    });
+    // one notice per plant head (or per approver), not one per row
+    const byPlant = new Map<string, number>();
+    for (const r of plan.rows) byPlant.set(r.plantId ?? '', (byPlant.get(r.plantId ?? '') ?? 0) + 1);
+    for (const [plantId, n] of byPlant) {
+      const plant = plantId ? await this.plants.plantOrFail(eid, plantId).catch(() => null) : null;
+      const note = { type: 'inventory.adjustment_requested', title: `${n} stock adjustment${n === 1 ? '' : 's'} need approval`, body: `Uploaded by ${actor.name}`, link: '/inventory/requests?tab=adjustments' };
+      if (plant?.headId && !eq(plant.headId, actor.sub)) await this.notifications.notify(eid, [plant.headId], note);
+      else await this.notifications.notifyPermission(eid, 'inventory.adjust_approve', note, actor.sub);
+    }
+    this.audit.record(actor, 'inventory.adjustments_uploaded', 'stock_adjustment', undefined, { rows: plan.rows.length });
+    return { ok: true, created: plan.rows.length, numbers };
+  }
+
   async decide(eid: string, actor: AuthUser, id: string, approve: boolean, reason?: string) {
     return this.tx.run(async (session) => {
       const a = await this.adj.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
@@ -261,7 +368,8 @@ export class AdjustmentsService {
         a.status = 'approved';
         if (a.kind === 'increase') {
           const bal = await this.balances.findOne({ itemId: a.itemId, locationId: a.locationId }).lean();
-          const cost = bal?.avgCost ?? 0;
+          // an uploaded increase carries its own price; a hand-raised one comes in at the store's average cost
+          const cost = a.unitCost ?? bal?.avgCost ?? 0;
           await this.engine.increase(eid, { itemId: a.itemId, locationId: a.locationId, qty: a.qty, type: 'adjustment', refType: 'adjustment', refId: a._id, userId: actor.sub, note: a.reason }, cost, session);
           a.valueImpact = r2(a.qty * cost);
         } else if (a.kind === 'wastage' && a.deliverableId) {

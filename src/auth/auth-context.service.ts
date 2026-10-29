@@ -14,6 +14,8 @@ export interface UserContext {
   email: string;
   permissions: string[];
   modules: string[];
+  /** the system Admin role: every permission of the enabled modules */
+  admin?: boolean;
 }
 
 /**
@@ -47,7 +49,7 @@ export class AuthContextService {
     const modules = resolveModules(ent.enabledModules);
     const allowed = permissionsOfModules(modules).map((p) => p.key);
     const permissions = !role ? [] : role.isSystem ? allowed : role.permissions.filter((p) => allowed.includes(p));
-    const ctx: UserContext = { eid, roleId: String(user.roleId), name: user.name, email: user.email, permissions, modules };
+    const ctx: UserContext = { eid, roleId: String(user.roleId), name: user.name, email: user.email, permissions, modules, admin: !!role?.isSystem };
     await this.cache.set(this.key(eid, userId), ctx, 60);
     return ctx;
   }

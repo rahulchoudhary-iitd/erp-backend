@@ -54,6 +54,20 @@ export class ImportExecItemsDto {
   /** sheet columns that hold data but were not recognised (named by the client); any makes the sheet invalid */
   @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) ignoredColumns?: string[];
 }
+export class AdjustRowDto {
+  @IsOptional() item?: string;
+  @IsOptional() store?: string;
+  @IsOptional() kind?: string;
+  @IsOptional() qty?: number | string;
+  @IsOptional() price?: number | string;
+  @IsOptional() reason?: string;
+}
+export class AdjustImportDto {
+  @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => AdjustRowDto) rows: AdjustRowDto[];
+  /** only check the sheet and return the preview - nothing is changed */
+  @IsOptional() @IsBoolean() preview?: boolean;
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) ignoredColumns?: string[];
+}
 export class AdjustStoreDto {
   @IsNumber() delta: number;
   @IsString() @IsNotEmpty() reason: string;

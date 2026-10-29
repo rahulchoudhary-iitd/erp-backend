@@ -7,7 +7,7 @@ import { LedgerService } from './ledger.service';
 import { PlantsService } from './plants.service';
 import { CatalogService } from './catalog.service';
 import {
-  ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto,
+  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto,
 } from './inventory.dto';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
@@ -246,6 +246,10 @@ export class InventoryController {
   @Post('adjustments') @Perm('inventory.adjust', 'inventory.store_manager')
   adjustmentCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: CreateAdjustmentDto) {
     return this.adjustments.create(eid, u, b);
+  }
+  @Post('adjustments/import') @Perm('inventory.adjust', 'inventory.store_manager')
+  adjustmentImport(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: AdjustmentImportDto) {
+    return this.adjustments.createUpload(eid, u, b.rows as any, !!b.preview, b.ignoredColumns ?? []);
   }
   @Post('adjustments/:id/approve') @Perm('inventory.adjust_approve', 'inventory.plant_head')
   adjustmentApprove(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {

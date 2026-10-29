@@ -97,6 +97,18 @@ export class ExecScopeService {
     if (!storeId || !has(a, ...EXEC_ROLE.store_manager.perms)) return false;
     return !!(await this.stores.exists({ _id: oid(storeId), enterpriseId: oid(eid), managerId: oid(a.sub) }));
   }
+  /**
+   * May this person change the quantities in a store (opening stock, adjustment)? Only the store's manager - and the Admin,
+   * who holds every permission. A store with no manager yet cannot be changed by anyone else until one is set.
+   * Returns why not, or null.
+   */
+  async stockChangeDenied(eid: string, a: AuthUser, storeId: Types.ObjectId | string): Promise<string | null> {
+    const s = await this.stores.findOne({ _id: oid(storeId), enterpriseId: oid(eid) }).select('name managerId').lean();
+    if (!s) return 'Unknown store';
+    if (a.admin) return null;
+    if (!s.managerId) return `${s.name} has no store manager yet - set one before any stock can be entered or adjusted`;
+    return eq(s.managerId, a.sub) && has(a, ...EXEC_ROLE.store_manager.perms) ? null : `Only the store manager of ${s.name} can change its stock`;
+  }
   async assertManagesStore(eid: string, a: AuthUser, storeId: Types.ObjectId | string | null | undefined, what: string) {
     if (await this.managesStore(eid, a, storeId)) return;
     const s = storeId ? await this.stores.findById(storeId).select('name').lean() : null;

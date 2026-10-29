@@ -41,7 +41,7 @@ export class AuthGuard implements CanActivate {
     } else {
       const c = await this.ctxSvc.load(payload.eid, payload.sub);
       if (!c) throw new UnauthorizedException('Account is disabled or no longer exists');
-      user = { sub: payload.sub, kind: 'user', eid: c.eid, roleId: c.roleId, name: c.name, email: c.email, permissions: new Set(c.permissions), modules: new Set(c.modules) };
+      user = { sub: payload.sub, kind: 'user', eid: c.eid, roleId: c.roleId, name: c.name, email: c.email, permissions: new Set(c.permissions), modules: new Set(c.modules), admin: !!c.admin };
     }
     req.user = user;
 

@@ -42,6 +42,11 @@ describe('furniture plants & stores (e2e)', () => {
     // plant B with its own store; roles only for eligible people who work there
     const plantB = id((await a.post('/inventory/plants', { name: 'Plant B', code: 'PB' }).expect(201)).body);
     const storeB = id((await a.post('/inventory/stores', { name: 'Store B1', plantId: plantB }).expect(201)).body);
+    // opening stock goes in before the stores get managers (afterwards only a store's manager may change its quantities)
+    const g = id((await a.post('/inventory/groups', { name: 'Boards' }).expect(201)).body);
+    const c = id((await a.post('/inventory/categories', { groupId: g, name: 'Ply' }).expect(201)).body);
+    const ply = id((await a.post('/inventory/items', { categoryId: c, name: 'Ply 18mm', unit: 'sheet', openingQty: 50, openingUnitCost: 2000, openingLocationId: mainStore }).expect(201)).body);
+    const lam = id((await a.post('/inventory/items', { categoryId: c, name: 'Laminate', unit: 'sheet', openingQty: 20, openingUnitCost: 900, openingLocationId: storeB }).expect(201)).body);
     expect((await a.get('/inventory/plants').expect(200)).body.plants.find((p: any) => p.id === plantB).primaryStoreId).toBe(storeB); // first store becomes primary
     await a.post('/inventory/plants', { name: 'Plant B' }).expect(409);
     expect((await a.patch(`/inventory/plants/${plantB}`, { headId: nobody.id }).expect(400)).body.message).toMatch(/Can be a plant head/);
@@ -54,11 +59,6 @@ describe('furniture plants & stores (e2e)', () => {
     // taking the plant away from its store manager is refused
     expect((await a.patch(`/users/${keeperB.id}`, { plantIds: [], allPlants: false }).expect(400)).body.message).toMatch(/store manager of Store B1/);
 
-    // stock in both stores
-    const g = id((await a.post('/inventory/groups', { name: 'Boards' }).expect(201)).body);
-    const c = id((await a.post('/inventory/categories', { groupId: g, name: 'Ply' }).expect(201)).body);
-    const ply = id((await a.post('/inventory/items', { categoryId: c, name: 'Ply 18mm', unit: 'sheet', openingQty: 50, openingUnitCost: 2000, openingLocationId: mainStore }).expect(201)).body);
-    const lam = id((await a.post('/inventory/items', { categoryId: c, name: 'Laminate', unit: 'sheet', openingQty: 20, openingUnitCost: 900, openingLocationId: storeB }).expect(201)).body);
     expect((await a.get('/inventory/stock').query({ plantId: plantB }).expect(200)).body.items.filter((i: any) => i.qty > 0).map((i: any) => i.name)).toEqual(['Laminate']);
     const avail = (await maker.api.get('/inventory/availability').query({ itemIds: `${ply},${lam}` }).expect(200)).body;
     expect(avail.items[ply][mainStore]).toBe(50);

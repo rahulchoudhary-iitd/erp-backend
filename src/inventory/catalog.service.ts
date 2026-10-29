@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { AuthUser } from '../common/decorators';
@@ -8,6 +8,7 @@ import { escapeRegex } from '../common/utils/pagination';
 import { r2, r4 } from '../common/utils/num';
 import { AuditService } from '../audit/audit.service';
 import { Bom, InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, StockBalance, StockLocation, Movement } from './inventory.schemas';
+import { stockChangeDenied } from './plants.service';
 import { StockEngine } from './stock.engine';
 
 /** "  Teak   wood " and "teak wood" are the same item: names are compared trimmed, with single spaces, ignoring case */
@@ -110,7 +111,7 @@ export class CatalogService {
     const cat = await this.categories.findOne({ _id: oid(dto.categoryId), enterpriseId: oid(eid) });
     if (!cat) throw new BadRequestException('Unknown category');
     await this.assertUnique(eid, dto.name, dto.sku);
-    const lines = await this.openingLines(eid, dto);
+    const lines = await this.openingLines(eid, actor, dto);
     const item = await this.items.create({ ...dto, name: tidy(dto.name), enterpriseId: oid(eid), groupId: cat.groupId, categoryId: cat._id, createdBy: oid(actor.sub) });
     if (lines.length) await this.tx.run(async (session) => { for (const l of lines) await this.engine.increase(eid, { itemId: item._id, locationId: l.locationId, qty: l.qty, type: 'opening', refType: 'opening', userId: actor.sub, note: 'Opening balance' }, l.unitCost, session); });
     this.audit.record(actor, 'inventory.item_created', 'item', item._id, { name: item.name });
@@ -118,7 +119,7 @@ export class CatalogService {
   }
 
   /** The opening balances of a new item, checked before anything is saved: one line per store, a quantity above zero and a cost for each. */
-  private async openingLines(eid: string, dto: any) {
+  private async openingLines(eid: string, actor: AuthUser, dto: any) {
     const asked: Array<{ locationId?: string; qty: number; unitCost?: number }> = dto.openings?.length ? dto.openings : dto.openingQty > 0 ? [{ locationId: dto.openingLocationId, qty: dto.openingQty, unitCost: dto.openingUnitCost ?? 0 }] : [];
     const seen = new Set<string>();
     const out: Array<{ locationId: Types.ObjectId; qty: number; unitCost: number }> = [];
@@ -128,6 +129,9 @@ export class CatalogService {
       const loc = a.locationId ? await this.locations.findOne({ _id: oid(a.locationId), enterpriseId: oid(eid) }) : await this.defaultLocation(eid);
       if (!loc) throw new BadRequestException('Unknown store');
       if (loc.active === false) throw new BadRequestException(`${loc.name} is closed`);
+      // opening stock is a quantity change: only that store's manager may enter it
+      const denied = await stockChangeDenied(this.locations, eid, actor, loc._id);
+      if (denied) throw new ForbiddenException(`${denied} - you cannot enter an opening balance for ${loc.name}`);
       if (seen.has(String(loc._id))) throw new BadRequestException(`${loc.name} appears twice in the opening balances`);
       seen.add(String(loc._id));
       out.push({ locationId: loc._id, qty: a.qty, unitCost: a.unitCost });
@@ -237,7 +241,7 @@ export class CatalogService {
    * code), items already in the catalog, rows repeated in the sheet and reused SKUs. Returns each row as it would be
    * imported, with its problems, so the sheet can be previewed - and fixed - before anything is saved.
    */
-  async planImport(eid: string, rows: ImportRowIn[], ignoredColumns: string[] = []) {
+  async planImport(eid: string, actor: AuthUser, rows: ImportRowIn[], ignoredColumns: string[] = []) {
     if (rows.length > 5000) throw new BadRequestException('Import at most 5,000 rows at a time');
     const [groups, categories, items, locations] = await Promise.all([
       this.groups.find({ enterpriseId: oid(eid) }).lean(),
@@ -252,6 +256,8 @@ export class CatalogService {
     const skus = new Set(items.filter((i) => i.sku).map((i) => i.sku!.trim()));
     const storeOf = (s: string) => locations.find((l) => itemKey(l.name) === itemKey(s) || (l.code && itemKey(l.code) === itemKey(s)));
     const storeNames = locations.map((l) => `"${l.name}"`).join(', ') || 'none';
+    const authority = new Map<string, string | null>();
+    const denied = async (storeId: Types.ObjectId | string) => { const k = String(storeId); if (!authority.has(k)) authority.set(k, await stockChangeDenied(this.locations, eid, actor, k)); return authority.get(k) ?? null; };
     const inFile = new Map<string, number>(), skuInFile = new Map<string, number>();
     const newGroups = new Set<string>(), newCats = new Set<string>();
     const num = (v: unknown, label: string, errors: string[]) => {
@@ -261,7 +267,7 @@ export class CatalogService {
       if (n < 0) { errors.push(`${label} cannot be negative`); return undefined; }
       return n;
     };
-    const out = rows.map((r, idx) => {
+    const planRow = async (r: ImportRowIn, idx: number) => {
       const sheetRow = idx + 2; // 1-based, after the header row
       const errors: string[] = [];
       const group = tidy(String(r.group ?? '')), category = tidy(String(r.category ?? '')), name = tidy(String(r.name ?? '')), unit = tidy(String(r.unit ?? ''));
@@ -291,6 +297,8 @@ export class CatalogService {
         if (en.single && storeText && noQty) errors.push('Store is given but Qty is missing or zero - the store is used only for an opening quantity');
         if (qty && store && cost !== undefined) {
           const sid = String(store._id);
+          const why = await denied(store._id);
+          if (why) errors.push(`${why} - you cannot enter an opening balance for ${store.name}`);
           if (usedStores.has(sid)) errors.push(`${store.name} has an opening quantity twice on this row`);
           else { usedStores.add(sid); openings.push({ storeId: sid, store: store.name, qty, unitCost: cost, value: r2(qty * cost) }); }
         }
@@ -318,7 +326,10 @@ export class CatalogService {
         value, openings, store: openings.length ? openings.map((x) => x.store).join(', ') : null,
         newGroup: !!group && !g, newCategory: !!category && !c, errors,
       };
-    });
+    };
+    // one row at a time: duplicates are reported against the first row that used the name
+    const out: Array<Awaited<ReturnType<typeof planRow>>> = [];
+    for (const [i, r] of rows.entries()) out.push(await planRow(r, i));
     const bad = out.filter((r) => r.errors.length);
     // columns of the sheet that carry data but were not understood: importing would silently drop them
     const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the import understands (it would be ignored). Give it a proper header (Group, Category, Name, Unit, SKU, Reorder level, Qty, Unit cost, Store) or remove it`);
@@ -339,7 +350,7 @@ export class CatalogService {
    * transaction; any problem imports nothing.
    */
   async importRows(eid: string, actor: AuthUser, rows: ImportRowIn[], preview = false, ignoredColumns: string[] = []) {
-    const plan = await this.planImport(eid, rows, ignoredColumns);
+    const plan = await this.planImport(eid, actor, rows, ignoredColumns);
     if (preview) return plan;
     if (!plan.ok) throw new BadRequestException({ message: !plan.rows.length ? 'The sheet has no rows' : plan.sheetErrors.length && !plan.summary.invalid ? `Nothing was imported: ${plan.sheetErrors[0]}.` : `Nothing was imported: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.`, preview: plan });
     const result = await this.tx.run(async (session) => {

@@ -48,8 +48,11 @@ describe('site execution: site roles, several stores, scoped visibility (e2e)', 
     expect(eligible).not.toContain('Nina Nothing');
 
     // ---- sites: supervisor, project manager (level 1) and procurement manager (level 2) are assigned per site
-    const cement = (await admin.post('/execution/items', { name: 'Cement', unit: 'bag', storeQty: 100, openingRate: 400 }).expect(201)).body;
-    await admin.post(`/execution/items/${id(cement)}/adjust`, { delta: 40, reason: 'moved to the yard', storeId: id(yard), rate: 400 }).expect(201);
+    const cement = (await admin.post('/execution/items', { name: 'Cement', unit: 'bag' }).expect(201)).body;
+    // quantities are changed by the manager of each store (the Admin holds every permission)
+    await st1.api.post(`/execution/items/${id(cement)}/adjust`, { delta: 100, reason: 'opening', storeId: id(main), rate: 400 }).expect(201);
+    await st1.api.post(`/execution/items/${id(cement)}/adjust`, { delta: 40, reason: 'not mine', storeId: id(yard), rate: 400 }).expect(403);
+    await st2.api.post(`/execution/items/${id(cement)}/adjust`, { delta: 40, reason: 'moved to the yard', storeId: id(yard), rate: 400 }).expect(201);
     const A = id((await admin.post('/projects', { name: 'Tower A' }).expect(201)).body);
     const B = id((await admin.post('/projects', { name: 'Tower B' }).expect(201)).body);
     await admin.put(`/execution/sites/${A}/assignment`, { supervisorId: nobody.id }).expect(400); // not eligible

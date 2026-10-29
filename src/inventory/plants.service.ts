@@ -19,6 +19,19 @@ export const ROLE_PERM = {
 } as const;
 export type PlantRole = keyof typeof ROLE_PERM;
 
+/**
+ * May this person change the quantities in a store (opening balance, adjustment)? Only the store's manager - and the
+ * Admin, who holds every permission. A store with no manager yet cannot be changed by anyone else until one is set.
+ * Returns why not, or null.
+ */
+export async function stockChangeDenied(locations: Model<StockLocation>, eid: string, actor: AuthUser, storeId: Types.ObjectId | string): Promise<string | null> {
+  const s = await locations.findOne({ _id: oid(storeId), enterpriseId: oid(eid) }).select('name managerId').lean();
+  if (!s) return 'Unknown store';
+  if (actor.admin) return null;
+  if (!s.managerId) return `${s.name} has no store manager yet - set one before any stock can be entered or adjusted`;
+  return eq(s.managerId, actor.sub) && actor.permissions.has(ROLE_PERM.store_manager) ? null : `Only the store manager of ${s.name} can change its stock`;
+}
+
 /** The plants a person works at: every plant (also future ones), or a list. */
 export interface PlantScope { all: boolean; ids: Set<string> }
 
@@ -113,6 +126,11 @@ export class PlantsService {
     const p = plantId ? await this.plants.findById(plantId).select('name headId').lean() : null;
     throw new ForbiddenException(`Only the plant head${p ? ` of ${p.name}` : ''} can ${what}`);
   }
+  /** Quantity changes of a store (opening balance, adjustment) are the store manager's alone - see `stockChangeDenied`. */
+  async assertStockAuthority(eid: string, actor: AuthUser, storeId: Types.ObjectId | string, what: string) {
+    const why = await stockChangeDenied(this.stores, eid, actor, storeId);
+    if (why) throw new ForbiddenException(`${why} (${what})`);
+  }
   /** Blanket permission, or the store's manager. */
   async assertStoreHand(eid: string, actor: AuthUser, blanket: string, storeId: Types.ObjectId | string | null | undefined, what: string) {
     if (actor.permissions.has(blanket) || (await this.managesStore(eid, actor, storeId))) return;
@@ -196,7 +214,7 @@ export class PlantsService {
     const val = new Map(value.map((v) => [String(v._id), v]));
     const people = new Map((await this.users.find({ _id: { $in: [...plants.flatMap((p) => [p.headId, p.purchaseManagerId]), ...stores.map((s) => s.managerId)].filter(Boolean) } }).select('name designation').lean()).map((u) => [String(u._id), { id: String(u._id), name: u.name, designation: u.designation ?? null }]));
     const person = (id?: Types.ObjectId | null) => (id ? people.get(String(id)) ?? null : null);
-    const storeOut = (s: any) => ({ id: String(s._id), name: s.name, code: s.code ?? null, address: s.address ?? null, plantId: s.plantId ? String(s.plantId) : null, manager: person(s.managerId), active: s.active !== false, stockValue: r2(val.get(String(s._id))?.value ?? 0), items: val.get(String(s._id))?.items ?? 0 });
+    const storeOut = (s: any) => ({ id: String(s._id), name: s.name, code: s.code ?? null, address: s.address ?? null, plantId: s.plantId ? String(s.plantId) : null, manager: person(s.managerId), canChangeStock: !!actor.admin || (!!s.managerId && eq(s.managerId, actor.sub) && actor.permissions.has(ROLE_PERM.store_manager)), active: s.active !== false, stockValue: r2(val.get(String(s._id))?.value ?? 0), items: val.get(String(s._id))?.items ?? 0 });
     return {
       myPlants: scope.all ? 'all' : [...scope.ids],
       plants: plants.filter((p) => this.inScope(scope, p._id)).map((p) => {

@@ -88,6 +88,21 @@ export class ImportItemsDto {
   @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) ignoredColumns?: string[];
 }
 
+export class AdjustmentRowDto {
+  @IsOptional() item?: string;
+  @IsOptional() store?: string;
+  @IsOptional() kind?: string;
+  @IsOptional() qty?: number | string;
+  @IsOptional() price?: number | string;
+  @IsOptional() reason?: string;
+}
+export class AdjustmentImportDto {
+  @IsArray() @ArrayMaxSize(2000) @ValidateNested({ each: true }) @Type(() => AdjustmentRowDto) rows: AdjustmentRowDto[];
+  /** only check the sheet and return the preview - nothing is raised */
+  @IsOptional() @IsBoolean() preview?: boolean;
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) ignoredColumns?: string[];
+}
+
 export class BomLineDto {
   @IsMongoId() itemId: string;
   @IsNumber() @pos() qtyPerUnit: number;

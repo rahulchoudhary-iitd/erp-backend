@@ -27,6 +27,7 @@ export interface TxnCtx {
 }
 
 /** Items, vendors, sites, stores and the two kinds of stock (per store, per site). */
+type AdjustRowIn = { item?: unknown; store?: unknown; kind?: unknown; qty?: unknown; price?: unknown; reason?: unknown };
 type ImportExecRow = { name?: unknown; unit?: unknown; group?: unknown; qty?: unknown; rate?: unknown; store?: unknown; stores?: Array<{ store?: unknown; qty?: unknown; rate?: unknown }> };
 
 @Injectable()
@@ -158,6 +159,8 @@ export class ExecCatalogService {
         if (!(a.qty > 0)) throw new BadRequestException('Each opening quantity must be above zero');
         if (a.rate === undefined || a.rate === null || !(a.rate >= 0)) throw new BadRequestException('Give the rate of each opening quantity');
         const store = await this.scope.storeFor(eid, a.storeId);
+        const denied = await this.scope.stockChangeDenied(eid, actor, store._id);
+        if (denied) throw new ForbiddenException(`${denied} - you cannot enter opening stock for ${store.name}`);
         if (lines.some((l) => String(l.storeId) === String(store._id))) throw new BadRequestException(`${store.name} appears twice in the opening stock`);
         lines.push({ storeId: store._id, qty: a.qty, rate: a.rate });
       }
@@ -185,7 +188,7 @@ export class ExecCatalogService {
    * comes from the Qty / Rate columns (into `storeId` or the default store, or the row's Store) and from any
    * "Qty (Store)" / "Rate (Store)" columns, one store each.
    */
-  async planImport(eid: string, rows: ImportExecRow[], storeId?: string, ignoredColumns: string[] = []) {
+  async planImport(eid: string, actor: AuthUser, rows: ImportExecRow[], storeId?: string, ignoredColumns: string[] = []) {
     if (rows.length > 3000) throw new BadRequestException('Import at most 3,000 rows at a time');
     const [stores, existing] = await Promise.all([
       this.stores.find({ enterpriseId: oid(eid), active: true }).lean(),
@@ -196,6 +199,8 @@ export class ExecCatalogService {
     const dflt = storeId ? stores.find((x) => String(x._id) === String(storeId)) : await this.scope.defaultStore(eid);
     if (storeId && !dflt) throw new BadRequestException('Unknown or closed store');
     const known = new Map(existing.map((i) => [itemKey(i.name), i.name]));
+    const authority = new Map<string, string | null>();
+    const denied = async (id: Types.ObjectId | string) => { const k = String(id); if (!authority.has(k)) authority.set(k, await this.scope.stockChangeDenied(eid, actor, k)); return authority.get(k) ?? null; };
     const inFile = new Map<string, number>();
     const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === '';
     const num = (v: unknown, label: string, errors: string[]) => {
@@ -205,7 +210,7 @@ export class ExecCatalogService {
       if (n < 0) { errors.push(`${label} cannot be negative`); return undefined; }
       return n;
     };
-    const out = rows.map((r, idx) => {
+    const planRow = async (r: ImportExecRow, idx: number) => {
       const sheetRow = idx + 2;
       const errors: string[] = [];
       const name = tidy(String(r.name ?? '')), unit = tidy(String(r.unit ?? '')), group = tidy(String(r.group ?? ''));
@@ -235,6 +240,8 @@ export class ExecCatalogService {
         if (text && !store) errors.push(`Store "${text}" does not exist or is closed (stores: ${storeNames})`);
         if (en.single && text && noQty) errors.push('Store is given but Qty is missing or zero - the store is used only for an opening quantity');
         if (qty && store && rate !== undefined) {
+          const why = await denied(store._id);
+          if (why) errors.push(`${why} - you cannot enter opening stock for ${store.name}`);
           if (used.has(String(store._id))) errors.push(`${store.name} has an opening quantity twice on this row`);
           else { used.add(String(store._id)); openings.push({ storeId: String(store._id), store: store.name, qty, rate, value: r2(qty * rate) }); }
         }
@@ -242,7 +249,10 @@ export class ExecCatalogService {
       const totalQty = r4(openings.reduce((a, o) => a + o.qty, 0));
       const value = r2(openings.reduce((a, o) => a + o.value, 0));
       return { row: sheetRow, name, unit, group, openings, totalQty, value, store: openings.length ? openings.map((o) => o.store).join(', ') : null, errors };
-    });
+    };
+    // one row at a time: duplicates are reported against the first row that used the name
+    const out: Array<Awaited<ReturnType<typeof planRow>>> = [];
+    for (const [i, r] of rows.entries()) out.push(await planRow(r, i));
     const bad = out.filter((r) => r.errors.length);
     const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the import understands (it would be ignored). Give it a proper header (Name, Unit, Group, Qty, Rate, Store, or "Qty (Store name)" / "Rate (Store name)") or remove it`);
     return {
@@ -255,7 +265,7 @@ export class ExecCatalogService {
 
   /** Bulk create from a spreadsheet - all rows or none. `preview` only checks. */
   async importItems(eid: string, actor: AuthUser, rows: ImportExecRow[], storeId?: string, preview = false, ignoredColumns: string[] = []) {
-    const plan = await this.planImport(eid, rows, storeId, ignoredColumns);
+    const plan = await this.planImport(eid, actor, rows, storeId, ignoredColumns);
     if (preview) return plan;
     if (!plan.ok) throw new BadRequestException({ message: !plan.rows.length ? 'The sheet has no rows' : plan.sheetErrors.length && !plan.summary.invalid ? `Nothing was imported: ${plan.sheetErrors[0]}.` : `Nothing was imported: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.`, preview: plan });
     await this.tx.run(async (session) => {
@@ -268,11 +278,104 @@ export class ExecCatalogService {
     return { ok: true, created: plan.rows.length, openings: plan.summary.withStock, stockValue: plan.summary.stockValue };
   }
 
+  /**
+   * Checks a stock adjustment sheet (item, store, increase / decrease, qty, price, reason) without writing anything.
+   * Only a store's manager may change its stock, so a row for another store is an error.
+   */
+  async planAdjustImport(eid: string, actor: AuthUser, rows: AdjustRowIn[], ignoredColumns: string[] = []) {
+    if (rows.length > 2000) throw new BadRequestException('Upload at most 2,000 rows at a time');
+    const [items, stores, held] = await Promise.all([
+      this.items.find({ enterpriseId: oid(eid) }).select('name unit active').lean(),
+      this.stores.find({ enterpriseId: oid(eid), active: true }).select('name code managerId').lean(),
+      this.storeStock.find({ enterpriseId: oid(eid) }).select('storeId itemId qty').lean(),
+    ]);
+    const byName = new Map(items.map((i) => [itemKey(i.name), i]));
+    const have = new Map(held.map((h) => [`${h.itemId}|${h.storeId}`, h.qty]));
+    const mine = stores.filter((s) => s.managerId && eq(s.managerId, actor.sub));
+    const storeNames = stores.map((s) => `"${s.name}"`).join(', ') || 'none';
+    const storeOf = (t: string) => stores.find((s) => itemKey(s.name) === itemKey(t) || (s.code && itemKey(s.code) === itemKey(t)));
+    const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === '';
+    const num = (v: unknown, label: string, errors: string[]) => {
+      if (blank(v)) return undefined;
+      const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim());
+      if (!Number.isFinite(n)) { errors.push(`${label} "${v}" is not a number`); return undefined; }
+      if (n < 0) { errors.push(`${label} cannot be negative`); return undefined; }
+      return n;
+    };
+    const authority = new Map<string, string | null>();
+    const seen = new Map<string, number>();
+    const out: any[] = [];
+    for (const [idx, r] of rows.entries()) {
+      const errors: string[] = [];
+      const itemText = tidy(String(r.item ?? ''));
+      const item = itemText ? byName.get(itemKey(itemText)) : undefined;
+      if (!itemText) errors.push('Item is missing');
+      else if (!item) errors.push(`"${itemText}" is not in the catalog`);
+      else if (item.active === false) errors.push(`${item.name} is switched off`);
+      const storeText = tidy(String(r.store ?? ''));
+      const store = storeText ? storeOf(storeText) : mine.length === 1 ? mine[0] : undefined;
+      if (!storeText && mine.length !== 1) errors.push('Store is missing');
+      else if (storeText && !store) errors.push(`Store "${storeText}" does not exist or is closed (stores: ${storeNames})`);
+      const k = String(r.kind ?? '').trim().toLowerCase();
+      const kind = /^(inc|add|in\b|\+)/.test(k) ? 'increase' : /^(dec|red|rem|out\b|-)/.test(k) ? 'decrease' : null;
+      if (!k) errors.push('Increase / decrease is missing');
+      else if (!kind) errors.push(`"${r.kind}" is not increase or decrease`);
+      const qty = num(r.qty, 'Qty', errors);
+      if (blank(r.qty)) errors.push('Qty is missing'); else if (qty !== undefined && !(qty > 0)) errors.push('Qty must be above zero');
+      const price = num(r.price, 'Price', errors);
+      if (kind === 'increase' && blank(r.price)) errors.push('Price is missing - an increase comes in at the price you give');
+      if (kind === 'decrease' && !blank(r.price)) errors.push('Price is given for a decrease - leave it empty (stock goes out at the store\'s average cost)');
+      if (store) {
+        const sid = String(store._id);
+        if (!authority.has(sid)) authority.set(sid, await this.scope.stockChangeDenied(eid, actor, sid));
+        const why = authority.get(sid);
+        if (why) errors.push(`${why} - you cannot adjust it`);
+      }
+      if (item && store) {
+        const key = `${item._id}|${store._id}`;
+        if (seen.has(key)) errors.push(`Same item and store as row ${seen.get(key)} of the sheet - use one row per item and store`);
+        else seen.set(key, idx + 2);
+        if (kind === 'decrease' && qty && qty > 0) {
+          const avail = r4(have.get(key) ?? 0);
+          if (qty > avail + 1e-9) errors.push(`Only ${avail} ${item.unit} of ${item.name} in ${store.name}`);
+        }
+      }
+      out.push({
+        row: idx + 2, item: item?.name ?? itemText, itemId: item ? String(item._id) : null, unit: item?.unit ?? '', store: store?.name ?? storeText, storeId: store ? String(store._id) : null,
+        kind, qty: qty ?? 0, price: kind === 'increase' ? price ?? null : null, value: kind === 'increase' ? r2((qty ?? 0) * (price ?? 0)) : 0,
+        reason: String(r.reason ?? '').trim() || 'Stock adjustment upload', errors,
+      });
+    }
+    const bad = out.filter((x) => x.errors.length);
+    const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the upload understands (it would be ignored). Give it a proper header (Item, Store, Increase/Decrease, Qty, Price, Reason) or remove it`);
+    return {
+      ok: !bad.length && !sheetErrors.length && out.length > 0,
+      sheetErrors,
+      summary: { rows: out.length, valid: out.length - bad.length, invalid: bad.length, increases: out.filter((x) => x.kind === 'increase').length, decreases: out.filter((x) => x.kind === 'decrease').length, increaseValue: r2(out.reduce((a, x) => a + x.value, 0)) },
+      rows: out,
+    };
+  }
+
+  /** Applies a stock adjustment sheet - all rows or none. */
+  async adjustImport(eid: string, actor: AuthUser, rows: AdjustRowIn[], preview = false, ignoredColumns: string[] = []) {
+    const plan = await this.planAdjustImport(eid, actor, rows, ignoredColumns);
+    if (preview) return plan;
+    if (!plan.ok) throw new BadRequestException({ message: !plan.rows.length ? 'The sheet has no rows' : plan.sheetErrors.length && !plan.summary.invalid ? `Nothing was adjusted: ${plan.sheetErrors[0]}.` : `Nothing was adjusted: ${plan.summary.invalid} row${plan.summary.invalid === 1 ? ' has' : 's have'} problems. Fix the sheet and try again.`, preview: plan });
+    await this.tx.run(async (session) => {
+      for (const r of plan.rows) {
+        await this.addStoreStock(eid, oid(r.itemId!), r.kind === 'increase' ? r.qty : -r.qty, session, { type: 'adjustment', actor, refType: 'exec_item', refId: r.itemId!, note: r.reason }, r.kind === 'increase' ? r.price ?? undefined : undefined, r.storeId!);
+      }
+    });
+    this.audit.record(actor, 'execution.stock_adjust_uploaded', 'exec_item', undefined, { rows: plan.rows.length });
+    return { ok: true, adjusted: plan.rows.length, increaseValue: plan.summary.increaseValue };
+  }
+
   /** Counting a store: add or remove stock with a reason (damage, found, correction). Added stock comes in at `rate` (default: the current average). Only that store's manager. */
   async adjustStore(eid: string, actor: AuthUser, id: string, delta: number, reason: string, rate?: number, storeId?: string) {
     if (!delta) throw new BadRequestException('Enter a non-zero quantity');
     const store = await this.scope.storeFor(eid, storeId);
-    await this.scope.assertManagesStore(eid, actor, store._id, 'count or adjust its stock');
+    const denied = await this.scope.stockChangeDenied(eid, actor, store._id);
+    if (denied) throw new ForbiddenException(`${denied} (count or adjust its stock)`);
     const it = await this.addStoreStock(eid, oid(id), delta, undefined, { type: 'adjustment', actor, refType: 'exec_item', refId: id, note: reason }, delta > 0 ? rate : undefined, store._id);
     this.audit.record(actor, 'execution.store_adjusted', 'exec_item', it._id, { delta, reason });
     return it;
@@ -378,6 +481,8 @@ export class ExecCatalogService {
       managerId: s.managerId ? String(s.managerId) : null, manager: s.managerId ? people.get(String(s.managerId)) ?? null : null,
       items: by.get(String(s._id))?.items ?? 0, ...(seeCosts ? { value: r2(by.get(String(s._id))?.value ?? 0) } : {}),
       mine: mine.includes(String(s._id)) || actor.permissions.has('execution.store'),
+      // may this person change the store's quantities (opening stock, adjustments)? its manager; a store nobody manages: the blanket permissions
+      canChangeStock: !!actor.admin || (!!s.managerId && eq(s.managerId, actor.sub) && ['execution.store_manager', 'execution.store'].some((x) => actor.permissions.has(x))),
     }));
   }
 

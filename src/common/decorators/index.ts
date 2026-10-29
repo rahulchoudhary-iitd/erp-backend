@@ -11,6 +11,8 @@ export interface AuthUser {
   email?: string;
   permissions: Set<string>;
   modules: Set<string>;
+  /** holds the system Admin role (every permission of the enabled modules) */
+  admin?: boolean;
 }
 
 export const IS_PUBLIC = 'isPublic';
