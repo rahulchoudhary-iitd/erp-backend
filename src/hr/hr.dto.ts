@@ -104,6 +104,13 @@ export class RegularisationDto {
   @IsString() @IsNotEmpty() reason: string;
 }
 
+export class ExtraWorkDto {
+  @Matches(YMD) date: string;
+  @Matches(HM) startTime: string;
+  @Matches(HM) endTime: string;
+  @IsString() @IsNotEmpty() reason: string;
+}
+
 export class DecisionDto {
   @IsOptional() @IsString() note?: string;
 }

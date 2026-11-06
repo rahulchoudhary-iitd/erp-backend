@@ -89,6 +89,21 @@ describe('attendance, eSSL push, regularisation and leave (e2e)', () => {
     month = (await asha.get(`/attendance/me?year=${y}&month=${m}`).expect(200)).body;
     expect(dayOf(month, wed)).toMatchObject({ status: 'present', firstIn: '09:30' });
 
+    // --- extra hours: outside the shift on a working day (any time on a day off) and clear of other extra entries
+    const sun = addDays(mon, 6);
+    const ex = (date: string, startTime: string, endTime: string) => asha.post('/attendance/extra-work', { date, startTime, endTime, reason: 'Urgent dispatch' });
+    expect((await ex(mon, '10:00', '11:00').expect(400)).body.message).toMatch(/overlaps the shift/);
+    await ex(mon, '18:00', '19:00').expect(400); // runs into the end of the shift
+    expect((await ex(mon, '20:00', '19:00').expect(400)).body.message).toMatch(/end time/);
+    const e1 = (await ex(mon, '18:40', '21:40').expect(201)).body;
+    expect((await ex(mon, '21:00', '22:00').expect(400)).body.message).toMatch(/another extra/);
+    const e2 = (await ex(sun, '10:00', '14:00').expect(201)).body; // weekly off: any time
+    await asha.post(`/attendance/extra-work/${e1._id ?? e1.id}/approve`, {}).expect(403);
+    await admin.post(`/attendance/extra-work/${e1._id ?? e1.id}/approve`, {}).expect(201);
+    await admin.post(`/attendance/extra-work/${e2._id ?? e2.id}/approve`, {}).expect(201);
+    const payableBefore = (await asha.get(`/attendance/me?year=${y}&month=${m}`).expect(200)).body.summary;
+    expect(payableBefore).toMatchObject({ extraHours: 7, extraDays: 0.78 });
+
     // --- leave: balance, request, approval, effect on attendance
     const bal = (await asha.get(`/leave/balances?year=${y}`).expect(200)).body as any[];
     const cl = bal.find((b) => b.code === 'CL');

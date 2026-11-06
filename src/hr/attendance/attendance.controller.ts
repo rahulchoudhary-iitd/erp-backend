@@ -4,13 +4,14 @@ import type { Response } from 'express';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../../common/decorators';
 import { toZoned } from '../../common/utils/dates';
 import {
-  AttendanceSettingsDto, CheckInDto, PolicyDto, PolicyPeopleDto, DecisionDto, DeductionDto, DeviceDto, HolidaysDto, HolidayDto, ImportPunchesDto, ManualPunchDto, MapPinDto, MonthQuery, RegularisationDto, ShiftDto, SiteDto, UpdateDeviceDto,
+  AttendanceSettingsDto, CheckInDto, PolicyDto, PolicyPeopleDto, DecisionDto, DeductionDto, DeviceDto, ExtraWorkDto, HolidaysDto, HolidayDto, ImportPunchesDto, ManualPunchDto, MapPinDto, MonthQuery, RegularisationDto, ShiftDto, SiteDto, UpdateDeviceDto,
 } from '../hr.dto';
 import { AttendanceService } from './attendance.service';
 import { WorkCalendarService } from './calendar.service';
 import { DevicesService } from './devices.service';
 import { IngestService } from './ingest.service';
 import { AttendancePolicyService } from './policy.service';
+import { ExtraWorkService } from './extra-work.service';
 import { RegularisationService } from './regularisation.service';
 
 const ANY = ['attendance.self', 'attendance.team', 'attendance.view_all'];
@@ -23,6 +24,7 @@ export class AttendanceController {
     private readonly svc: AttendanceService,
     private readonly ingest: IngestService,
     private readonly regs: RegularisationService,
+    private readonly extra: ExtraWorkService,
     private readonly devices: DevicesService,
     private readonly cal: WorkCalendarService,
     private readonly policies: AttendancePolicyService,
@@ -140,6 +142,32 @@ export class AttendanceController {
   @Post('attendance/regularisations/:id/cancel') @Perm('attendance.self')
   regCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.regs.cancel(eid, u, id);
+  }
+
+  // ---------------------------------------------------------------- extra working hours
+  @Get('attendance/extra-work') @Perm('attendance.self', 'attendance.approve', 'attendance.view_all')
+  extraList(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('scope') scope: 'mine' | 'approvals' | 'all' = 'mine', @Query('status') status?: string) {
+    return this.extra.list(eid, u, scope, status);
+  }
+
+  @Post('attendance/extra-work') @Perm('attendance.self')
+  extraCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ExtraWorkDto) {
+    return this.extra.create(eid, u, b);
+  }
+
+  @Post('attendance/extra-work/:id/approve') @Perm('attendance.self', 'attendance.approve')
+  extraApprove(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: DecisionDto) {
+    return this.extra.decide(eid, u, id, true, b.note);
+  }
+
+  @Post('attendance/extra-work/:id/reject') @Perm('attendance.self', 'attendance.approve')
+  extraReject(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: DecisionDto) {
+    return this.extra.decide(eid, u, id, false, b.note);
+  }
+
+  @Post('attendance/extra-work/:id/cancel') @Perm('attendance.self')
+  extraCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.extra.cancel(eid, u, id);
   }
 
   // ---------------------------------------------------------------- configuration

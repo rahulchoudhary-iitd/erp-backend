@@ -190,6 +190,30 @@ export const RegularisationSchema = SchemaFactory.createForClass(Regularisation)
 RegularisationSchema.index({ enterpriseId: 1, userId: 1, date: 1 });
 RegularisationSchema.index({ enterpriseId: 1, status: 1, approverId: 1 });
 
+/** Hours worked beyond the normal schedule, paid on top of the month once the manager approves */
+@Schema({ collection: 'attendance_extra_work', ...baseOptions })
+export class ExtraWork {
+  @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true, index: true }) userId: Types.ObjectId;
+  @Prop({ required: true }) date: string;
+  /** The extra window, same day (HH:MM). It may not overlap the shift, punches, regularised times or another extra entry */
+  @Prop({ required: true }) startTime: string;
+  @Prop({ required: true }) endTime: string;
+  @Prop({ required: true }) hours: number;
+  /** Length of the person's shift when asked; hours / (dayMinutes / 60) is the pay in days */
+  @Prop({ required: true }) dayMinutes: number;
+  @Prop({ required: true }) reason: string;
+  @Prop({ enum: ['pending', 'approved', 'rejected', 'cancelled'], default: 'pending' }) status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  @Prop({ type: Types.ObjectId, default: null }) approverId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId }) decidedBy?: Types.ObjectId;
+  @Prop() decidedAt?: Date;
+  @Prop() decisionNote?: string;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
+}
+export const ExtraWorkSchema = SchemaFactory.createForClass(ExtraWork);
+ExtraWorkSchema.index({ enterpriseId: 1, userId: 1, date: 1 });
+ExtraWorkSchema.index({ enterpriseId: 1, status: 1, approverId: 1 });
+
 @Schema({ collection: 'attendance_deductions', ...baseOptions })
 export class AttendanceDeduction {
   @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;

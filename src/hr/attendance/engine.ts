@@ -190,6 +190,9 @@ export interface MonthSummary {
   graceUsed: number;
   lateDays: number;
   missingPunchDays: number;
+  /** Approved extra working hours, and what they are worth in days of the person's shift (added by the service) */
+  extraHours: number;
+  extraDays: number;
   payableDays: number;
 }
 
@@ -224,7 +227,7 @@ export function evaluateRange(input: MonthInput, ctx: EvalContext): { days: DayR
     if (r.graceUsed) graceLeft--;
     days.push(r);
   }
-  const s: MonthSummary = { workingDays: 0, presentDays: 0, absentDays: 0, paidLeaveDays: 0, unpaidLeaveDays: 0, holidays: 0, weeklyOffs: 0, graceUsed: 0, lateDays: 0, missingPunchDays: 0, payableDays: 0 };
+  const s: MonthSummary = { workingDays: 0, presentDays: 0, absentDays: 0, paidLeaveDays: 0, unpaidLeaveDays: 0, holidays: 0, weeklyOffs: 0, graceUsed: 0, lateDays: 0, missingPunchDays: 0, extraHours: 0, extraDays: 0, payableDays: 0 };
   for (const d of days) {
     if (d.status === 'holiday') s.holidays++;
     if (d.status === 'weekly_off') s.weeklyOffs++;
@@ -248,3 +251,13 @@ export function evaluateRange(input: MonthInput, ctx: EvalContext): { days: DayR
 }
 
 export { addDays };
+
+export interface TimeWindow {
+  start: number;
+  end: number;
+}
+
+/** Touching windows (one ends when the next starts) do not overlap. */
+export function windowsOverlap(a: TimeWindow, b: TimeWindow): boolean {
+  return a.start < b.end && b.start < a.end;
+}

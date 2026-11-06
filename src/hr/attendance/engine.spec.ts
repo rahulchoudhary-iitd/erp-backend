@@ -1,4 +1,4 @@
-import { evaluateRange, evaluateDay, ShiftRules, EvalContext, isWeeklyOff, dedupePunches } from './engine';
+import { evaluateRange, evaluateDay, ShiftRules, EvalContext, isWeeklyOff, dedupePunches, windowsOverlap } from './engine';
 
 const rules: ShiftRules = {
   startTime: '09:00',
@@ -105,5 +105,12 @@ describe('attendance engine', () => {
     expect(days.filter((d) => d.status === 'short').length).toBe(2);
     expect(summary.absentDays).toBe(2.5); // 2 absent weekdays without punches + 2 x 0.25
     expect(summary.graceUsed).toBe(3);
+  });
+});
+
+describe('extra hours overlap', () => {
+  it('touching windows do not overlap, crossing ones do', () => {
+    expect(windowsOverlap({ start: 1080, end: 1200 }, { start: 540, end: 1080 })).toBe(false);
+    expect(windowsOverlap({ start: 1070, end: 1200 }, { start: 540, end: 1080 })).toBe(true);
   });
 });

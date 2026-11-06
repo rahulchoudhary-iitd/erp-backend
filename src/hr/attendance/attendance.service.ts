@@ -11,7 +11,7 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import { Department, User } from '../../org/org.schemas';
 import { UsersService } from '../../org/users.service';
 import { LeaveRequest } from '../leave/leave.schemas';
-import { AttendanceDeduction, Punch, Regularisation } from './attendance.schemas';
+import { AttendanceDeduction, ExtraWork, Punch, Regularisation } from './attendance.schemas';
 import { WorkCalendarService, toRules } from './calendar.service';
 import { DayResult, evaluateRange, MonthSummary } from './engine';
 
@@ -42,6 +42,7 @@ export class AttendanceService {
     @InjectModel(Punch.name) private readonly punches: Model<Punch>,
     @InjectModel(AttendanceDeduction.name) private readonly deductions: Model<AttendanceDeduction>,
     @InjectModel(Regularisation.name) private readonly regs: Model<Regularisation>,
+    @InjectModel(ExtraWork.name) private readonly extraWork: Model<ExtraWork>,
     @InjectModel(LeaveRequest.name) private readonly leaves: Model<LeaveRequest>,
     private readonly cal: WorkCalendarService,
     private readonly usersSvc: UsersService,
@@ -89,11 +90,12 @@ export class AttendanceService {
     const now = toZoned(new Date(), tz);
     const { byId, def } = await this.cal.shiftMap(eid);
 
-    const [punchDocs, leaveDocs, dedDocs, regDocs] = await Promise.all([
+    const [punchDocs, leaveDocs, dedDocs, regDocs, extraDocs] = await Promise.all([
       this.punches.find({ enterpriseId: oid(eid), userId: { $in: ids }, date: { $gte: from, $lte: to }, rejected: { $exists: false } }).select('userId date minutes').lean(),
       this.leaves.find({ enterpriseId: oid(eid), userId: { $in: ids }, status: { $in: ['pending', 'approved'] }, startDate: { $lte: to }, endDate: { $gte: from } }).lean(),
       this.deductions.find({ enterpriseId: oid(eid), userId: { $in: ids }, date: { $gte: from, $lte: to } }).lean(),
       this.regs.find({ enterpriseId: oid(eid), userId: { $in: ids }, status: 'approved', date: { $gte: from, $lte: to } }).lean(),
+      this.extraWork.find({ enterpriseId: oid(eid), userId: { $in: ids }, status: 'approved', date: { $gte: from, $lte: to } }).select('userId hours dayMinutes').lean(),
     ]);
     // department-scoped holidays need the per-department view: reload only if any are scoped
     const deptHolidayCache = new Map<string, Map<string, string>>();
@@ -112,6 +114,7 @@ export class AttendanceService {
     const leavesBy = group(leaveDocs as any[]);
     const dedBy = group(dedDocs as any[]);
     const regBy = group(regDocs as any[]);
+    const extraBy = group(extraDocs as any[]);
 
     const out = new Map<string, { days: DayResult[]; summary: MonthSummary; shift: { id: string; name: string } }>();
     for (const p of people) {
@@ -138,6 +141,11 @@ export class AttendanceService {
         { from, to, rules: toRules(shift), punchesByDate: pm, holidays: await holidaysFor(p.departmentId), leaves: lm, deductions: dm, excuses: em },
         { today: now.date, nowMinutes: now.minutes, joiningDate: p.joiningDate, exitDate: p.exitDate, tracked: p.attendanceTracked !== false },
       );
+      // approved extra hours are paid on top: they can take payable days past the days in the month
+      const extras = (extraBy.get(String(p._id)) ?? []) as any[];
+      result.summary.extraHours = Math.round(extras.reduce((a, e) => a + e.hours, 0) * 100) / 100;
+      result.summary.extraDays = Math.round(extras.reduce((a, e) => a + (e.hours * 60) / e.dayMinutes, 0) * 100) / 100;
+      result.summary.payableDays = Math.round((result.summary.payableDays + result.summary.extraDays) * 100) / 100;
       out.set(String(p._id), { ...result, shift: { id: String(shift._id), name: shift.name } });
     }
     return out;
@@ -268,10 +276,10 @@ export class AttendanceService {
   async exportMonth(eid: string, actor: AuthUser, year: number, month: number, format: 'xlsx' | 'csv', departmentId?: string) {
     const data = await this.teamMonth(eid, actor, year, month, departmentId);
     const n = data.daysInMonth;
-    const header = ['Code', 'Name', 'Department', 'Shift', 'Working days', 'Present', 'Absent', 'Paid leave', 'Unpaid leave', 'Grace used', 'Late days', 'Payable days', ...Array.from({ length: n }, (_, i) => String(i + 1))];
+    const header = ['Code', 'Name', 'Department', 'Shift', 'Working days', 'Present', 'Absent', 'Paid leave', 'Unpaid leave', 'Grace used', 'Late days', 'Extra hours', 'Payable days', ...Array.from({ length: n }, (_, i) => String(i + 1))];
     const rows = data.rows.map((r) => [
       r.employeeCode ?? '', r.name, r.department ?? '', r.shift,
-      r.summary.workingDays, r.summary.presentDays, r.summary.absentDays, r.summary.paidLeaveDays, r.summary.unpaidLeaveDays, r.summary.graceUsed, r.summary.lateDays, r.summary.payableDays,
+      r.summary.workingDays, r.summary.presentDays, r.summary.absentDays, r.summary.paidLeaveDays, r.summary.unpaidLeaveDays, r.summary.graceUsed, r.summary.lateDays, r.summary.extraHours, r.summary.payableDays,
       ...r.days.map((d) => CODE[d.s] ?? ''),
     ]);
     const name = `attendance-${ymd(year, month, 1).slice(0, 7)}`;
@@ -281,7 +289,7 @@ export class AttendanceService {
     const ws = wb.addWorksheet(`${year}-${String(month).padStart(2, '0')}`, { views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }] });
     ws.addRow(header).font = { bold: true };
     rows.forEach((r) => ws.addRow(r));
-    ws.columns.forEach((c, i) => (c.width = i === 1 ? 26 : i < 12 ? 14 : 4));
+    ws.columns.forEach((c, i) => (c.width = i === 1 ? 26 : i < 13 ? 14 : 4));
     const legend = wb.addWorksheet('Legend');
     legend.addRows([['P', 'Present'], ['G', 'Present (grace used)'], ['S', 'Short day (partial deduction)'], ['A', 'Absent'], ['M', 'Missing punch'], ['L', 'Leave'], ['H', 'Holiday'], ['W', 'Weekly off'], ['D', 'Manual deduction'], ['•', 'In progress'], ['-', 'Not applicable']]);
     return { filename: `${name}.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(await wb.xlsx.writeBuffer()) };

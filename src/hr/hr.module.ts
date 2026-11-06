@@ -4,7 +4,7 @@ import { Model, Types } from 'mongoose';
 import { ProvisioningRegistry } from '../common/provisioning.registry';
 import {
   AttendanceDeduction, AttendanceDeductionSchema, AttendancePolicy, AttendancePolicySchema, AttendancePolicyAssignment, AttendancePolicyAssignmentSchema, AttendanceDevice, AttendanceDeviceSchema, AttendanceSettings, AttendanceSettingsSchema, AttendanceSite, AttendanceSiteSchema,
-  DeviceUser, DeviceUserSchema, Holiday, HolidaySchema, Punch, PunchSchema, Regularisation, RegularisationSchema, Shift, ShiftSchema, UnclaimedDevice, UnclaimedDeviceSchema,
+  DeviceUser, DeviceUserSchema, ExtraWork, ExtraWorkSchema, Holiday, HolidaySchema, Punch, PunchSchema, Regularisation, RegularisationSchema, Shift, ShiftSchema, UnclaimedDevice, UnclaimedDeviceSchema,
 } from './attendance/attendance.schemas';
 import { AdmsController } from './attendance/adms.controller';
 import { AttendanceController } from './attendance/attendance.controller';
@@ -13,6 +13,7 @@ import { WorkCalendarService } from './attendance/calendar.service';
 import { DevicesService } from './attendance/devices.service';
 import { IngestService } from './attendance/ingest.service';
 import { AttendancePolicyService } from './attendance/policy.service';
+import { ExtraWorkService } from './attendance/extra-work.service';
 import { RegularisationService } from './attendance/regularisation.service';
 import { DEFAULT_LEAVE_TYPES, LeaveService } from './leave/leave.service';
 import { LeaveController } from './leave/leave.controller';
@@ -29,6 +30,7 @@ import { LeaveBalance, LeaveBalanceSchema, LeaveRequest, LeaveRequestSchema, Lea
       { name: AttendanceSite.name, schema: AttendanceSiteSchema },
       { name: AttendanceSettings.name, schema: AttendanceSettingsSchema },
       { name: Regularisation.name, schema: RegularisationSchema },
+      { name: ExtraWork.name, schema: ExtraWorkSchema },
       { name: AttendanceDeduction.name, schema: AttendanceDeductionSchema },
       { name: AttendancePolicy.name, schema: AttendancePolicySchema },
       { name: AttendancePolicyAssignment.name, schema: AttendancePolicyAssignmentSchema },
@@ -39,7 +41,7 @@ import { LeaveBalance, LeaveBalanceSchema, LeaveRequest, LeaveRequestSchema, Lea
     ]),
   ],
   controllers: [AttendanceController, AdmsController, LeaveController],
-  providers: [WorkCalendarService, AttendanceService, AttendancePolicyService, IngestService, RegularisationService, DevicesService, LeaveService],
+  providers: [WorkCalendarService, AttendanceService, AttendancePolicyService, IngestService, RegularisationService, ExtraWorkService, DevicesService, LeaveService],
   exports: [WorkCalendarService, AttendanceService, MongooseModule],
 })
 export class HrModule implements OnModuleInit {
