@@ -78,10 +78,35 @@ export class CatalogService {
     if (!(await this.groups.exists({ _id: oid(dto.groupId), enterpriseId: oid(eid) }))) throw new BadRequestException('Unknown group');
     return this.categories.create({ ...dto, groupId: oid(dto.groupId), enterpriseId: oid(eid) });
   }
-  async updateCategory(eid: string, id: string, dto: { name: string; code?: string }) {
-    const c = await this.categories.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, dto, { new: true });
-    if (!c) throw new NotFoundException();
-    return c;
+  async updateCategory(eid: string, actor: AuthUser, id: string, dto: { name: string; code?: string; groupId?: string }) {
+    const cur = await this.categories.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!cur) throw new NotFoundException();
+    const { groupId, ...rest } = dto;
+    const moving = !!groupId && String(cur.groupId) !== groupId;
+    if (moving && !(await this.groups.exists({ _id: oid(groupId!), enterpriseId: oid(eid) }))) throw new BadRequestException('Unknown group');
+    try {
+      const c = await this.categories.findOneAndUpdate({ _id: cur._id }, { ...rest, ...(moving ? { groupId: oid(groupId!) } : {}) }, { new: true });
+      if (moving) {
+        // the items carry their group too: keep them with their category
+        const r = await this.items.updateMany({ enterpriseId: oid(eid), categoryId: cur._id }, { groupId: oid(groupId!) });
+        this.audit.record(actor, 'inventory.category_moved', 'category', cur._id, { toGroup: groupId, items: r.modifiedCount });
+      }
+      return c;
+    } catch (e: any) {
+      if (e.code === 11000) throw new ConflictException('That group already has a category with this name');
+      throw e;
+    }
+  }
+  /** Re-files items under another category. Only the classification changes: stock, costs and ledger point at the item. */
+  async moveItems(eid: string, actor: AuthUser, itemIds: string[], categoryId: string) {
+    const cat = await this.categories.findOne({ _id: oid(categoryId), enterpriseId: oid(eid) });
+    if (!cat) throw new BadRequestException('Unknown category');
+    const ids = [...new Set(itemIds)].map(oid);
+    const found = await this.items.countDocuments({ enterpriseId: oid(eid), _id: { $in: ids } });
+    if (found !== ids.length) throw new BadRequestException('Some items were not found');
+    const r = await this.items.updateMany({ enterpriseId: oid(eid), _id: { $in: ids } }, { groupId: cat.groupId, categoryId: cat._id });
+    this.audit.record(actor, 'inventory.items_moved', 'category', cat._id, { count: ids.length });
+    return { moved: r.modifiedCount };
   }
   async deleteCategory(eid: string, id: string) {
     if (await this.items.exists({ enterpriseId: oid(eid), categoryId: oid(id) })) throw new BadRequestException('This category still has items');

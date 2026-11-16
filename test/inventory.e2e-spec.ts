@@ -275,6 +275,30 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(o.history.map((x: any) => x.action)).toEqual(['created', 'approved', 'received', 'line_closed', 'received', 'line_closed']);
   });
 
+  it('items and categories can be re-filed under another category/group without touching stock', async () => {
+    const { adminToken } = await h.createEnterprise('Refile Co', ['inventory'], 'admin@refile.test');
+    const a = h.api(adminToken);
+    const g1 = (await a.post('/inventory/groups', { name: 'Hardware' }).expect(201)).body;
+    const g2 = (await a.post('/inventory/groups', { name: 'Fittings' }).expect(201)).body;
+    const c1 = (await a.post('/inventory/categories', { groupId: g1.id, name: 'Hinges' }).expect(201)).body;
+    const c2 = (await a.post('/inventory/categories', { groupId: g2.id, name: 'Channels' }).expect(201)).body;
+    const i1 = (await a.post('/inventory/items', { categoryId: c1.id, name: 'Hinge A', unit: 'pcs', openingQty: 10, openingUnitCost: 50 }).expect(201)).body;
+    const i2 = (await a.post('/inventory/items', { categoryId: c1.id, name: 'Hinge B', unit: 'pcs', openingQty: 4, openingUnitCost: 70 }).expect(201)).body;
+    const row = async (id: string) => (await a.get('/inventory/stock').expect(200)).body.items.find((x: any) => x.itemId === id || x.id === id);
+    const before = await row(i1.id);
+
+    await a.post('/inventory/items/move', { itemIds: [i1.id, i2.id], categoryId: c2.id }).expect(201).expect((r) => expect(r.body.moved).toBe(2));
+    const after = await row(i1.id);
+    expect(after).toMatchObject({ category: 'Channels', group: 'Fittings', qty: before.qty });
+    expect(after.value ?? after.totalValue).toEqual(before.value ?? before.totalValue);
+    await a.post('/inventory/items/move', { itemIds: [i1.id], categoryId: '6adee5219878bf6c3fbe0aff' }).expect(400);
+
+    // a whole category moves with its items
+    await a.put(`/inventory/categories/${c2.id}`, { name: 'Channels', groupId: g1.id }).expect(200);
+    expect(await row(i2.id)).toMatchObject({ category: 'Channels', group: 'Hardware', qty: 4 });
+    await a.put(`/inventory/categories/${c1.id}`, { name: 'Channels', groupId: g1.id }).expect(409); // same name in the same group
+  });
+
   it('catalog import: preview first, all rows or none, the store must match, an item is registered once', async () => {
     const { adminToken } = await h.createEnterprise('Once Co', ['inventory'], 'admin@once.test');
     const a = h.api(adminToken);

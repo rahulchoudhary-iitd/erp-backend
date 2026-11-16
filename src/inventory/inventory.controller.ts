@@ -7,7 +7,7 @@ import { LedgerService } from './ledger.service';
 import { PlantsService } from './plants.service';
 import { CatalogService } from './catalog.service';
 import {
-  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto,
+  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, UpdateCategoryDto, MoveItemsDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto,
 } from './inventory.dto';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
@@ -106,8 +106,8 @@ export class InventoryController {
     return this.catalog.createCategory(eid, b);
   }
   @Put('categories/:id') @Perm('inventory.catalog')
-  categoryUpdate(@Eid() eid: string, @Param('id') id: string, @Body() b: NameCodeDto) {
-    return this.catalog.updateCategory(eid, id, b);
+  categoryUpdate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: UpdateCategoryDto) {
+    return this.catalog.updateCategory(eid, u, id, b);
   }
   @Delete('categories/:id') @Perm('inventory.catalog')
   categoryDelete(@Eid() eid: string, @Param('id') id: string) {
@@ -117,6 +117,11 @@ export class InventoryController {
   @Post('items') @Perm('inventory.catalog')
   itemCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: ItemDto) {
     return this.catalog.createItem(eid, u, b);
+  }
+  /** Re-files items under another category (and its group); quantities, costs and transactions are untouched. */
+  @Post('items/move') @Perm('inventory.catalog')
+  itemsMove(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: MoveItemsDto) {
+    return this.catalog.moveItems(eid, u, b.itemIds, b.categoryId);
   }
   @Patch('items/:id') @Perm('inventory.catalog')
   itemUpdate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: UpdateItemDto) {

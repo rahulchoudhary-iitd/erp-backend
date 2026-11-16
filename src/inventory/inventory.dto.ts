@@ -11,6 +11,14 @@ export class NameCodeDto {
 export class CategoryDto extends NameCodeDto {
   @IsMongoId() groupId: string;
 }
+export class UpdateCategoryDto extends NameCodeDto {
+  /** moves the category, with all its items, to another group */
+  @IsOptional() @IsMongoId() groupId?: string;
+}
+export class MoveItemsDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @IsMongoId({ each: true }) itemIds: string[];
+  @IsMongoId() categoryId: string;
+}
 
 export class OpeningDto {
   @IsMongoId() locationId: string;
