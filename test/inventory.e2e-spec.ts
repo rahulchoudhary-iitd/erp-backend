@@ -8,7 +8,7 @@ describe('projects, inventory and procurement (e2e)', () => {
   afterAll(async () => h.close());
 
   it('material flows end-to-end with weighted-average costing', async () => {
-    const { adminToken, adminId } = await h.createEnterprise('Woodworks', ['inventory', 'procurement'], 'admin@wood.test');
+    const { adminToken, adminId } = await h.createEnterprise('Woodworks', ['inventory', 'procurement', 'costing'], 'admin@wood.test');
     const a = h.api(adminToken);
 
     // catalog
@@ -110,6 +110,14 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(d.materialCost).toBeCloseTo(16000 - 3 * (16000 / 15), 2);
     stock = (await a.get('/inventory/stock').expect(200)).body;
     expect(stock.items.find((i: any) => i.name === 'Plywood 18mm').qty).toBe(3);
+
+    // project cost report lists every inventory item per deliverable, and rolls the same item up across the project
+    const pc = (await a.get(`/reports/projects/${projectId}/cost`).expect(200)).body;
+    const row = pc.deliverables.find((x: any) => x.id === dlId);
+    expect(row.materials).toHaveLength(1);
+    expect(row.materials[0]).toMatchObject({ name: 'Plywood 18mm', unit: 'sheet', category: 'Boards', issuedQty: 15, returnedQty: 3 });
+    expect(row.materials[0].netValue).toBeCloseTo(16000 - 3 * (16000 / 15), 2);
+    expect(pc.items[0]).toMatchObject({ name: 'Plywood 18mm', netQty: 12, usedIn: [row.name] });
 
     // wastage on the deliverable: recorded, not a stock movement
     const w = (await a.post('/inventory/adjustments', { itemId: item.id, kind: 'wastage', qty: 1, reason: 'cut error', deliverableId: dlId }).expect(201)).body;

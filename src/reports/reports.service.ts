@@ -1,11 +1,11 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import ExcelJS from 'exceljs';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { oid } from '../common/db/objectid';
 import { toCsv } from '../common/utils/csv';
 import { r2, r4 } from '../common/utils/num';
-import { InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation } from '../inventory/inventory.schemas';
+import { InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation } from '../inventory/inventory.schemas';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { AuthUser } from '../common/decorators';
 import { ExecCostEntry } from '../execution/execution.schemas';
@@ -44,35 +44,53 @@ export class ReportsService {
     @InjectModel(StockBalance.name) private readonly balances: Model<StockBalance>,
     @InjectModel(InventoryItem.name) private readonly items: Model<InventoryItem>,
     @InjectModel(InventoryGroup.name) private readonly groups: Model<InventoryGroup>,
+    @InjectModel(InventoryCategory.name) private readonly categoriesModel: Model<InventoryCategory>,
     @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
   ) {}
+
+  /**
+   * Every inventory item issued to / returned from / wasted on each deliverable (key = deliverable id), plus, with `siteProjectId`,
+   * material consumed straight on the project and not tied to a deliverable (key = 'site').
+   */
+  private async materialsOf(eid: string, deliverableIds: Types.ObjectId[], siteProjectId?: Types.ObjectId) {
+    const types = { $in: ['issue', 'consume', 'return_in'] };
+    const scopes: any[] = [{ deliverableId: { $in: deliverableIds } }];
+    if (siteProjectId) scopes.push({ projectId: siteProjectId, deliverableId: null });
+    const [rows, waste] = await Promise.all([
+      this.ledger.aggregate([
+        { $match: { enterpriseId: oid(eid), type: types, $or: scopes } },
+        { $group: { _id: { d: { $ifNull: ['$deliverableId', 'site'] }, item: '$itemId', type: '$type' }, qty: { $sum: { $abs: '$qtyDelta' } }, value: { $sum: { $multiply: [{ $abs: '$qtyDelta' }, '$unitCost'] } } } },
+      ]),
+      this.adjustments.aggregate([{ $match: { enterpriseId: oid(eid), deliverableId: { $in: deliverableIds }, kind: 'wastage', status: 'approved' } }, { $group: { _id: { d: '$deliverableId', item: '$itemId' }, qty: { $sum: '$qty' }, value: { $sum: { $abs: '$valueImpact' } } } }]),
+    ]);
+    const items = new Map((await this.items.find({ _id: { $in: [...new Set([...rows.map((r) => String(r._id.item)), ...waste.map((w) => String(w._id.item))])].map(oid) } }).select('name unit sku groupId categoryId').lean()).map((i: any) => [String(i._id), i]));
+    const cats = new Map((await this.categoriesModel.find({ _id: { $in: [...items.values()].map((i: any) => i.categoryId) } }).select('name').lean()).map((c: any) => [String(c._id), c.name]));
+    const by = new Map<string, any>();
+    const row = (d: string, k: string) => {
+      const key = `${d}|${k}`;
+      if (!by.has(key)) { const i: any = items.get(k); by.set(key, { d, itemId: k, name: i?.name, unit: i?.unit, sku: i?.sku, category: cats.get(String(i?.categoryId)) ?? null, issuedQty: 0, issuedValue: 0, returnedQty: 0, returnedValue: 0, wastedQty: 0, wastedValue: 0 }); }
+      return by.get(key);
+    };
+    for (const r of rows) {
+      const cur = row(String(r._id.d), String(r._id.item));
+      if (r._id.type === 'return_in') { cur.returnedQty += r.qty; cur.returnedValue += r.value; } else { cur.issuedQty += r.qty; cur.issuedValue += r.value; }
+    }
+    for (const w of waste) { const cur = row(String(w._id.d), String(w._id.item)); cur.wastedQty += w.qty; cur.wastedValue += w.value; }
+    const out = new Map<string, any[]>();
+    for (const { d, ...m } of by.values()) {
+      const line = { ...m, netQty: r4(m.issuedQty - m.returnedQty), netValue: r2(m.issuedValue - m.returnedValue), issuedQty: r4(m.issuedQty), returnedQty: r4(m.returnedQty), wastedQty: r4(m.wastedQty), issuedValue: r2(m.issuedValue), returnedValue: r2(m.returnedValue), wastedValue: r2(m.wastedValue), wastePct: m.issuedQty ? r2((m.wastedQty / m.issuedQty) * 100) : 0 };
+      out.set(d, [...(out.get(d) ?? []), line]);
+    }
+    for (const list of out.values()) list.sort((a, b) => b.netValue - a.netValue);
+    return out;
+  }
 
   /** Net material per item for a deliverable: issued, returned, wasted and the resulting cost. */
   async deliverableCost(eid: string, actor: AuthUser, id: string) {
     const d = await this.deliverables.findOne({ _id: oid(id), enterpriseId: oid(eid) }).lean();
     if (!d) throw new NotFoundException('Deliverable not found');
     if (!canViewLine(actor, (d.kind ?? 'studio') as LineKey)) throw new ForbiddenException(`You cannot see ${lineLabel(d.kind ?? 'studio').toLowerCase()} costs`);
-    const rows = await this.ledger.aggregate([
-      { $match: { enterpriseId: oid(eid), deliverableId: d._id, type: { $in: ['issue', 'consume', 'return_in'] } } },
-      { $group: { _id: { item: '$itemId', type: '$type' }, qty: { $sum: { $abs: '$qtyDelta' } }, value: { $sum: { $multiply: [{ $abs: '$qtyDelta' }, '$unitCost'] } } } },
-    ]);
-    const waste = await this.adjustments.aggregate([{ $match: { enterpriseId: oid(eid), deliverableId: d._id, kind: 'wastage', status: 'approved' } }, { $group: { _id: '$itemId', qty: { $sum: '$qty' }, value: { $sum: { $abs: '$valueImpact' } } } }]);
-    const items = new Map((await this.items.find({ _id: { $in: [...new Set([...rows.map((r) => r._id.item), ...waste.map((w) => w._id)])] } }).select('name unit').lean()).map((i) => [String(i._id), i]));
-    const by = new Map<string, any>();
-    for (const r of rows) {
-      const k = String(r._id.item);
-      const cur = by.get(k) ?? { itemId: k, name: items.get(k)?.name, unit: items.get(k)?.unit, issuedQty: 0, issuedValue: 0, returnedQty: 0, returnedValue: 0, wastedQty: 0, wastedValue: 0 };
-      if (r._id.type === 'return_in') { cur.returnedQty += r.qty; cur.returnedValue += r.value; }
-      else { cur.issuedQty += r.qty; cur.issuedValue += r.value; }
-      by.set(k, cur);
-    }
-    for (const w of waste) {
-      const k = String(w._id);
-      const cur = by.get(k) ?? { itemId: k, name: items.get(k)?.name, unit: items.get(k)?.unit, issuedQty: 0, issuedValue: 0, returnedQty: 0, returnedValue: 0, wastedQty: 0, wastedValue: 0 };
-      cur.wastedQty += w.qty; cur.wastedValue += w.value;
-      by.set(k, cur);
-    }
-    const materials = [...by.values()].map((m) => ({ ...m, netQty: r4(m.issuedQty - m.returnedQty), netValue: r2(m.issuedValue - m.returnedValue), issuedQty: r4(m.issuedQty), returnedQty: r4(m.returnedQty), wastedQty: r4(m.wastedQty), issuedValue: r2(m.issuedValue), returnedValue: r2(m.returnedValue), wastedValue: r2(m.wastedValue), wastePct: m.issuedQty ? r2((m.wastedQty / m.issuedQty) * 100) : 0 })).sort((a, b) => b.netValue - a.netValue);
+    const materials = (await this.materialsOf(eid, [d._id])).get(String(d._id)) ?? [];
     const stages = await this.labour.aggregate([{ $match: { enterpriseId: oid(eid), deliverableId: d._id } }, { $group: { _id: '$stage', hours: { $sum: { $ifNull: ['$hours', 0] } }, cost: { $sum: '$cost' } } }, { $sort: { cost: -1 } }]);
     return {
       deliverable: { id: String(d._id), name: d.name, materialCost: d.materialCost, laborCost: d.laborCost, totalCost: d.totalCost, trackedMinutes: d.trackedMinutes },
@@ -95,7 +113,21 @@ export class ReportsService {
       lines = [only as LineKey];
     }
     const ds = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true }, kind: { $in: lines } }).sort({ order: 1 }).lean();
-    const rows = ds.map((d) => ({ id: String(d._id), name: d.name, kind: d.kind ?? 'studio', status: d.status, materialCost: r2(d.materialCost), laborCost: r2(d.laborCost), totalCost: r2(d.totalCost), minutes: d.trackedMinutes }));
+    const mats = await this.materialsOf(eid, ds.map((d) => d._id), lines.includes('furniture') ? p._id : undefined);
+    const rows = ds.map((d) => ({ id: String(d._id), name: d.name, kind: d.kind ?? 'studio', status: d.status, dueDate: d.dueDate ?? null, materialCost: r2(d.materialCost), laborCost: r2(d.laborCost), totalCost: r2(d.totalCost), minutes: d.trackedMinutes, materials: mats.get(String(d._id)) ?? [] }));
+    const siteMaterials = mats.get('site') ?? [];
+    // the same item across deliverables (and on site), so purchasing can see what the project really consumes
+    const rollup = new Map<string, any>();
+    for (const [where, list] of [...rows.map((r) => [r.name, r.materials] as const), ['On site', siteMaterials] as const]) {
+      for (const m of list as any[]) {
+        const cur = rollup.get(m.itemId) ?? { itemId: m.itemId, name: m.name, unit: m.unit, sku: m.sku, category: m.category, issuedQty: 0, returnedQty: 0, wastedQty: 0, netQty: 0, netValue: 0, wastedValue: 0, usedIn: [] as string[] };
+        cur.issuedQty = r4(cur.issuedQty + m.issuedQty); cur.returnedQty = r4(cur.returnedQty + m.returnedQty); cur.wastedQty = r4(cur.wastedQty + m.wastedQty);
+        cur.netQty = r4(cur.netQty + m.netQty); cur.netValue = r2(cur.netValue + m.netValue); cur.wastedValue = r2(cur.wastedValue + m.wastedValue);
+        cur.usedIn.push(where);
+        rollup.set(m.itemId, cur);
+      }
+    }
+    const items = [...rollup.values()].sort((a, b) => b.netValue - a.netValue);
     const exec = lines.includes('execution')
       ? await this.execCost.aggregate([{ $match: { enterpriseId: oid(eid), projectId: p._id } }, { $group: { _id: { $cond: [{ $eq: ['$category', 'material'] }, 'material', 'other'] }, amount: { $sum: '$amount' } } }])
       : [];
@@ -120,6 +152,8 @@ export class ReportsService {
       project: { id: String(p._id), name: p.name, code: p.code, budget },
       lines: byLine,
       deliverables: rows,
+      siteMaterials,
+      items,
       totals: { materialCost: total('materialCost'), laborCost: total('laborCost'), directMaterialCost: total('directMaterialCost'), totalCost },
       budgetUsedPct: budget ? r2((totalCost / budget) * 100) : null,
     };
