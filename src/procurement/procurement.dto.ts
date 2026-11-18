@@ -111,4 +111,7 @@ export class ProcQuery extends PageQuery {
   @IsOptional() @IsString() includeInactive?: string;
   @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsMongoId() storeId?: string;
+  /** created on or after / before (inclusive), yyyy-mm-dd */
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) from?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) to?: string;
 }

@@ -76,6 +76,13 @@ describe('projects, inventory and procurement (e2e)', () => {
     await a.put(`/procurement/orders/${poId}/charges`, { charges: [{ type: 'delivery', amount: 100 }], reason: 'x' }).expect(400); // 180 already in stock cost
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 3 }] }).expect(400); // only 2 due
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 2 }] }).expect(201);
+    const find = async (qs: string) => (await a.get(`/procurement/orders?${qs}`).expect(200)).body.items.map((x: any) => x.id);
+    expect(await find('q=timber')).toEqual([poId]); // vendor
+    expect(await find(`q=${po.poNumber}`)).toEqual([poId]); // number
+    expect(await find('q=plywood')).toEqual([poId]); // item
+    expect(await find('q=nothing-like-this')).toEqual([]);
+    expect(await find('from=2999-01-01')).toEqual([]);
+    expect(await find('from=2000-01-01&to=2999-01-01')).toEqual([poId]);
     const poFull = (await a.get(`/procurement/orders/${poId}`).expect(200)).body as any;
     expect(poFull.status).toBe('fully_received');
     expect(poFull.history.map((h: any) => h.action)).toEqual(['created', 'charges_changed', 'approved', 'received', 'received']);

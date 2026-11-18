@@ -399,13 +399,16 @@ export class ProcurementService {
     });
   }
 
-  async listPos(eid: string, actor: AuthUser, q: { status?: string; vendorId?: string; open?: boolean; plantId?: string; storeId?: string; page?: number; limit?: number }) {
+  async listPos(eid: string, actor: AuthUser, q: { q?: string; from?: string; to?: string; status?: string; vendorId?: string; open?: boolean; plantId?: string; storeId?: string; page?: number; limit?: number }) {
     const filter: any = { enterpriseId: oid(eid), ...(await this.visibility(eid, actor, 'po')) };
     if (q.plantId) filter.plantId = oid(q.plantId);
     if (q.storeId) filter.deliverToLocationId = oid(q.storeId);
     if (q.status) filter.status = q.status;
     if (q.vendorId) filter.vendorId = oid(q.vendorId);
     if (q.open) filter.status = { $in: ['approved', 'partially_received'] };
+    // search: the order number, the vendor or any item on it
+    if (q.q?.trim()) { const re = new RegExp(escapeRegex(q.q.trim()), 'i'); filter.$and = [{ $or: [{ poNumber: re }, { 'vendorSnapshot.name': re }, { 'lines.itemName': re }, { notes: re }] }]; }
+    if (q.from || q.to) filter.createdAt = { ...(q.from ? { $gte: new Date(`${q.from}T00:00:00+05:30`) } : {}), ...(q.to ? { $lt: new Date(new Date(`${q.to}T00:00:00+05:30`).getTime() + 86_400_000) } : {}) };
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
     const [items, total] = await Promise.all([this.pos.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.pos.countDocuments(filter)]);
