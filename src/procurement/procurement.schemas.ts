@@ -110,11 +110,25 @@ export class PoLine {
   @Prop() closedReason?: string;
   @Prop({ type: Types.ObjectId }) closedBy?: Types.ObjectId;
   @Prop() closedAt?: Date;
+  /** this line's share of the order's flat charges booked into stock cost so far (on top of qty x unitPrice) */
+  @Prop({ default: 0 }) chargeBooked: number;
   @Prop({ default: 'pending' }) status: string;
   @Prop({ type: Types.ObjectId }) originRequestId?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) originLineId?: Types.ObjectId;
 }
 const PoLineSchema = SchemaFactory.createForClass(PoLine);
+
+export const CHARGE_TYPES = ['delivery', 'insurance', 'loading', 'other'] as const;
+
+/** A flat charge on a purchase order (delivery, insurance...): spread over the lines by value into the received cost. */
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
+export class PoCharge {
+  _id: Types.ObjectId;
+  @Prop({ type: String, enum: CHARGE_TYPES, required: true }) type: (typeof CHARGE_TYPES)[number];
+  @Prop({ required: true, min: 0 }) amount: number;
+  @Prop() note?: string;
+}
+const PoChargeSchema = SchemaFactory.createForClass(PoCharge);
 
 @Schema({ collection: 'purchase_orders', ...baseOptions })
 export class PurchaseOrder {
@@ -132,7 +146,13 @@ export class PurchaseOrder {
   @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop() expectedDate?: string;
   @Prop() notes?: string;
+  /** goods + flat charges (prices are GST-inclusive; GST is not tracked separately) */
   @Prop({ required: true }) totalAmount: number;
+  @Prop({ default: 0 }) goodsTotal: number;
+  @Prop({ type: [PoChargeSchema], default: [] }) charges: PoCharge[];
+  @Prop({ default: 0 }) chargesTotal: number;
+  /** how much of chargesTotal has gone into stock cost through receipts */
+  @Prop({ default: 0 }) chargesBooked: number;
   @Prop({ type: [PoLineSchema], default: [] }) lines: PoLine[];
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) approvedBy?: Types.ObjectId;

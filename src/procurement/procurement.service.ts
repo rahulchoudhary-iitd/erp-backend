@@ -39,6 +39,13 @@ export function poStatus(lines: Array<{ qty: number; receivedQty: number; closed
   return lines.some((l) => (l.closedQty ?? 0) > 0) ? 'closed' : 'fully_received';
 }
 
+/** Charges still to go into stock cost, per unit received of a line: remaining charges spread by what is still due, valued at price. */
+export function chargePerUnit(po: { chargesTotal?: number; chargesBooked?: number; lines: Array<{ qty: number; receivedQty: number; closedQty?: number; unitPrice: number }> }, unitPrice: number): number {
+  const left = (po.chargesTotal ?? 0) - (po.chargesBooked ?? 0);
+  const dueValue = po.lines.reduce((a, l) => a + Math.max(0, poLineDue(l)) * l.unitPrice, 0);
+  return left > 1e-9 && dueValue > 1e-9 ? (left * unitPrice) / dueValue : 0;
+}
+
 export function prHeaderStatus(lineStatuses: string[]): string {
   if (lineStatuses.every((s) => s === 'cancelled')) return 'cancelled';
   if (lineStatuses.every((s) => s === 'fully_received' || s === 'cancelled')) return 'closed';
@@ -333,7 +340,7 @@ export class ProcurementService {
 
   // ---------------------------------------------------------------- purchase orders
 
-  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; expectedDate?: string; notes?: string }) {
+  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; expectedDate?: string; notes?: string; charges?: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }> }) {
     const vendor = await this.vendors.findOne({ _id: oid(dto.vendorId), enterpriseId: oid(eid) }).lean();
     if (!vendor) throw new NotFoundException('Vendor not found');
     const ent = await this.enterprises.findById(oid(eid)).lean();
@@ -357,7 +364,10 @@ export class ProcurementService {
       const targetLoc = stores[0] ? await this.plants.storeOrFail(eid, stores[0], false) : await this.plants.defaultStoreFor(eid, lines[0].pr.plantId);
       const target = targetLoc._id;
       for (const pr of new Set(lines.map((x) => x.pr))) await this.buyer(eid, actor, 'procurement.order', (pr as any).plantId, 'order for this plant');
-      const total = r2(lines.reduce((s, x) => s + x.q.allocation.qty * x.q.unitPrice, 0));
+      const goods = r2(lines.reduce((s, x) => s + x.q.allocation.qty * x.q.unitPrice, 0));
+      const charges = (dto.charges ?? []).map((c) => ({ type: c.type, amount: r2(c.amount), note: c.note?.trim() || undefined }));
+      const chargesTotal = r2(charges.reduce((a, c) => a + c.amount, 0));
+      const total = r2(goods + chargesTotal);
       const number = await this.counters.next(oid(eid), 'PURCHASE_ORDER', session);
       const prefix = ent.settings?.poPrefix || 'PO';
       // furniture rule: every purchase order waits for an approver
@@ -366,9 +376,9 @@ export class ProcurementService {
           enterpriseId: oid(eid), number, poNumber: `${prefix}-${String(number).padStart(5, '0')}`, vendorId: vendor._id,
           vendorSnapshot: { name: vendor.name, gstNumber: vendor.gstNumber, address: vendor.address, contactName: vendor.contactName, contactPhone: vendor.contactPhone, contactEmail: vendor.contactEmail, bankAccountName: vendor.bankAccountName, bankAccountNumber: vendor.bankAccountNumber, bankIfsc: vendor.bankIfsc, paymentTerms: vendor.paymentTerms },
           enterpriseSnapshot: { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, country: ent.country, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone },
-          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total,
+          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total, goodsTotal: goods, charges, chargesTotal, chargesBooked: 0,
           createdBy: oid(actor.sub),
-          history: [historyEntry(actor, 'created', `Created ${prefix}-${String(number).padStart(5, '0')} for ${vendor.name} (${lines.length} line${lines.length === 1 ? '' : 's'}, total ${total})`, dto.notes, { vendor: vendor.name, total, expectedDate: dto.expectedDate })],
+          history: [historyEntry(actor, 'created', `Created ${prefix}-${String(number).padStart(5, '0')} for ${vendor.name} (${lines.length} line${lines.length === 1 ? '' : 's'}, total ${total}${chargesTotal ? ` incl. ${chargesTotal} charges` : ''})`, dto.notes, { vendor: vendor.name, total, goods, chargesTotal, expectedDate: dto.expectedDate })],
           lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
         }],
         { session },
@@ -458,6 +468,28 @@ export class ProcurementService {
   }
 
   /**
+   * Flat charges (delivery, insurance...) of an order. They go into stock cost as goods arrive, so after approval they
+   * can still change (with a reason) but never below what receipts already booked.
+   */
+  async setCharges(eid: string, actor: AuthUser, id: string, input: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }>, reason?: string) {
+    const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!po) throw new NotFoundException('Purchase order not found');
+    if (!actor.permissions.has('procurement.approve')) await this.buyer(eid, actor, 'procurement.order', po.plantId, 'change charges on orders of this plant');
+    if (['cancelled', 'fully_received', 'closed'].includes(po.status)) throw new BadRequestException('Nothing more is coming on this order, so its charges can no longer change');
+    const approved = po.status !== 'pending_approval';
+    if (approved && !reason?.trim()) throw new BadRequestException('Give a reason for changing the charges of an approved order');
+    const charges = input.map((c) => ({ type: c.type, amount: r2(c.amount), note: c.note?.trim() || undefined }));
+    const total = r2(charges.reduce((a, c) => a + c.amount, 0));
+    if (total < (po.chargesBooked ?? 0) - 0.005) throw new BadRequestException(`${po.chargesBooked} of the charges is already in the cost of goods received, so they cannot go below that`);
+    const before = po.chargesTotal ?? 0;
+    po.set({ charges, chargesTotal: total, totalAmount: r2((po.goodsTotal ?? 0) + total) });
+    po.history.push(historyEntry(actor, 'charges_changed', `Flat charges ${before} → ${total} on ${po.poNumber}`, reason, { before, after: total, charges: charges.map((c) => ({ type: c.type, amount: c.amount })) }));
+    await po.save();
+    this.audit.record(actor, 'procurement.po_charges', 'purchase_order', po._id, { poNumber: po.poNumber, before, after: total });
+    return this.getPo(eid, id);
+  }
+
+  /**
    * Close what is still due on one line of an approved order while the other lines carry on. The order line keeps its
    * ordered quantity and records closedQty. On the purchase request the vendor's locked allocation shrinks to what
    * arrived; then either
@@ -522,13 +554,20 @@ export class ProcurementService {
       if (po.status === 'cancelled') throw new BadRequestException('This purchase order is cancelled');
 
       const prCache = new Map<string, any>();
+      // flat charges still to book, spread over what is still due: fixed before this delivery is applied
+      const perUnit = new Map(po.lines.map((l) => [String(l._id), chargePerUnit(po, l.unitPrice)]));
+      let booked = 0;
       for (const r of dto.lines) {
         const line = po.lines.find((l) => String(l._id) === r.lineId);
         if (!line) throw new NotFoundException('Line not found on this order');
         const remaining = poLineDue(line);
         if (r.qty > remaining + 1e-9) throw new BadRequestException(remaining > 1e-9 ? `Only ${r4(remaining)} ${line.unit} of ${line.itemName} is still due` : `Nothing more is due for ${line.itemName}`);
-        await this.engine.increase(eid, { itemId: line.itemId, locationId: po.deliverToLocationId, qty: r.qty, type: 'purchase_receipt', refType: 'po_line', refId: line._id, userId: actor.sub, note: [po.poNumber, dto.invoiceNo, dto.note].filter(Boolean).join(' · ') }, line.unitPrice, session);
-        await this.movements.create([{ enterpriseId: oid(eid), type: 'receipt', itemId: line.itemId, qty: r.qty, unitCost: line.unitPrice, toLocationId: po.deliverToLocationId, sourceType: 'purchase_order', sourceId: po._id, requestId: line.originRequestId, lineId: line.originLineId, status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date(), dispatchedAt: new Date(), note: po.poNumber }], { session });
+        const extra = r4(perUnit.get(String(line._id)) ?? 0);
+        const landed = r4(line.unitPrice + extra);
+        booked += r2(r.qty * extra);
+        line.chargeBooked = r2((line.chargeBooked ?? 0) + r.qty * extra);
+        await this.engine.increase(eid, { itemId: line.itemId, locationId: po.deliverToLocationId, qty: r.qty, type: 'purchase_receipt', refType: 'po_line', refId: line._id, userId: actor.sub, note: [po.poNumber, dto.invoiceNo, dto.note].filter(Boolean).join(' · ') }, landed, session);
+        await this.movements.create([{ enterpriseId: oid(eid), type: 'receipt', itemId: line.itemId, qty: r.qty, unitCost: landed, toLocationId: po.deliverToLocationId, sourceType: 'purchase_order', sourceId: po._id, requestId: line.originRequestId, lineId: line.originLineId, status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date(), dispatchedAt: new Date(), note: po.poNumber }], { session });
         line.receivedQty = r4(line.receivedQty + r.qty);
         line.status = poLineDue(line) <= 1e-9 ? 'fully_received' : 'partially_received';
 
@@ -540,6 +579,7 @@ export class ProcurementService {
           await this.requestsSvc.onPurchaseReceived(eid, line.originRequestId, line.originLineId, r.qty, actor, session);
         }
       }
+      po.chargesBooked = Math.min(po.chargesTotal ?? 0, r2((po.chargesBooked ?? 0) + booked));
       po.status = poStatus(po.lines);
       const got = dto.lines.map((r) => { const l = po.lines.find((x) => String(x._id) === r.lineId)!; return { item: l.itemName, qty: r.qty, unit: l.unit, value: r2(r.qty * l.unitPrice) }; });
       po.history.push(historyEntry(actor, 'received', `Received ${got.map((g) => `${g.qty} ${g.unit} ${g.item}`).join(', ')} into ${po.deliverToName ?? 'the store'}`, dto.note, { invoiceNo: dto.invoiceNo, lines: got, value: r2(got.reduce((a, g) => a + g.value, 0)) }));

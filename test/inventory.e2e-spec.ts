@@ -62,27 +62,31 @@ describe('projects, inventory and procurement (e2e)', () => {
     await a.post(`/procurement/requests/${prId}/lines/${prLineId}/quotes/${quote._id ?? quote.id}/allocate`, { qty: 5 }).expect(201);
     const allocs = (await a.get('/procurement/allocations').expect(200)).body;
     expect(allocs).toHaveLength(1);
-    const po = (await a.post('/procurement/orders', { vendorId: vendor.id ?? vendor._id, allocations: [{ prId, lineId: prLineId, quoteId: quote._id ?? quote.id }] }).expect(201)).body;
+    const po = (await a.post('/procurement/orders', { vendorId: vendor.id ?? vendor._id, allocations: [{ prId, lineId: prLineId, quoteId: quote._id ?? quote.id }], charges: [{ type: 'delivery', amount: 200 }] }).expect(201)).body;
     expect(po.status).toBe('pending_approval'); // always, whatever the amount
-    expect(po.totalAmount).toBe(6000);
+    expect(po).toMatchObject({ totalAmount: 6200, goodsTotal: 6000, chargesTotal: 200 });
     const poId = po._id ?? po.id;
     const poLineId = po.lines[0]._id ?? po.lines[0].id;
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 5 }] }).expect(400); // not approved
+    // insurance added before approval; delivery + insurance = 300 -> 60 per unit on 5 units
+    await a.put(`/procurement/orders/${poId}/charges`, { charges: [{ type: 'delivery', amount: 200 }, { type: 'insurance', amount: 100, note: 'transit' }] }).expect(200);
     await a.post(`/procurement/orders/${poId}/approve`).expect(201);
+    await a.put(`/procurement/orders/${poId}/charges`, { charges: [{ type: 'delivery', amount: 300 }] }).expect(400); // approved: needs a reason
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 3 }], invoiceNo: 'TT-1' }).expect(201);
+    await a.put(`/procurement/orders/${poId}/charges`, { charges: [{ type: 'delivery', amount: 100 }], reason: 'x' }).expect(400); // 180 already in stock cost
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 3 }] }).expect(400); // only 2 due
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 2 }] }).expect(201);
     const poFull = (await a.get(`/procurement/orders/${poId}`).expect(200)).body as any;
     expect(poFull.status).toBe('fully_received');
-    expect(poFull.history.map((h: any) => h.action)).toEqual(['created', 'approved', 'received', 'received']);
-    expect(poFull).toMatchObject({ createdByName: expect.any(String), approvedByName: expect.any(String) });
-    expect(poFull.history[2].data).toMatchObject({ invoiceNo: 'TT-1' });
+    expect(poFull.history.map((h: any) => h.action)).toEqual(['created', 'charges_changed', 'approved', 'received', 'received']);
+    expect(poFull).toMatchObject({ createdByName: expect.any(String), approvedByName: expect.any(String), totalAmount: 6300, chargesTotal: 300, chargesBooked: 300 });
+    expect(poFull.history[3].data).toMatchObject({ invoiceNo: 'TT-1' });
     const prFull = (await a.get(`/procurement/requests/${prId}`).expect(200)).body as any;
     expect(prFull.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(['created', 'quoted', 'approved', 'ordered']));
     expect(prFull.lines[0].quotes[0].allocation).toMatchObject({ approvedByName: expect.any(String), poNumber: poFull.poNumber });
     stock = (await a.get('/inventory/stock').expect(200)).body;
     const ply = stock.items.find((i: any) => i.name === 'Plywood 18mm');
-    expect(ply).toMatchObject({ qty: 5, avgCost: 1200 });
+    expect(ply).toMatchObject({ qty: 5, avgCost: 1260 }); // 1200 + 300 / 5 of charges
 
     // two storekeepers racing for the same stock: exactly one may win
     const race = await Promise.all([
@@ -93,7 +97,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(race.map((r) => r.status).sort()).toEqual([201, 400]);
     await a.post(`/inventory/requests/${rid}/lines/${lineId}/provide`, { qty: 2 }).expect(201);
     d = (await a.get(`/deliverables/${dlId}`).expect(200)).body;
-    expect(d.materialCost).toBe(10000 + 5 * 1200);
+    expect(d.materialCost).toBe(10000 + 5 * 1260);
     for (const m of (await a.get('/inventory/movements/pending').expect(200)).body) await a.post(`/inventory/movements/${m.id}/receive`).expect(201);
     const full = (await a.get(`/inventory/requests/${rid}`).expect(200)).body;
     expect(full.lines[0]).toMatchObject({ status: 'fully_received', providedQty: 15, receivedQty: 15 });
@@ -107,7 +111,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     await a.post(`/inventory/returns/${retId}/dispatch`).expect(201);
     await a.post(`/inventory/returns/${retId}/receive`).expect(201);
     d = (await a.get(`/deliverables/${dlId}`).expect(200)).body;
-    expect(d.materialCost).toBeCloseTo(16000 - 3 * (16000 / 15), 2);
+    expect(d.materialCost).toBeCloseTo(16300 - 3 * (16300 / 15), 2);
     stock = (await a.get('/inventory/stock').expect(200)).body;
     expect(stock.items.find((i: any) => i.name === 'Plywood 18mm').qty).toBe(3);
 
@@ -116,13 +120,13 @@ describe('projects, inventory and procurement (e2e)', () => {
     const row = pc.deliverables.find((x: any) => x.id === dlId);
     expect(row.materials).toHaveLength(1);
     expect(row.materials[0]).toMatchObject({ name: 'Plywood 18mm', unit: 'sheet', category: 'Boards', issuedQty: 15, returnedQty: 3 });
-    expect(row.materials[0].netValue).toBeCloseTo(16000 - 3 * (16000 / 15), 2);
+    expect(row.materials[0].netValue).toBeCloseTo(16300 - 3 * (16300 / 15), 2);
     expect(pc.items[0]).toMatchObject({ name: 'Plywood 18mm', netQty: 12, usedIn: [row.name] });
 
     // wastage on the deliverable: recorded, not a stock movement
     const w = (await a.post('/inventory/adjustments', { itemId: item.id, kind: 'wastage', qty: 1, reason: 'cut error', deliverableId: dlId }).expect(201)).body;
     const wDone = (await a.post(`/inventory/adjustments/${w._id ?? w.id}/approve`).expect(201)).body;
-    expect(wDone.valueImpact).toBeCloseTo(-(16000 / 15), 1);
+    expect(wDone.valueImpact).toBeCloseTo(-(16300 / 15), 1);
     stock = (await a.get('/inventory/stock').expect(200)).body;
     expect(stock.items.find((i: any) => i.name === 'Plywood 18mm').qty).toBe(3);
 
