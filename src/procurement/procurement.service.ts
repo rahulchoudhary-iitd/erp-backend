@@ -340,7 +340,7 @@ export class ProcurementService {
 
   // ---------------------------------------------------------------- purchase orders
 
-  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; expectedDate?: string; notes?: string; charges?: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }> }) {
+  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; expectedDate?: string; notes?: string; charges?: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }>; roundOff?: number }) {
     const vendor = await this.vendors.findOne({ _id: oid(dto.vendorId), enterpriseId: oid(eid) }).lean();
     if (!vendor) throw new NotFoundException('Vendor not found');
     const ent = await this.enterprises.findById(oid(eid)).lean();
@@ -367,7 +367,8 @@ export class ProcurementService {
       const goods = r2(lines.reduce((s, x) => s + x.q.allocation.qty * x.q.unitPrice, 0));
       const charges = (dto.charges ?? []).map((c) => ({ type: c.type, amount: r2(c.amount), note: c.note?.trim() || undefined }));
       const chargesTotal = r2(charges.reduce((a, c) => a + c.amount, 0));
-      const total = r2(goods + chargesTotal);
+      const roundOff = r2(dto.roundOff ?? 0);
+      const total = r2(goods + chargesTotal + roundOff);
       const number = await this.counters.next(oid(eid), 'PURCHASE_ORDER', session);
       const prefix = ent.settings?.poPrefix || 'PO';
       // furniture rule: every purchase order waits for an approver
@@ -376,7 +377,7 @@ export class ProcurementService {
           enterpriseId: oid(eid), number, poNumber: `${prefix}-${String(number).padStart(5, '0')}`, vendorId: vendor._id,
           vendorSnapshot: { name: vendor.name, gstNumber: vendor.gstNumber, address: vendor.address, contactName: vendor.contactName, contactPhone: vendor.contactPhone, contactEmail: vendor.contactEmail, bankAccountName: vendor.bankAccountName, bankAccountNumber: vendor.bankAccountNumber, bankIfsc: vendor.bankIfsc, paymentTerms: vendor.paymentTerms },
           enterpriseSnapshot: { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, country: ent.country, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone },
-          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total, goodsTotal: goods, charges, chargesTotal, chargesBooked: 0,
+          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total, goodsTotal: goods, charges, chargesTotal, chargesBooked: 0, roundOff,
           createdBy: oid(actor.sub),
           history: [historyEntry(actor, 'created', `Created ${prefix}-${String(number).padStart(5, '0')} for ${vendor.name} (${lines.length} line${lines.length === 1 ? '' : 's'}, total ${total}${chargesTotal ? ` incl. ${chargesTotal} charges` : ''})`, dto.notes, { vendor: vendor.name, total, goods, chargesTotal, expectedDate: dto.expectedDate })],
           lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
@@ -471,7 +472,7 @@ export class ProcurementService {
    * Flat charges (delivery, insurance...) of an order. They go into stock cost as goods arrive, so after approval they
    * can still change (with a reason) but never below what receipts already booked.
    */
-  async setCharges(eid: string, actor: AuthUser, id: string, input: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }>, reason?: string) {
+  async setCharges(eid: string, actor: AuthUser, id: string, input: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }>, reason?: string, roundOffIn?: number) {
     const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!po) throw new NotFoundException('Purchase order not found');
     if (!actor.permissions.has('procurement.approve')) await this.buyer(eid, actor, 'procurement.order', po.plantId, 'change charges on orders of this plant');
@@ -482,8 +483,10 @@ export class ProcurementService {
     const total = r2(charges.reduce((a, c) => a + c.amount, 0));
     if (total < (po.chargesBooked ?? 0) - 0.005) throw new BadRequestException(`${po.chargesBooked} of the charges is already in the cost of goods received, so they cannot go below that`);
     const before = po.chargesTotal ?? 0;
-    po.set({ charges, chargesTotal: total, totalAmount: r2((po.goodsTotal ?? 0) + total) });
-    po.history.push(historyEntry(actor, 'charges_changed', `Flat charges ${before} → ${total} on ${po.poNumber}`, reason, { before, after: total, charges: charges.map((c) => ({ type: c.type, amount: c.amount })) }));
+    const roundOff = roundOffIn === undefined ? po.roundOff ?? 0 : r2(roundOffIn);
+    const roundBefore = po.roundOff ?? 0;
+    po.set({ charges, chargesTotal: total, roundOff, totalAmount: r2((po.goodsTotal ?? 0) + total + roundOff) });
+    po.history.push(historyEntry(actor, 'charges_changed', `Flat charges ${before} → ${total}${roundOff !== roundBefore ? `, round off ${roundBefore} → ${roundOff}` : ''} on ${po.poNumber}`, reason, { before, after: total, roundOff, charges: charges.map((c) => ({ type: c.type, amount: c.amount })) }));
     await po.save();
     this.audit.record(actor, 'procurement.po_charges', 'purchase_order', po._id, { poNumber: po.poNumber, before, after: total });
     return this.getPo(eid, id);

@@ -69,7 +69,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     const poLineId = po.lines[0]._id ?? po.lines[0].id;
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 5 }] }).expect(400); // not approved
     // insurance added before approval; delivery + insurance = 300 -> 60 per unit on 5 units
-    await a.put(`/procurement/orders/${poId}/charges`, { charges: [{ type: 'delivery', amount: 200 }, { type: 'insurance', amount: 100, note: 'transit' }] }).expect(200);
+    await a.put(`/procurement/orders/${poId}/charges`, { charges: [{ type: 'delivery', amount: 200 }, { type: 'insurance', amount: 100, note: 'transit' }], roundOff: -0.4 }).expect(200);
     await a.post(`/procurement/orders/${poId}/approve`).expect(201);
     await a.put(`/procurement/orders/${poId}/charges`, { charges: [{ type: 'delivery', amount: 300 }] }).expect(400); // approved: needs a reason
     await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poLineId, qty: 3 }], invoiceNo: 'TT-1' }).expect(201);
@@ -79,7 +79,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     const poFull = (await a.get(`/procurement/orders/${poId}`).expect(200)).body as any;
     expect(poFull.status).toBe('fully_received');
     expect(poFull.history.map((h: any) => h.action)).toEqual(['created', 'charges_changed', 'approved', 'received', 'received']);
-    expect(poFull).toMatchObject({ createdByName: expect.any(String), approvedByName: expect.any(String), totalAmount: 6300, chargesTotal: 300, chargesBooked: 300 });
+    expect(poFull).toMatchObject({ createdByName: expect.any(String), approvedByName: expect.any(String), totalAmount: 6299.6, chargesTotal: 300, chargesBooked: 300, roundOff: -0.4 });
     expect(poFull.history[3].data).toMatchObject({ invoiceNo: 'TT-1' });
     const prFull = (await a.get(`/procurement/requests/${prId}`).expect(200)).body as any;
     expect(prFull.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(['created', 'quoted', 'approved', 'ordered']));

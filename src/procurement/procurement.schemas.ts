@@ -146,11 +146,13 @@ export class PurchaseOrder {
   @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop() expectedDate?: string;
   @Prop() notes?: string;
-  /** goods + flat charges (prices are GST-inclusive; GST is not tracked separately) */
+  /** goods + flat charges + round off (prices are GST-inclusive; GST is not tracked separately) */
   @Prop({ required: true }) totalAmount: number;
   @Prop({ default: 0 }) goodsTotal: number;
   @Prop({ type: [PoChargeSchema], default: [] }) charges: PoCharge[];
   @Prop({ default: 0 }) chargesTotal: number;
+  /** signed adjustment to a whole amount, as on the vendor's invoice; payable only, not part of stock cost */
+  @Prop({ default: 0 }) roundOff: number;
   /** how much of chargesTotal has gone into stock cost through receipts */
   @Prop({ default: 0 }) chargesBooked: number;
   @Prop({ type: [PoLineSchema], default: [] }) lines: PoLine[];

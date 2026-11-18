@@ -91,7 +91,7 @@ export class ProcurementController {
   }
   @Put('orders/:id/charges') @Perm('procurement.approve', 'procurement.order', 'procurement.purchase_manager')
   poCharges(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: SetChargesDto) {
-    return this.svc.setCharges(eid, u, id, b.charges, b.reason);
+    return this.svc.setCharges(eid, u, id, b.charges, b.reason, b.roundOff);
   }
   @Post('orders/:id/cancel') @Perm('procurement.approve', 'procurement.order', 'procurement.purchase_manager')
   poCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: CancelPoDto) {

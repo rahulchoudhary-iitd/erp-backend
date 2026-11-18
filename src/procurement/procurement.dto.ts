@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, Max, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
 import { CHARGE_TYPES } from './procurement.schemas';
 import { PageQuery } from '../common/utils/pagination';
 
@@ -67,6 +67,8 @@ export class PoChargeDto {
 }
 export class SetChargesDto {
   @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges: PoChargeDto[];
+  /** signed, e.g. -0.40; left out keeps the current one */
+  @IsOptional() @IsNumber() @Min(-99.99) @Max(99.99) roundOff?: number;
   /** required once the order is approved */
   @IsOptional() @IsString() reason?: string;
 }
@@ -76,6 +78,7 @@ export class CreatePoDto {
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) expectedDate?: string;
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges?: PoChargeDto[];
+  @IsOptional() @IsNumber() @Min(-99.99) @Max(99.99) roundOff?: number;
 }
 export class ReceiveLineDto {
   @IsMongoId() lineId: string;
