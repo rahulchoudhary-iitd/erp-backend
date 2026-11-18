@@ -42,6 +42,13 @@ describe('site execution: BOQ, two-level approval, costing, loans, POs, work ord
 
     // ---- BOQ: prepared, approved by someone else; requests need it and stay within it
     await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 5 }] }).expect(400); // no approved BOQ yet
+    // the setting lets requests through before the BOQ (unchecked), and a BOQ later brings the limits back
+    await admin.put('/execution/settings', { allowRequestsWithoutBoq: true }).expect(200);
+    const early = (await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 5 }] }).expect(201)).body;
+    expect(early.lines[0].boq ?? null).toBeNull(); // nothing checked against a BOQ
+    await pmA.api.post(`/execution/requests/${id(early)}/pm-decision`, { decisions: [{ lineId: id(early.lines[0]), approve: false, reason: 'not needed' }] }).expect(201);
+    await admin.put('/execution/settings', { allowRequestsWithoutBoq: false }).expect(200);
+    await sup.api.post('/execution/requests', { projectId: A, lines: [{ itemId: id(cement), qty: 5 }] }).expect(400);
     const boqLines = [{ kind: 'material', itemId: id(cement), qty: 60, rate: 410 }, { kind: 'labour', description: 'Mason work', unit: 'sqm', qty: 100, rate: 50 }];
     await admin.put(`/execution/sites/${A}/boq`, { lines: boqLines }).expect(200);
     await admin.post(`/execution/sites/${A}/boq/submit`).expect(201);

@@ -106,13 +106,14 @@ export class ExecRequestsService {
     const byId = new Map(items.map((i) => [String(i._id), i]));
 
     const boq = await this.boq.approved(eid, project._id);
-    if (!boq) throw new BadRequestException('This site has no approved BOQ yet - requests can be raised once it is approved');
-    const usage = await this.boq.usage(eid, project._id);
+    // before the BOQ is approved, requests are allowed only when the setting says so - and then nothing is checked against a BOQ
+    if (!boq && !(await this.boq.settings(eid)).allowRequestsWithoutBoq) throw new BadRequestException('This site has no approved BOQ yet - requests can be raised once it is approved');
+    const usage = boq ? await this.boq.usage(eid, project._id) : new Map<string, { used: number }>();
     const flagPercent = await this.boq.flagPercent(eid, project._id);
     const positions = new Map<string, ReturnType<ExecBoqService['position']>>();
-    for (const l of dto.lines) {
+    for (const l of boq ? dto.lines : []) {
       const it = byId.get(l.itemId)!;
-      const bl = boq.lines.find((x) => x.kind === 'material' && x.itemId && eq(x.itemId, it._id));
+      const bl = boq!.lines.find((x) => x.kind === 'material' && x.itemId && eq(x.itemId, it._id));
       if (!bl) throw new BadRequestException(`${it.name} is not in the BOQ - request a BOQ change to add it first`);
       const pos = this.boq.position(bl.qty, usage.get(l.itemId)?.used ?? 0, l.qty, flagPercent);
       if (pos.afterThis > bl.qty + 1e-9) throw new BadRequestException(`${it.name}: BOQ ${bl.qty} ${it.unit}, already used ${pos.used} (held + pending) - only ${Math.max(0, pos.remaining)} can still be requested. Raise a BOQ change for more.`);
@@ -123,8 +124,8 @@ export class ExecRequestsService {
     const req = await this.requests.create({
       enterpriseId: oid(eid), number, projectId: project._id, projectName: project.name, requestedBy: oid(actor.sub),
       lines: dto.lines.map((l) => {
-        const p = positions.get(l.itemId)!;
-        return { itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, qty: l.qty, notes: l.notes, image: l.image ?? null, status: 'created', boq: { boqQty: p.boqQty, usedBefore: p.used, usagePercent: p.usagePercent, flagged: p.flagged } };
+        const p = positions.get(l.itemId);
+        return { itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, qty: l.qty, notes: l.notes, image: l.image ?? null, status: 'created', boq: p ? { boqQty: p.boqQty, usedBefore: p.used, usagePercent: p.usagePercent, flagged: p.flagged } : undefined };
       }),
       history: [historyEntry(actor, 'created', `Raised request for ${project.name}`, undefined, { lines: dto.lines.map((l) => ({ item: byId.get(l.itemId)!.name, qty: l.qty, unit: byId.get(l.itemId)!.unit })) })],
     });

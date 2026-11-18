@@ -343,6 +343,8 @@ export class ExecSettings {
   @Prop({ default: 90 }) flagPercent: number;
   /** remind approvers about requests / POs / work orders waiting longer than this many days (0 = off) */
   @Prop({ default: 2 }) reminderDays: number;
+  /** let supervisors raise material requests for a site whose BOQ is not approved yet (then nothing is checked against a BOQ) */
+  @Prop({ default: false }) allowRequestsWithoutBoq: boolean;
 }
 export const ExecSettingsSchema = SchemaFactory.createForClass(ExecSettings);
 

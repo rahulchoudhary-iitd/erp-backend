@@ -244,6 +244,7 @@ export class RangeQuery {
 export class ExecSettingsDto {
   @IsOptional() @IsNumber() @Min(1) @Max(1000) flagPercent?: number;
   @IsOptional() @IsInt() @Min(0) @Max(60) reminderDays?: number;
+  @IsOptional() @IsBoolean() allowRequestsWithoutBoq?: boolean;
 }
 export class BoqLineDto {
   @IsIn(BOQ_KINDS) kind: BoqKind;

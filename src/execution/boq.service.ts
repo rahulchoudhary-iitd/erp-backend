@@ -55,9 +55,9 @@ export class ExecBoqService {
   // ---------------------------------------------------------------- settings
 
   async settings(eid: string | Types.ObjectId) {
-    return (await this.settingsModel.findOne({ enterpriseId: oid(eid) }).lean()) ?? { flagPercent: 90, reminderDays: 2 };
+    return (await this.settingsModel.findOne({ enterpriseId: oid(eid) }).lean()) ?? { flagPercent: 90, reminderDays: 2, allowRequestsWithoutBoq: false };
   }
-  async saveSettings(eid: string, actor: AuthUser, dto: { flagPercent?: number; reminderDays?: number }) {
+  async saveSettings(eid: string, actor: AuthUser, dto: { flagPercent?: number; reminderDays?: number; allowRequestsWithoutBoq?: boolean }) {
     const s = await this.settingsModel.findOneAndUpdate({ enterpriseId: oid(eid) }, { $set: Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined)) }, { upsert: true, new: true });
     this.audit.record(actor, 'execution.settings_updated', 'exec_settings', s._id, dto);
     return s;
