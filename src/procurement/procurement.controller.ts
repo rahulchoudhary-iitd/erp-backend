@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
-import { AllocateDto, AttachDto, CancelPoDto, ClosePoLineDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, ReturnPoDto, SetChargesDto, SetReturnChargesDto, StandalonePrDto, VendorDto } from './procurement.dto';
+import { AllocateDto, AttachDto, CancelPoDto, ClosePoLineDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, ReturnPoDto, RejectReturnDto, SetReturnReasonDto, SetChargesDto, SetReturnChargesDto, StandalonePrDto, VendorDto } from './procurement.dto';
 import { ProcurementService } from './procurement.service';
 
 @ApiTags('procurement')
@@ -108,6 +108,22 @@ export class ProcurementController {
   @Post('orders/:id/return') @Perm('procurement.receive', 'inventory.store_manager', 'procurement.approve', 'procurement.order', 'procurement.purchase_manager')
   poReturn(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReturnPoDto) {
     return this.svc.returnPo(eid, u, id, b);
+  }
+  @Post('orders/:id/returns/:returnId/approve') @Perm('procurement.approve_return', 'procurement.approve')
+  poReturnApprove(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('returnId') returnId: string) {
+    return this.svc.decideReturn(eid, u, id, returnId, 'approve');
+  }
+  @Post('orders/:id/returns/:returnId/reject') @Perm('procurement.approve_return', 'procurement.approve')
+  poReturnReject(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('returnId') returnId: string, @Body() b: RejectReturnDto) {
+    return this.svc.decideReturn(eid, u, id, returnId, 'reject', b.reason);
+  }
+  @Post('orders/:id/returns/:returnId/cancel') @Perm('procurement.receive', 'inventory.store_manager', 'procurement.approve', 'procurement.order', 'procurement.purchase_manager')
+  poReturnCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('returnId') returnId: string) {
+    return this.svc.decideReturn(eid, u, id, returnId, 'cancel');
+  }
+  @Post('orders/:id/returns/:returnId/reverse') @Perm('procurement.approve_return', 'procurement.approve')
+  poReturnReverse(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('returnId') returnId: string, @Body() b: SetReturnReasonDto) {
+    return this.svc.reverseReturn(eid, u, id, returnId, b.reason);
   }
   @Put('orders/:id/returns/:returnId/charges') @Perm('procurement.approve', 'procurement.order', 'procurement.purchase_manager')
   poReturnCharges(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('returnId') returnId: string, @Body() b: SetReturnChargesDto) {

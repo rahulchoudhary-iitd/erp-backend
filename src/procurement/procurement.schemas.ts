@@ -160,11 +160,16 @@ const PoReturnLineSchema = SchemaFactory.createForClass(PoReturnLine);
  * borne by us, the returner: the vendor deducts them from what it credits (bought at 100 + 5, refunded 100 - 6). On a
  * replacement nothing is credited, so they add to what is payable. They never touch stock cost, and the order's own
  * charges are never credited.
+ * A return is first asked for (pending) and only takes effect - stock, purchase request, credit - once someone allowed
+ * to approve returns to vendor approves it.
  */
 @Schema({ _id: true, toJSON: baseOptions.toJSON })
 export class PoReturn {
   _id: Types.ObjectId;
   @Prop({ required: true }) number: number;
+  /** returns made before approvals existed read as approved */
+  /** reversed: an approved return undone - the goods are back in stock and everything it changed is restored */
+  @Prop({ type: String, enum: ['pending', 'approved', 'rejected', 'cancelled', 'reversed'], default: 'approved' }) status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'reversed';
   @Prop({ type: String, enum: RETURN_MODES, required: true }) mode: ReturnMode;
   @Prop({ type: [PoReturnLineSchema], default: [] }) lines: PoReturnLine[];
   /** goods value: qty x unit price over the lines */
@@ -178,8 +183,15 @@ export class PoReturn {
   @Prop({ default: 0 }) credit: number;
   @Prop({ required: true }) reason: string;
   @Prop() note?: string;
+  /** who asked for the return, and when */
   @Prop({ type: Types.ObjectId }) returnedBy?: Types.ObjectId;
   @Prop({ default: () => new Date() }) returnedAt: Date;
+  @Prop({ type: Types.ObjectId }) decidedBy?: Types.ObjectId;
+  @Prop() decidedAt?: Date;
+  @Prop() rejectionReason?: string;
+  @Prop({ type: Types.ObjectId }) reversedBy?: Types.ObjectId;
+  @Prop() reversedAt?: Date;
+  @Prop() reversalReason?: string;
 }
 const PoReturnSchema = SchemaFactory.createForClass(PoReturn);
 

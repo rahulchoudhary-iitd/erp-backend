@@ -226,6 +226,7 @@ export const MODULES: ModuleManifest[] = [
       P('procurement.allocate', 'Review quotes & allocate to vendors'),
       P('procurement.order', 'Create purchase orders'),
       P('procurement.approve', 'Approve purchase orders'),
+      P('procurement.approve_return', 'Approve returns to vendor'),
       P('procurement.receive', 'Receive purchase order lines'),
       P('procurement.attach', 'Attach vendor invoices to purchase orders'),
       P('procurement.purchase_manager', 'Can be a purchase manager (handles the plant\'s purchase requests & orders)'),

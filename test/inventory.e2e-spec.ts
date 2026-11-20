@@ -315,7 +315,16 @@ describe('projects, inventory and procurement (e2e)', () => {
     const po = (await a.post('/procurement/orders', { vendorId: id(v), allocations: allocs, charges: [{ type: 'delivery', amount: 280 }] }).expect(201)).body;
     const poId = id(po);
     const [poPly, poHinge] = po.lines.map(id);
-    const ret = (body: any) => a.post(`/procurement/orders/${poId}/return`, body);
+    // ask for a return and, when that works, approve it (the approval step has its own test)
+    const ret = (body: any) => ({
+      expect: async (code: number) => {
+        const res = await a.post(`/procurement/orders/${poId}/return`, body).expect(code);
+        if (code !== 201) return res;
+        const pending = res.body.returns[res.body.returns.length - 1];
+        expect(pending.status).toBe('pending');
+        return a.post(`/procurement/orders/${poId}/returns/${pending.id}/approve`).expect(201);
+      },
+    });
     const r = (n: number) => Math.round(n * 100) / 100;
     await ret({ lines: [{ lineId: poPly, qty: 1 }], mode: 'replace', reason: 'damaged' }).expect(400); // nothing received yet
     await a.post(`/procurement/orders/${poId}/approve`).expect(201);
@@ -353,6 +362,8 @@ describe('projects, inventory and procurement (e2e)', () => {
     await ret({ lines: [{ lineId: poPly, qty: 1 }], mode: 'reorder', reason: 'warped' }).expect(201);
     const r3 = (await a.get(`/procurement/orders/${poId}`).expect(200)).body.returns[2];
     await a.put(`/procurement/orders/${poId}/returns/${r3.id}/charges`, { charges: [{ type: 'other', amount: 10 }] }).expect(400); // a reason is required
+    for (const roundOff of [1, -1, 100]) await a.put(`/procurement/orders/${poId}/returns/${r3.id}/charges`, { charges: [], roundOff, reason: 'x' }).expect(400); // less than 1 either way
+    await ret({ lines: [{ lineId: poPly, qty: 0.1 }], mode: 'not_needed', reason: 'x', roundOff: -100 }).expect(400);
     await a.put(`/procurement/orders/${poId}/returns/${r3.id}/charges`, { charges: [{ type: 'other', amount: 10, note: 'packing' }], roundOff: -0.25, reason: 'transporter bill' }).expect(200);
     const full = (await a.get(`/procurement/orders/${poId}`).expect(200)).body;
     expect(full).toMatchObject({ creditTotal: -20 + 351 + 1189.75, payable: r(28280 - 1520.75), returnChargesTotal: 79.5, status: 'closed' });
@@ -360,13 +371,87 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(full.returns.map((r: any) => [r.number, r.mode, r.value])).toEqual([[1, 'replace', 3000], [2, 'not_needed', 400], [3, 'reorder', 1200]]);
     expect(full.returns.map((x: any) => x.credit)).toEqual([-20, 351, 1189.75]);
     expect(full.returns[0]).toMatchObject({ reason: 'damaged in transit', returnedByName: expect.any(String), lines: [{ qty: 2.5, charge: 30 }] });
-    expect(full.history.map((x: any) => x.action)).toEqual(['created', 'approved', 'received', 'returned', 'received', 'returned', 'returned', 'return_charges_changed']);
+    expect(full.history.map((x: any) => x.action)).toEqual(['created', 'approved', 'received', 'return_requested', 'returned', 'received', 'return_requested', 'returned', 'return_requested', 'returned', 'return_charges_changed']);
     const prl = (await a.get(`/procurement/requests/${id(pr)}`).expect(200)).body.lines;
     expect(prl[0]).toMatchObject({ quantity: 20, receivedQty: 19, allocatedQty: 19, closedQty: 0, status: 'partially_received' });
     expect(prl[1]).toMatchObject({ quantity: 100, receivedQty: 90, closedQty: 10, status: 'fully_received' });
     expect((await plyStock()).qty).toBe(29);
     const led = (await a.get(`/inventory/ledger?itemId=${ply.id}&type=purchase_return`).expect(200)).body.items;
     expect(led.map((r: any) => r.qtyDelta).sort()).toEqual([-1, -2.5]);
+  });
+
+  it('returns to vendor wait for approval; can be withdrawn or rejected before, and undone after', async () => {
+    const { adminToken } = await h.createEnterprise('PO Approve Co', ['inventory', 'procurement'], 'admin@poapprove.test');
+    const a = h.api(adminToken);
+    const id = (x: any) => x._id ?? x.id;
+    const g = (await a.post('/inventory/groups', { name: 'Raw' }).expect(201)).body;
+    const c = (await a.post('/inventory/categories', { groupId: g.id, name: 'Misc' }).expect(201)).body;
+    const ply = (await a.post('/inventory/items', { categoryId: c.id, name: 'Plywood', unit: 'sheet' }).expect(201)).body;
+    const v = (await a.post('/procurement/vendors', { name: 'Vendor One' }).expect(201)).body;
+    const pr = (await a.post('/procurement/requests', { lines: [{ itemId: ply.id, qty: 10 }] }).expect(201)).body;
+    const ln = id(pr.lines[0]);
+    const quoteId = id((await a.post(`/procurement/requests/${id(pr)}/lines/${ln}/quotes`, { vendorId: id(v), unitPrice: 100, quantityOffered: 10 }).expect(201)).body.lines[0].quotes[0]);
+    await a.post(`/procurement/requests/${id(pr)}/lines/${ln}/quotes/${quoteId}/allocate`, { qty: 10 }).expect(201);
+    const po = (await a.post('/procurement/orders', { vendorId: id(v), allocations: [{ prId: id(pr), lineId: ln, quoteId }], charges: [{ type: 'delivery', amount: 50 }] }).expect(201)).body;
+    const poId = id(po), lineId = id(po.lines[0]);
+    await a.post(`/procurement/orders/${poId}/approve`).expect(201);
+    await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId, qty: 10 }] }).expect(201);
+    const stock = async () => (await a.get('/inventory/stock').expect(200)).body.items.find((i: any) => i.name === 'Plywood');
+    const base = await stock();
+
+    // the store asks; someone who only receives cannot approve
+    const roleId = (await a.post('/roles', { name: 'Storekeeper', permissions: ['procurement.view', 'procurement.receive'] }).expect(201)).body.id;
+    const other = await a.post('/users', { name: 'Sam', email: 'sam@poapprove.test', roleId }).expect(201);
+    await h.http().post('/api/v1/auth/set-password').send({ token: new URL(other.body.setPasswordUrl).searchParams.get('token'), password: 'password1234' }).expect(200);
+    const sam = h.api(await h.login('sam@poapprove.test', 'password1234'));
+    let o = (await sam.post(`/procurement/orders/${poId}/return`, { lines: [{ lineId, qty: 4 }], mode: 'not_needed', reason: 'wet' }).expect(201)).body;
+    const r1 = o.returns[0];
+    expect(r1).toMatchObject({ number: 1, status: 'pending', credit: 400, returnedByName: 'Sam' });
+    expect(o).toMatchObject({ creditTotal: 0, status: 'fully_received' }); // nothing happened yet
+    expect(o.lines[0]).toMatchObject({ held: 10, returnable: 6 });
+    expect((await stock()).qty).toBe(base.qty);
+    await sam.post(`/procurement/orders/${poId}/returns/${r1.id}/approve`).expect(403);
+    await sam.post(`/procurement/orders/${poId}/return`, { lines: [{ lineId, qty: 7 }], mode: 'replace', reason: 'x' }).expect(400); // 4 already asked for
+
+    // withdrawn by the person who asked, before approval: nothing happens, the quantity is free again
+    o = (await sam.post(`/procurement/orders/${poId}/returns/${r1.id}/cancel`).expect(201)).body;
+    expect(o.returns[0].status).toBe('cancelled');
+    expect(o.lines[0].returnable).toBe(10);
+    await a.post(`/procurement/orders/${poId}/returns/${r1.id}/approve`).expect(400);
+
+    // rejected by an approver
+    o = (await sam.post(`/procurement/orders/${poId}/return`, { lines: [{ lineId, qty: 2 }], mode: 'replace', reason: 'scratched' }).expect(201)).body;
+    o = (await a.post(`/procurement/orders/${poId}/returns/${o.returns[1].id}/reject`, { reason: 'usable' }).expect(201)).body;
+    expect(o.returns[1]).toMatchObject({ status: 'rejected', rejectionReason: 'usable', decidedByName: expect.any(String) });
+    expect((await stock()).qty).toBe(base.qty);
+
+    // approved: takes effect
+    o = (await sam.post(`/procurement/orders/${poId}/return`, { lines: [{ lineId, qty: 4 }], mode: 'not_needed', reason: 'wet', charges: [{ type: 'delivery', amount: 30 }] }).expect(201)).body;
+    const r3 = o.returns[2];
+    o = (await a.post(`/procurement/orders/${poId}/returns/${r3.id}/approve`).expect(201)).body;
+    expect(o).toMatchObject({ creditTotal: 370, payable: 1050 - 370, status: 'closed' });
+    expect(o.returns[2]).toMatchObject({ status: 'approved', lines: [{ qty: 4, charge: 20 }] });
+    expect((await stock()).qty).toBe(6);
+    await sam.post(`/procurement/orders/${poId}/returns/${r3.id}/reverse`, { reason: 'mistake' }).expect(403);
+    await a.post(`/procurement/orders/${poId}/returns/${r3.id}/reverse`, {}).expect(400); // needs a reason
+
+    // undone: stock, order, request and payable as before the return
+    o = (await a.post(`/procurement/orders/${poId}/returns/${r3.id}/reverse`, { reason: 'raised by mistake' }).expect(201)).body;
+    expect(o.returns[2]).toMatchObject({ status: 'reversed', reversalReason: 'raised by mistake', reversedByName: expect.any(String) });
+    expect(o).toMatchObject({ creditTotal: 0, payable: 1050, chargesBooked: 50, status: 'fully_received' });
+    expect(o.lines[0]).toMatchObject({ receivedQty: 10, returnedQty: 0, closedQty: 0, held: 10, returnable: 10, chargeBooked: 50 });
+    const s2 = await stock();
+    expect(s2).toMatchObject({ qty: 10, avgCost: base.avgCost });
+    const prl = (await a.get(`/procurement/requests/${id(pr)}`).expect(200)).body.lines[0];
+    expect(prl).toMatchObject({ receivedQty: 10, closedQty: 0, allocatedQty: 10, status: 'fully_received' });
+    await a.post(`/procurement/orders/${poId}/returns/${r3.id}/reverse`, { reason: 'again' }).expect(400);
+
+    // a replacement already received cannot be undone into
+    o = (await sam.post(`/procurement/orders/${poId}/return`, { lines: [{ lineId, qty: 1 }], mode: 'replace', reason: 'cracked' }).expect(201)).body;
+    const r4 = o.returns[3];
+    await a.post(`/procurement/orders/${poId}/returns/${r4.id}/approve`).expect(201);
+    await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId, qty: 1 }] }).expect(201);
+    expect((await a.post(`/procurement/orders/${poId}/returns/${r4.id}/reverse`, { reason: 'x' }).expect(400)).body.message).toMatch(/replacement has already been received/);
   });
 
   it('returnable tools: requested by the in-charge, issued, accepted and returned like material, never part of cost', async () => {

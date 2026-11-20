@@ -105,11 +105,18 @@ export class ReturnPoDto {
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges?: PoChargeDto[];
   @IsOptional() @IsNumber() @Min(-0.99) @Max(0.99) roundOff?: number;
 }
+export class SetReturnReasonDto {
+  @IsString() @IsNotEmpty() reason: string;
+}
+export class RejectReturnDto {
+  @IsOptional() @IsString() reason?: string;
+}
 export class SetReturnChargesDto {
   @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges: PoChargeDto[];
   /** left out keeps the current one */
   @IsOptional() @IsNumber() @Min(-0.99) @Max(0.99) roundOff?: number;
-  @IsString() @IsNotEmpty() reason: string;
+  /** required once the return is approved */
+  @IsOptional() @IsString() reason?: string;
 }
 export class CancelPoDto {
   @IsOptional() @IsString() reason?: string;
