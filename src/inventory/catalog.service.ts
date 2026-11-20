@@ -15,7 +15,7 @@ import { ToolsService } from './tools.service';
 /** "  Teak   wood " and "teak wood" are the same item: names are compared trimmed, with single spaces, ignoring case */
 export const itemKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
 const tidy = (name: string) => name.trim().replace(/\s+/g, ' ');
-type ImportRowIn = { stores?: Array<{ store?: unknown; qty?: unknown; unitCost?: unknown }>; group?: unknown; category?: unknown; name?: unknown; unit?: unknown; sku?: unknown; reorderLevel?: unknown; openingQty?: unknown; unitCost?: unknown; location?: unknown };
+type ImportRowIn = { stores?: Array<{ store?: unknown; qty?: unknown; unitCost?: unknown }>; group?: unknown; category?: unknown; name?: unknown; unit?: unknown; sku?: unknown; reorderLevel?: unknown; isTool?: unknown; openingQty?: unknown; unitCost?: unknown; location?: unknown };
 const sameName = (name: string) => new RegExp(`^\\s*${tidy(name).split(' ').map(escapeRegex).join('\\s+')}\\s*$`, 'i');
 
 @Injectable()
@@ -176,9 +176,13 @@ export class CatalogService {
       patch.groupId = cat.groupId;
       patch.categoryId = cat._id;
     }
+    // switching between tool and material while some is out would leave it impossible to return the right way
     if (dto.isTool === false) {
       const out = (await this.tools.outByItem(eid, [oid(id)])).get(id)?.out ?? 0;
-      if (out > 1e-9) throw new BadRequestException(`${out} of this tool is still issued to people - take it back before making it a material`);
+      if (out > 1e-9) throw new BadRequestException(`${out} of this tool is still out on deliverables - get it returned before making it a material`);
+    } else if (dto.isTool === true) {
+      const [held] = await this.ledger.aggregate([{ $match: { enterpriseId: oid(eid), itemId: oid(id), deliverableId: { $ne: null }, type: { $in: ['issue', 'return_in'] } } }, { $group: { _id: null, q: { $sum: { $multiply: ['$qtyDelta', -1] } } } }]);
+      if ((held?.q ?? 0) > 1e-9) throw new BadRequestException(`${r4(held.q)} of this item is held by deliverables as material - it can become a tool once that is returned`);
     }
     const item = await this.items.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, patch, { new: true });
     if (!item) throw new NotFoundException('Item not found');
@@ -309,6 +313,10 @@ export class CatalogService {
       const group = tidy(String(r.group ?? '')), category = tidy(String(r.category ?? '')), name = tidy(String(r.name ?? '')), unit = tidy(String(r.unit ?? ''));
       for (const [v, label] of [[group, 'Group'], [category, 'Category'], [name, 'Name'], [unit, 'Unit']] as const) if (!v) errors.push(`${label} is missing`);
       const reorderLevel = num(r.reorderLevel, 'Reorder level', errors);
+      // Tool column: yes / no (blank = no) - a returnable tool is issued to people, never requested as material
+      const toolText = itemKey(String(r.isTool ?? ''));
+      const isTool = ['yes', 'y', 'true', '1', 'tool', 'returnable'].includes(toolText);
+      if (toolText && !isTool && !['no', 'n', 'false', '0', 'material'].includes(toolText)) errors.push(`Tool "${r.isTool}" should be Yes or No`);
       // opening stock: the single Qty / Unit cost / Store columns, plus any "Qty (Store)" / "Unit cost (Store)" columns
       const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === '';
       const entries = [
@@ -358,7 +366,7 @@ export class CatalogService {
       if (group && !g) newGroups.add(itemKey(group));
       if (category && !c) newCats.add(`${itemKey(group)}|${itemKey(category)}`);
       return {
-        row: sheetRow, group: g?.name ?? group, category: c?.name ?? category, name, unit, sku, reorderLevel, openingQty, unitCost: openingQty ? r4(value / openingQty) : 0,
+        row: sheetRow, group: g?.name ?? group, category: c?.name ?? category, name, unit, sku, reorderLevel, isTool, openingQty, unitCost: openingQty ? r4(value / openingQty) : 0,
         value, openings, store: openings.length ? openings.map((x) => x.store).join(', ') : null,
         newGroup: !!group && !g, newCategory: !!category && !c, errors,
       };
@@ -368,13 +376,13 @@ export class CatalogService {
     for (const [i, r] of rows.entries()) out.push(await planRow(r, i));
     const bad = out.filter((r) => r.errors.length);
     // columns of the sheet that carry data but were not understood: importing would silently drop them
-    const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the import understands (it would be ignored). Give it a proper header (Group, Category, Name, Unit, SKU, Reorder level, Qty, Unit cost, Store) or remove it`);
+    const sheetErrors = ignoredColumns.map((c) => `${c} has data but is not a column the import understands (it would be ignored). Give it a proper header (Group, Category, Name, Unit, SKU, Reorder level, Tool, Qty, Unit cost, Store) or remove it`);
     return {
       ok: !bad.length && !sheetErrors.length && out.length > 0,
       sheetErrors,
       summary: {
         rows: out.length, valid: out.length - bad.length, invalid: bad.length, newGroups: newGroups.size, newCategories: newCats.size,
-        withStock: out.filter((r) => r.openingQty > 0).length, stockValue: r2(out.reduce((a, r) => a + r.value, 0)),
+        withStock: out.filter((r) => r.openingQty > 0).length, tools: out.filter((r) => r.isTool).length, stockValue: r2(out.reduce((a, r) => a + r.value, 0)),
       },
       rows: out,
     };
@@ -401,7 +409,7 @@ export class CatalogService {
         const ck = `${String(g)}|${itemKey(r.category)}`;
         let c = cIds.get(ck);
         if (!c) { const [made] = await this.categories.create([{ enterpriseId: oid(eid), groupId: g, name: r.category }], { session }); c = { _id: made._id, groupId: g! }; cIds.set(ck, c); categoriesMade++; }
-        docs.push({ enterpriseId: oid(eid), groupId: g, categoryId: c._id, name: r.name, unit: r.unit, sku: r.sku, reorderLevel: r.reorderLevel ?? null, createdBy: oid(actor.sub) });
+        docs.push({ enterpriseId: oid(eid), groupId: g, categoryId: c._id, name: r.name, unit: r.unit, sku: r.sku, reorderLevel: r.reorderLevel ?? null, isTool: r.isTool, createdBy: oid(actor.sub) });
       }
       const made = await this.items.insertMany(docs, { session });
       for (const [i, r] of plan.rows.entries()) {

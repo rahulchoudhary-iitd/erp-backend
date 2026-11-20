@@ -36,6 +36,8 @@ export class LedgerService {
     if (q.deliverableId) f.deliverableId = oid(q.deliverableId);
     if (q.projectId) f.projectId = oid(q.projectId);
     if (q.type) f.type = { $in: q.type.split(',') };
+    // a deliverable's or project's transactions are its material; its tools are shown on their own (ask for them by type)
+    else if (q.deliverableId || q.projectId) f.type = { $nin: ['tool_issue', 'tool_return'] };
     if (q.from || q.to) f.createdAt = { ...(q.from ? { $gte: new Date(q.from) } : {}), ...(q.to ? { $lte: new Date(`${q.to}T23:59:59.999Z`) } : {}) };
     return f;
   }
@@ -86,14 +88,11 @@ export class LedgerService {
       adjIds.length ? this.adjustments.find({ _id: { $in: adjIds } }).select('number reason kind').lean() : [],
     ]);
     const retM = new Map((rets as any[]).map((x) => [String(x._id), x]));
-    const toolIds = rows.filter((r: any) => r.refType === 'tool_issue').map((r: any) => r.refId);
-    const toolM = new Map((toolIds.length ? await this.ledger.db.collection('tool_issues').find({ _id: { $in: toolIds } }).project({ number: 1 }).toArray() : []).map((x: any) => [String(x._id), x]));
     const adjM = new Map((adjs as any[]).map((x) => [String(x._id), x]));
     const doc = (r: any) => {
       if (r.refType === 'request_line') { const rq = reqByLine.get(String(r.refId)); return rq ? { kind: 'request', number: rq.number, id: String(rq._id), label: `Request #${rq.number}` } : null; }
       if (r.refType === 'return') { const x = retM.get(String(r.refId)); return x ? { kind: 'return', number: x.number, id: String(x._id), label: `Return #${x.number}` } : null; }
       if (r.refType === 'adjustment') { const x = adjM.get(String(r.refId)); return x ? { kind: 'adjustment', number: x.number, id: String(x._id), label: `Adjustment #${x.number}` } : null; }
-      if (r.refType === 'tool_issue') { const x = toolM.get(String(r.refId)); return x ? { kind: 'tool_issue', number: x.number, id: String(x._id), label: `Tool issue #${x.number}` } : null; }
       if (r.refType === 'po_line') return { kind: 'purchase_order', label: (r.note ?? '').split(' · ')[0] || 'Purchase order' };
       return null;
     };

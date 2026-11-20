@@ -7,7 +7,7 @@ import { LedgerService } from './ledger.service';
 import { PlantsService } from './plants.service';
 import { CatalogService } from './catalog.service';
 import {
-  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, UpdateCategoryDto, MoveItemsDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto, IssueToolDto, ReturnToolDto, ToolQuery,
+  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, UpdateCategoryDto, MoveItemsDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto, ToolQuery,
 } from './inventory.dto';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
@@ -218,7 +218,7 @@ export class InventoryController {
   }
   @Get('held') @Perm('inventory.request', 'inventory.view')
   held(@Eid() eid: string, @Query('deliverableId') d: string, @Query('itemId') i: string) {
-    return this.returns.heldByDeliverable(eid, d, i).then((qty) => ({ qty }));
+    return this.returns.heldForReturn(eid, d, i);
   }
   @Post('returns') @Perm('inventory.request')
   returnCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: CreateReturnDto) {
@@ -272,21 +272,9 @@ export class InventoryController {
   }
 
   // ---------------------------------------------------------------- returnable tools
-  /** store hands see their stores' tools, everyone else the tools issued to them */
-  @Get('tools/issues') @Perm(...ANY_FURNITURE)
-  toolIssues(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: ToolQuery) {
-    return this.tools.list(eid, u, q);
-  }
-  @Get('tools/issues/:id') @Perm(...ANY_FURNITURE)
-  toolIssue(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
-    return this.tools.get(eid, u, id);
-  }
-  @Post('tools/issues') @Perm('inventory.issue', 'inventory.store_manager')
-  toolIssueCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: IssueToolDto) {
-    return this.tools.issue(eid, u, b);
-  }
-  @Post('tools/issues/:id/return') @Perm('inventory.issue', 'inventory.store_manager')
-  toolReturn(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReturnToolDto) {
-    return this.tools.return(eid, u, id, b);
+  /** which tool is with whom, for which project and deliverable (in-charges: their own deliverables) */
+  @Get('tools') @Perm(...ANY_FURNITURE)
+  toolHoldings(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: ToolQuery) {
+    return this.tools.holdings(eid, u, q);
   }
 }

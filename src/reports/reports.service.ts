@@ -5,7 +5,8 @@ import { Model, Types } from 'mongoose';
 import { oid } from '../common/db/objectid';
 import { toCsv } from '../common/utils/csv';
 import { r2, r4 } from '../common/utils/num';
-import { InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation, ToolIssue } from '../inventory/inventory.schemas';
+import { InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation } from '../inventory/inventory.schemas';
+import { ToolsService } from '../inventory/tools.service';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { AuthUser } from '../common/decorators';
 import { ExecCostEntry } from '../execution/execution.schemas';
@@ -46,19 +47,12 @@ export class ReportsService {
     @InjectModel(InventoryGroup.name) private readonly groups: Model<InventoryGroup>,
     @InjectModel(InventoryCategory.name) private readonly categoriesModel: Model<InventoryCategory>,
     @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
-    @InjectModel(ToolIssue.name) private readonly toolIssues: Model<ToolIssue>,
+    private readonly toolsSvc: ToolsService,
   ) {}
 
-  /**
-   * Tools used on a project or deliverable: shown on their own and never part of its cost (they come back to the store).
-   * One row per issue, with what is still out and what was lost.
-   */
+  /** Tools used on a project or deliverable: shown on their own and never part of its cost (they come back to the store). */
   private async toolsOf(eid: string, scope: { projectId?: Types.ObjectId; deliverableId?: Types.ObjectId }) {
-    const rows = await this.toolIssues.find({ enterpriseId: oid(eid), ...scope }).sort({ createdAt: -1 }).lean();
-    return rows.map((t) => {
-      const out = r4(t.qty - t.returnedQty - t.lostQty);
-      return { id: String(t._id), number: t.number, itemId: String(t.itemId), name: t.itemName, unit: t.unit, issuedTo: t.issuedToName ?? null, deliverableId: t.deliverableId ? String(t.deliverableId) : null, deliverableName: t.deliverableName ?? null, store: t.storeName ?? null, issuedAt: (t as any).createdAt, expectedReturn: t.expectedReturn ?? null, qty: t.qty, returnedQty: t.returnedQty, lostQty: t.lostQty, outQty: out, outValue: r2(out * t.unitCost), lostValue: r2(t.lostQty * t.unitCost), status: t.status };
-    });
+    return (await this.toolsSvc.holdings(eid, null, { projectId: scope.projectId ? String(scope.projectId) : undefined, deliverableId: scope.deliverableId ? String(scope.deliverableId) : undefined, status: 'all' })).items;
   }
 
   /**

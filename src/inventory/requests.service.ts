@@ -99,15 +99,13 @@ export class RequestsService {
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each item can appear only once per request');
     const items = await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid), active: true }).lean();
     if (items.length !== ids.length) throw new BadRequestException('One or more items were not found');
-    const tools = items.filter((i) => i.isTool);
-    if (tools.length) throw new BadRequestException(`${tools.map((i) => i.name).join(', ')} ${tools.length === 1 ? 'is a tool' : 'are tools'}: the store issues tools to a person and takes them back - they are not requested as material`);
     const byId = new Map(items.map((i) => [String(i._id), i]));
 
     const number = await this.counters.next(oid(eid), 'MATERIAL_REQUEST');
     const req = await this.requests.create({
       enterpriseId: oid(eid), number, projectId: t.projectId, deliverableId: t.deliverableId, plantId: oid(plantId), projectName: t.project?.name, deliverableName: t.deliverable.name,
       destination: { kind: 'work', locationId: null }, requestedBy: oid(actor.sub), notes: dto.notes, neededBy: dto.neededBy,
-      lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, requestedQty: l.qty, storeId: storeOf.get(l.itemId), note: l.note, status: 'pending' })),
+      lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, isTool: !!byId.get(l.itemId)!.isTool, requestedQty: l.qty, storeId: storeOf.get(l.itemId), note: l.note, status: 'pending' })),
       history: [historyEntry(actor, 'created', `Requested ${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'} for ${t.deliverable.name}`, dto.notes, { needed: dto.neededBy })],
     });
     await this.tellApprover(eid, oid(plantId), { type: 'inventory.request_created', title: `Material request #${number} needs approval`, body: `${actor.name} · ${t.deliverable.name}`, link: `/inventory/requests/${req._id}` }, actor.sub);
@@ -214,7 +212,8 @@ export class RequestsService {
       const line = r.lines.find((l) => String(l._id) === lineId);
       if (!line) throw new NotFoundException('Line not found');
       if (line.approvedQty === null || line.approvedQty === undefined) throw new BadRequestException('This line has no approved quantity');
-      if ((await this.items.findById(line.itemId).select('isTool').lean())?.isTool) throw new BadRequestException(`${line.itemName} is a tool: issue it to a person from Tools instead - tools are never part of a deliverable's cost`);
+      // a returnable tool goes out on the deliverable's account but at no cost to it, and comes back through a return
+      const isTool = !!(await this.items.findById(line.itemId).select('isTool').session(session ?? null).lean())?.isTool;
       // capacity is approved - closed - provided; "out for purchase" is only a tracker and never blocks issuing what is on the shelf
       const remaining = lineTarget(line) - line.providedQty;
       if (dto.qty > remaining + 1e-9) throw new BadRequestException(`Cannot provide more than the remaining unfulfilled quantity (${r4(remaining)})`);
@@ -223,15 +222,15 @@ export class RequestsService {
       await this.plants.assertStoreHand(eid, actor, 'inventory.issue', store._id, 'issue from this store');
       const { unitCost } = await this.engine.decrease(
         eid,
-        { itemId: line.itemId, locationId: store._id, qty: dto.qty, type: 'issue', refType: 'request_line', refId: line._id, projectId: r.projectId, deliverableId: r.deliverableId, plantId: r.plantId, userId: actor.sub, note: `Request #${r.number}` },
+        { itemId: line.itemId, locationId: store._id, qty: dto.qty, type: isTool ? 'tool_issue' : 'issue', refType: 'request_line', refId: line._id, projectId: r.projectId, deliverableId: r.deliverableId, plantId: r.plantId, userId: actor.sub, note: `Request #${r.number}` },
         session,
       );
-      await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId, projectId: r.projectId }, { material: dto.qty * unitCost }, session);
+      if (!isTool) await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId, projectId: r.projectId }, { material: dto.qty * unitCost }, session);
       const [mv] = await this.movements.create(
         [{ enterpriseId: oid(eid), type: 'issue', itemId: line.itemId, qty: dto.qty, unitCost, fromLocationId: store._id, toLocationId: null, projectId: r.projectId ?? null, deliverableId: r.deliverableId ?? null, plantId: r.plantId ?? null, sourceType: 'request_line', requestId: r._id, lineId: line._id, sourceId: line._id, status: 'dispatched', dispatchedBy: oid(actor.sub), dispatchedAt: new Date() }],
         { session },
       );
-      await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.providedQty': dto.qty }, $push: { history: historyEntry(actor, 'dispatched', `Issued ${dto.qty} ${line.unit} of ${line.itemName} from ${store.name}`, undefined, { item: line.itemName, qty: dto.qty, unit: line.unit, unitCost, value: dto.qty * unitCost, movementId: String(mv._id) }) } }, { session });
+      await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.providedQty': dto.qty }, $push: { history: historyEntry(actor, 'dispatched', `Issued ${dto.qty} ${line.unit} of ${line.itemName}${isTool ? ' (tool - to be returned)' : ''} from ${store.name}`, undefined, { item: line.itemName, qty: dto.qty, unit: line.unit, unitCost, value: dto.qty * unitCost, movementId: String(mv._id), tool: isTool || undefined }) } }, { session });
       await this.refreshLine(r._id, line._id, session);
       await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.dispatched', title: `${line.itemName} ready for pickup`, body: `${dto.qty} ${line.unit} dispatched for request #${r.number} - please confirm when you receive it`, link: `/inventory/requests/${r._id}` });
       this.audit.record(actor, 'inventory.provided', 'material_request', r._id, { number: r.number, item: line.itemName, qty: dto.qty });

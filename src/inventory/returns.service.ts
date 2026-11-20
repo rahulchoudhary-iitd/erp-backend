@@ -15,6 +15,7 @@ import { CatalogService, itemKey } from './catalog.service';
 import { PlantsService, stockChangeDenied } from './plants.service';
 import { InventoryItem, LedgerEntry, MaterialRequest, Movement, StockAdjustment, StockBalance, StockLocation, StockReturn } from './inventory.schemas';
 import { StockEngine } from './stock.engine';
+import { ToolsService } from './tools.service';
 
 @Injectable()
 export class ReturnsService {
@@ -34,6 +35,7 @@ export class ReturnsService {
     private readonly users: UsersService,
     private readonly audit: AuditService,
     private readonly plants: PlantsService,
+    private readonly tools: ToolsService,
   ) {}
 
   /** Your own; with a blanket permission, your plants'; as a plant head, your plants'; as a store manager, those coming to your stores. */
@@ -66,27 +68,38 @@ export class ReturnsService {
     return r4(rows[0]?.q ?? 0);
   }
 
+  /** What a deliverable holds of an item and may return: tools by the tool account, material by issues less returns. */
+  async heldForReturn(eid: string, deliverableId: string, itemId: string) {
+    const item = await this.items.findOne({ _id: oid(itemId), enterpriseId: oid(eid) }).select('isTool').lean();
+    return { qty: item?.isTool ? await this.tools.held(eid, deliverableId, itemId) : await this.heldByDeliverable(eid, deliverableId, itemId), isTool: !!item?.isTool };
+  }
+
   /** Furniture rule: material comes back from a deliverable to the central store. Cost is reversed when the store confirms receipt. */
-  async create(eid: string, actor: AuthUser, dto: { itemId: string; qty: number; deliverableId?: string; reason?: string; storeId?: string }) {
+  async create(eid: string, actor: AuthUser, dto: { itemId: string; qty: number; deliverableId?: string; reason?: string; storeId?: string; condition?: 'good' | 'damaged' | 'lost' }) {
     const item = await this.items.findOne({ _id: oid(dto.itemId), enterpriseId: oid(eid) }).lean();
     if (!item) throw new NotFoundException('Item not found');
     if (!dto.deliverableId) throw new BadRequestException('Choose the deliverable the material is coming back from');
     const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
     if (!t.deliverable) throw new NotFoundException('Deliverable not found');
-    const held = await this.heldByDeliverable(eid, dto.deliverableId, dto.itemId);
+    // a tool comes back the same way, in some condition - or is reported lost (approved as a write-off, nothing comes back)
+    const isTool = !!item.isTool;
+    if (dto.condition && !isTool) throw new BadRequestException(`${item.name} is not a tool - material comes back as it is`);
+    const condition = isTool ? dto.condition ?? 'good' : undefined;
+    if (condition === 'lost' && !dto.reason?.trim()) throw new BadRequestException('Say how the tool was lost');
+    const held = isTool ? await this.tools.held(eid, dto.deliverableId, dto.itemId) : await this.heldByDeliverable(eid, dto.deliverableId, dto.itemId);
     const pending = (await this.returns.aggregate([{ $match: { enterpriseId: oid(eid), deliverableId: oid(dto.deliverableId), itemId: oid(dto.itemId), status: { $in: ['pending', 'approved', 'dispatched'] } } }, { $group: { _id: null, q: { $sum: '$qty' } } }]))[0]?.q ?? 0;
     if (dto.qty > held - pending + 1e-9) throw new BadRequestException(`Only ${r4(held - pending)} ${item.unit} of ${item.name} can still be returned from this deliverable`);
     const plantId = (t.deliverable as any).plantId ?? (await this.plants.onlyPlant(eid));
     // back to the store it came from unless told otherwise
-    const lastIssue = await this.ledger.findOne({ enterpriseId: oid(eid), deliverableId: oid(dto.deliverableId), itemId: item._id, type: 'issue' }).sort({ createdAt: -1 }).select('locationId').lean();
+    const lastIssue = await this.ledger.findOne({ enterpriseId: oid(eid), deliverableId: oid(dto.deliverableId), itemId: item._id, type: isTool ? 'tool_issue' : 'issue' }).sort({ createdAt: -1 }).select('locationId').lean();
     const store = dto.storeId ? await this.plants.storeOrFail(eid, dto.storeId) : lastIssue ? await this.plants.storeOrFail(eid, lastIssue.locationId).catch(() => this.plants.defaultStoreFor(eid, plantId)) : await this.plants.defaultStoreFor(eid, plantId);
     const number = await this.counters.next(oid(eid), 'STOCK_RETURN');
     const r = await this.returns.create({
       enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, unit: item.unit, qty: dto.qty, deliverableId: t.deliverableId, projectId: t.projectId, plantId: plantId ? oid(plantId) : null, deliverableName: t.deliverable.name, projectName: t.project?.name,
-      fromLocationId: null, returnTo: 'store', toLocationId: store._id, reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending',
-      history: [historyEntry(actor, 'created', `Asked to return ${dto.qty} ${item.unit} of ${item.name} from ${t.deliverable.name} to ${store.name}`, dto.reason, { item: item.name, qty: dto.qty, unit: item.unit, store: store.name })],
+      fromLocationId: null, returnTo: 'store', toLocationId: store._id, reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending', isTool, condition,
+      history: [historyEntry(actor, 'created', condition === 'lost' ? `Reported ${dto.qty} ${item.unit} of ${item.name} (tool) lost on ${t.deliverable.name}` : `Asked to return ${dto.qty} ${item.unit} of ${item.name}${isTool ? ` (tool, ${condition})` : ''} from ${t.deliverable.name} to ${store.name}`, dto.reason, { item: item.name, qty: dto.qty, unit: item.unit, store: store.name, condition })],
     });
-    await this.tellApprover(eid, plantId ? oid(plantId) : null, { type: 'inventory.return_requested', title: `Return #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: dto.reason, link: '/inventory/requests?tab=returns' }, actor.sub);
+    await this.tellApprover(eid, plantId ? oid(plantId) : null, { type: 'inventory.return_requested', title: `${condition === 'lost' ? 'Lost tool' : 'Return'} #${number}: ${dto.qty} ${item.unit} ${item.name}`, body: dto.reason, link: '/inventory/requests?tab=returns' }, actor.sub);
     return r;
   }
 
@@ -117,12 +130,22 @@ export class ReturnsService {
       r.toLocationId = st._id;
       r.history.push(historyEntry(actor, 'store_changed', `It goes back to ${st.name} instead`));
     }
-    r.status = 'approved';
     r.decidedBy = oid(actor.sub);
     r.decidedAt = new Date();
-    r.history.push(historyEntry(actor, 'approved', 'Approved - send the material back'));
+    if (r.isTool && r.condition === 'lost') {
+      // nothing comes back: the deliverable stops holding it; written off at its issue cost, still not the deliverable's cost
+      r.unitCost = await this.tools.avgIssueCost(eid, r.deliverableId!, r.itemId);
+      r.status = 'lost';
+      r.history.push(historyEntry(actor, 'lost', `Approved as lost - ${r.qty} ${r.unit} of ${r.itemName} written off`, undefined, { qty: r.qty, unitCost: r.unitCost, value: r2(r.qty * r.unitCost) }));
+      await r.save();
+      await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_approved', title: `Lost tool #${r.number} written off`, body: `${r.qty} ${r.unit} ${r.itemName}`, link: '/inventory/requests?tab=returns' });
+      this.audit.record(actor, 'inventory.tool_lost', 'stock_return', r._id, { number: r.number, qty: r.qty });
+      return r;
+    }
+    r.status = 'approved';
+    r.history.push(historyEntry(actor, 'approved', `Approved - send the ${r.isTool ? 'tool' : 'material'} back`));
     await r.save();
-    await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_approved', title: `Return #${r.number} approved`, body: 'Send the material back and mark it dispatched.', link: '/inventory/requests?tab=returns' });
+    await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_approved', title: `Return #${r.number} approved`, body: `Send the ${r.isTool ? 'tool' : 'material'} back and mark it dispatched.`, link: '/inventory/requests?tab=returns' });
     return r;
   }
 
@@ -161,17 +184,18 @@ export class ReturnsService {
       if (!r) throw new NotFoundException('Return not found');
       if (r.status !== 'dispatched') throw new BadRequestException('The return has not been dispatched yet');
       await this.plants.assertStoreHand(eid, actor, 'inventory.receive_return', r.toLocationId, 'receive returns at this store');
-      // the deliverable gets back exactly what it paid on average, and the store regains the stock at that same rate
-      const unitCost = await this.engine.deliverableAvgIssueCost(oid(eid), r.deliverableId!, r.itemId, session);
-      await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId }, { material: -r.qty * unitCost }, session);
+      // the deliverable gets back exactly what it paid on average, and the store regains the stock at that same rate;
+      // a tool cost the deliverable nothing, so it only goes back on the shelf at the cost it left at
+      const unitCost = r.isTool ? await this.tools.avgIssueCost(eid, r.deliverableId!, r.itemId, session) : await this.engine.deliverableAvgIssueCost(oid(eid), r.deliverableId!, r.itemId, session);
+      if (!r.isTool) await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId }, { material: -r.qty * unitCost }, session);
       {
-        await this.engine.increase(eid, { itemId: r.itemId, locationId: r.toLocationId!, qty: r.qty, type: 'return_in', refType: 'return', refId: r._id, projectId: r.projectId, deliverableId: r.deliverableId, plantId: r.plantId, userId: actor.sub, note: `Return #${r.number}` }, unitCost, session);
+        await this.engine.increase(eid, { itemId: r.itemId, locationId: r.toLocationId!, qty: r.qty, type: r.isTool ? 'tool_return' : 'return_in', refType: 'return', refId: r._id, projectId: r.projectId, deliverableId: r.deliverableId, plantId: r.plantId, userId: actor.sub, note: `Return #${r.number}` }, unitCost, session);
       }
       r.status = 'received';
       r.receivedBy = oid(actor.sub);
       r.receivedAt = new Date();
       r.unitCost = unitCost;
-      r.history.push(historyEntry(actor, 'received', `Store received ${r.qty} ${r.unit} of ${r.itemName}`, undefined, { qty: r.qty, unitCost, value: r.qty * unitCost }));
+      r.history.push(historyEntry(actor, 'received', `Store received ${r.qty} ${r.unit} of ${r.itemName}${r.isTool && r.condition === 'damaged' ? ' (damaged)' : ''}`, undefined, { qty: r.qty, unitCost, value: r.qty * unitCost, condition: r.condition }));
       await r.save({ session: session ?? undefined });
       await this.notifications.notify(eid, [r.requestedBy], { type: 'inventory.return_received', title: `Return #${r.number} received`, body: 'Credited back to stock', link: '/inventory/requests?tab=returns' });
       this.audit.record(actor, 'inventory.return_received', 'stock_return', r._id, { number: r.number });

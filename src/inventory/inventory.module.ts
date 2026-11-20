@@ -7,7 +7,7 @@ import { CatalogService } from './catalog.service';
 import { InventoryController } from './inventory.controller';
 import {
   Bom, BomSchema, InventoryCategory, InventoryCategorySchema, InventoryGroup, InventoryGroupSchema, InventoryItem, InventoryItemSchema, LedgerEntry, LedgerEntrySchema, MaterialRequest, MaterialRequestSchema,
-  Movement, MovementSchema, Plant, PlantSchema, StockAdjustment, StockAdjustmentSchema, StockBalance, StockBalanceSchema, StockLocation, StockLocationSchema, StockReturn, StockReturnSchema, ToolIssue, ToolIssueSchema,
+  Movement, MovementSchema, Plant, PlantSchema, StockAdjustment, StockAdjustmentSchema, StockBalance, StockBalanceSchema, StockLocation, StockLocationSchema, StockReturn, StockReturnSchema,
 } from './inventory.schemas';
 import { LedgerService } from './ledger.service';
 import { PlantsService } from './plants.service';
@@ -34,7 +34,6 @@ import { ToolsService } from './tools.service';
       { name: StockReturn.name, schema: StockReturnSchema },
       { name: StockAdjustment.name, schema: StockAdjustmentSchema },
       { name: Bom.name, schema: BomSchema },
-      { name: ToolIssue.name, schema: ToolIssueSchema },
     ]),
   ],
   controllers: [InventoryController],

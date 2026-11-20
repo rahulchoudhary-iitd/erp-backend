@@ -369,7 +369,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(led.map((r: any) => r.qtyDelta).sort()).toEqual([-1, -2.5]);
   });
 
-  it('returnable tools: issued to a person and taken back, kept out of project cost and shown on their own', async () => {
+  it('returnable tools: requested by the in-charge, issued, accepted and returned like material, never part of cost', async () => {
     const { adminToken, adminId } = await h.createEnterprise('Tool Co', ['inventory', 'procurement', 'costing'], 'admin@tools.test');
     const a = h.api(adminToken);
     const id = (x: any) => x._id ?? x.id;
@@ -382,68 +382,71 @@ describe('projects, inventory and procurement (e2e)', () => {
     const dlId = id(dl);
     await a.patch(`/deliverables/${dlId}`, { ownerId: adminId }).expect(200);
 
-    // tools are never requested as material
-    const bad = await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: drill.id, qty: 1 }] }).expect(400);
-    expect(bad.body.message).toMatch(/Drill is a tool/);
-    await a.post('/inventory/tools/issues', { itemId: ply.id, qty: 1, issuedToId: adminId }).expect(400); // not a tool
+    // the in-charge asks for tools on a material request, next to material; the plant head approves
+    const mr = (await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: drill.id, qty: 2 }, { itemId: ply.id, qty: 1 }] }).expect(201)).body;
+    const [lDrill, lPly] = mr.lines.map(id);
+    expect(mr.lines.map((l: any) => l.isTool)).toEqual([true, false]);
+    await a.post(`/inventory/requests/${id(mr)}/approve`, { lines: [{ lineId: lDrill, approvedQty: 2 }, { lineId: lPly, approvedQty: 1 }] }).expect(201);
+    await a.post(`/inventory/requests/${id(mr)}/lines/${lDrill}/provide`, { qty: 2 }).expect(201);
+    await a.post(`/inventory/requests/${id(mr)}/lines/${lPly}/provide`, { qty: 1 }).expect(201);
+    // only the material is the deliverable's cost
+    expect((await a.get(`/deliverables/${dlId}`).expect(200)).body.materialCost).toBe(1000);
 
+    // issued but not yet accepted by the in-charge
+    let held = (await a.get('/inventory/tools').expect(200)).body;
+    expect(held.items).toEqual([expect.objectContaining({ name: 'Drill', projectName: 'Lobby', deliverableName: 'Reception desk', inChargeId: adminId, issuedQty: 2, awaitingQty: 2, withPeopleQty: 0, outQty: 2, outValue: 10000, acceptedBy: [] })]);
+    for (const m of (await a.get('/inventory/movements/pending').expect(200)).body) await a.post(`/inventory/movements/${m.id}/receive`).expect(201);
+    held = (await a.get('/inventory/tools').expect(200)).body;
+    expect(held.items[0]).toMatchObject({ awaitingQty: 0, withPeopleQty: 2, acceptedBy: [expect.any(String)] });
+    expect((await a.get(`/inventory/requests/${id(mr)}`).expect(200)).body.lines[0]).toMatchObject({ providedQty: 2, receivedQty: 2, status: 'fully_received' });
+
+    // still ours: off the shelf, counted as out; it cannot stop being a tool while out, and material held cannot become a tool
+    let row = (await a.get('/inventory/stock?kind=tools').expect(200)).body.items;
+    expect(row).toEqual([expect.objectContaining({ name: 'Drill', isTool: true, qty: 1, toolsOut: 2, toolsOutValue: 10000, toolsLost: 0 })]);
+    await a.patch(`/inventory/items/${drill.id}`, { isTool: false }).expect(400);
+    await a.patch(`/inventory/items/${ply.id}`, { isTool: true }).expect(400);
+
+    // the cost report keeps them apart: materials are the cost, tools are listed on their own
+    const pc = (await a.get(`/reports/projects/${id(project)}/cost`).expect(200)).body;
+    expect(pc.totals.materialCost).toBe(1000);
+    expect(pc.items.map((i: any) => i.name)).toEqual(['Plywood']);
+    expect(pc.tools).toEqual([expect.objectContaining({ name: 'Drill', deliverableName: 'Reception desk', outQty: 2 })]);
+    expect((await a.get(`/reports/deliverables/${dlId}/cost`).expect(200)).body.tools).toHaveLength(1);
+    // and so do the transactions: the deliverable's are its material, its tools come by type
+    expect((await a.get(`/inventory/ledger?deliverableId=${dlId}`).expect(200)).body.items.map((x: any) => x.type)).toEqual(['issue']);
+    expect((await a.get(`/inventory/ledger?deliverableId=${dlId}&type=tool_issue,tool_return`).expect(200)).body.items.map((x: any) => x.typeLabel)).toEqual(['Tool issued']);
+
+    // returned the same way: asked, approved, sent back, received by the store - back on the shelf at no cost to the deliverable
+    await a.post('/inventory/returns', { itemId: ply.id, deliverableId: dlId, qty: 1, condition: 'good' }).expect(400); // conditions are for tools
+    await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 3 }).expect(400); // holds 2
+    const ret = (await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 1, condition: 'damaged', reason: 'chuck loose' }).expect(201)).body;
+    expect(ret).toMatchObject({ isTool: true, condition: 'damaged' });
+    expect((await a.get('/inventory/tools').expect(200)).body.items[0]).toMatchObject({ returningQty: 1, outQty: 2 });
+    await a.post(`/inventory/returns/${id(ret)}/approve`).expect(201);
+    await a.post(`/inventory/returns/${id(ret)}/dispatch`).expect(201);
+    await a.post(`/inventory/returns/${id(ret)}/receive`).expect(201);
+    expect((await a.get(`/deliverables/${dlId}`).expect(200)).body.materialCost).toBe(1000);
+    row = (await a.get('/inventory/stock?kind=tools').expect(200)).body.items;
+    expect(row[0]).toMatchObject({ qty: 2, avgCost: 5000, toolsOut: 1 });
+
+    // a lost tool: reported with a reason, approved as a write-off - nothing comes back
+    await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 1, condition: 'lost' }).expect(400);
+    const lost = (await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 1, condition: 'lost', reason: 'stolen from site' }).expect(201)).body;
+    const done = (await a.post(`/inventory/returns/${id(lost)}/approve`).expect(201)).body;
+    expect(done).toMatchObject({ status: 'lost', unitCost: 5000 });
+    await a.post(`/inventory/returns/${id(lost)}/dispatch`).expect(400);
+    expect((await a.get('/inventory/tools').expect(200)).body.items).toEqual([]); // nothing out any more
+    const all = (await a.get('/inventory/tools?status=all').expect(200)).body;
+    expect(all.items[0]).toMatchObject({ issuedQty: 2, returnedQty: 1, lostQty: 1, outQty: 0, lostValue: 5000 });
+    expect((await a.get('/inventory/stock?kind=tools').expect(200)).body.items[0]).toMatchObject({ qty: 2, toolsOut: 0, toolsLost: 1 });
+    await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 1 }).expect(400); // holds none
+
+    // an in-charge sees only the deliverables they own
     const roleId = (await a.post('/roles', { name: 'Carpenter', permissions: ['inventory.request'] }).expect(201)).body.id;
     const other = await a.post('/users', { name: 'Fay', email: 'fay@tools.test', roleId }).expect(201);
     await h.http().post('/api/v1/auth/set-password').send({ token: new URL(other.body.setPasswordUrl).searchParams.get('token'), password: 'password1234' }).expect(200);
     const fay = h.api(await h.login('fay@tools.test', 'password1234'));
-    const fayId = other.body.id ?? other.body._id ?? other.body.user?.id;
-
-    const t1 = (await a.post('/inventory/tools/issues', { itemId: drill.id, qty: 2, issuedToId: adminId, deliverableId: dlId, expectedReturn: '2020-01-01', note: 'for the desk' }).expect(201)).body;
-    expect(t1).toMatchObject({ number: 1, qty: 2, unitCost: 5000, outQty: 2, outValue: 10000, status: 'out', overdue: true, projectName: 'Lobby', deliverableName: 'Reception desk' });
-    await fay.post('/inventory/tools/issues', { itemId: drill.id, qty: 1, issuedToId: fayId }).expect(403); // only the store issues
-    const t2 = (await a.post('/inventory/tools/issues', { itemId: drill.id, qty: 1, issuedToId: fayId }).expect(201)).body;
-    await a.post('/inventory/tools/issues', { itemId: drill.id, qty: 1, issuedToId: fayId }).expect(400); // none left on the shelf
-
-    // still ours: off the shelf but counted as out, and the item cannot stop being a tool while some are out
-    let row = (await a.get('/inventory/stock?kind=tools').expect(200)).body.items;
-    expect(row).toHaveLength(1);
-    expect(row[0]).toMatchObject({ name: 'Drill', isTool: true, qty: 0, toolsOut: 3, toolsOutValue: 15000, toolsLost: 0 });
-    expect((await a.get('/inventory/stock?kind=materials').expect(200)).body.items.map((x: any) => x.name)).toEqual(['Plywood']);
-    await a.patch(`/inventory/items/${drill.id}`, { isTool: false }).expect(400);
-
-    // never part of the deliverable's or project's cost; listed separately
-    expect((await a.get(`/deliverables/${dlId}`).expect(200)).body.materialCost).toBe(0);
-    const pc = (await a.get(`/reports/projects/${id(project)}/cost`).expect(200)).body;
-    expect(pc.totals.materialCost).toBe(0);
-    expect(pc.items).toEqual([]);
-    expect(pc.deliverables[0].materials).toEqual([]);
-    expect(pc.tools).toEqual([expect.objectContaining({ number: 1, name: 'Drill', issuedTo: expect.any(String), deliverableName: 'Reception desk', outQty: 2 })]);
-    expect((await a.get(`/reports/deliverables/${dlId}/cost`).expect(200)).body.tools).toHaveLength(1);
-
-    // a person sees only the tools issued to them
-    const mine = (await fay.get('/inventory/tools/issues').expect(200)).body;
-    expect(mine.items.map((x: any) => x.id)).toEqual([t2.id]);
-    await fay.get(`/inventory/tools/issues/${t1.id}`).expect(404);
-
-    // back in parts: good goes back on the shelf at the issue cost, lost needs a reason
-    await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 3, condition: 'good' }).expect(400);
-    let back = (await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 1, condition: 'good' }).expect(201)).body;
-    expect(back).toMatchObject({ returnedQty: 1, outQty: 1, status: 'partially_returned' });
-    await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 1, condition: 'lost' }).expect(400);
-    back = (await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 1, condition: 'lost', note: 'stolen from site' }).expect(201)).body;
-    expect(back).toMatchObject({ returnedQty: 1, lostQty: 1, outQty: 0, status: 'closed', overdue: false });
-    await a.post(`/inventory/tools/issues/${t2.id}/return`, { qty: 0.5, condition: 'damaged', note: 'chuck loose' }).expect(201);
-
-    row = (await a.get('/inventory/stock?kind=tools').expect(200)).body.items[0];
-    expect(row).toMatchObject({ qty: 1.5, toolsOut: 0.5, toolsLost: 1, avgCost: 5000 });
-    const out = (await a.get('/inventory/tools/issues?status=out').expect(200)).body;
-    expect(out.items.map((x: any) => x.id)).toEqual([t2.id]);
-    expect(out.totals).toMatchObject({ outQty: 0.5, outValue: 2500 });
-    expect((await a.get('/inventory/tools/issues?status=all').expect(200)).body.total).toBe(2);
-    const full = (await a.get(`/inventory/tools/issues/${t1.id}`).expect(200)).body;
-    expect(full.returns.map((x: any) => x.condition)).toEqual(['good', 'lost']);
-    expect(full.history.map((x: any) => x.action)).toEqual(['issued', 'returned', 'lost']);
-
-    // own transactions in the ledger, linked to the issue, never tied to the deliverable
-    const led = (await a.get(`/inventory/ledger?itemId=${drill.id}&type=tool_issue,tool_return`).expect(200)).body.items;
-    expect(led.map((x: any) => x.typeLabel).sort()).toEqual(['Tool issued', 'Tool issued', 'Tool returned', 'Tool returned']);
-    expect(led.every((x: any) => x.deliverableId === null && x.doc?.kind === 'tool_issue')).toBe(true);
-    expect((await a.get(`/inventory/ledger?deliverableId=${dlId}`).expect(200)).body.items).toEqual([]);
+    expect((await fay.get('/inventory/tools?status=all').expect(200)).body.items).toEqual([]);
   });
 
   it('items and categories can be re-filed under another category/group without touching stock', async () => {
@@ -499,12 +502,20 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(await qtyOf('Soft-close hinge')).toBe(10);
     expect(await qtyOf('Screw 1"')).toBe(0);
 
+    // a Tool column marks returnable tools (yes / no, blank = no); anything else is reported
+    p = (await a.post('/inventory/import', { preview: true, rows: [row('Drill', { isTool: 'Yes' }), row('Clamp', { isTool: 'maybe' }), row('Ladder', { isTool: 'n' })] }).expect(201)).body;
+    expect(p.rows.map((r: any) => r.isTool)).toEqual([true, false, false]);
+    expect(p.rows[1].errors).toEqual(['Tool "maybe" should be Yes or No']);
+    await a.post('/inventory/import', { rows: [row('Drill', { isTool: ' YES ' }), row('Ladder', { isTool: 'No' })] }).expect(201);
+    const tools = (await a.get('/inventory/stock?kind=tools').expect(200)).body.items.map((i: any) => i.name);
+    expect(tools).toEqual(['Drill']);
+
     // the same sheet again: every row is already in the catalog, nothing changes
     p = (await a.post('/inventory/import', { preview: true, rows: [row('Soft-close hinge')] }).expect(201)).body;
     expect(p.rows[0].errors[0]).toMatch(/already in the catalog/);
     await a.post('/inventory/import', { rows: [row('Soft-close hinge'), row('New thing')] }).expect(400);
     expect(await qtyOf('Soft-close hinge')).toBe(10);
-    expect(await count()).toBe(3);
+    expect(await count()).toBe(5);
 
     // other spellings, repeats in the sheet, reused SKUs, bad numbers and a missing price are all reported per row
     p = (await a.post('/inventory/import', { preview: true, rows: [

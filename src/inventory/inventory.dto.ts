@@ -87,6 +87,8 @@ export class ImportRowDto {
   @IsOptional() unit?: string;
   @IsOptional() sku?: string;
   @IsOptional() reorderLevel?: number;
+  /** "Tool" column: yes / no (blank = no) */
+  @IsOptional() isTool?: string | boolean;
   @IsOptional() openingQty?: number;
   @IsOptional() unitCost?: number;
   @IsOptional() @IsString() location?: string;
@@ -178,6 +180,8 @@ export class CreateReturnDto {
   @IsOptional() @IsString() reason?: string;
   /** store it goes back to (default: the store it was issued from) */
   @IsOptional() @IsMongoId() storeId?: string;
+  /** tools only: the state it comes back in; lost = it does not come back (needs a reason, approved as a write-off) */
+  @IsOptional() @IsIn(['good', 'damaged', 'lost']) condition?: 'good' | 'damaged' | 'lost';
 }
 export class ApproveReturnDto {
   /** the approver may send it to another store */
@@ -227,30 +231,11 @@ export class StoreToPlantQuery {
   @IsOptional() @IsIn(['json', 'csv', 'xlsx']) format?: 'json' | 'csv' | 'xlsx';
 }
 
-export class IssueToolDto {
-  @IsMongoId() itemId: string;
-  @IsNumber() @Min(0.0001) qty: number;
-  /** the person who takes the tool */
-  @IsMongoId() issuedToId: string;
-  @IsOptional() @IsMongoId() storeId?: string;
-  /** what it is used for (only to see where tools are; never costed) */
+export class ToolQuery {
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
-  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) expectedReturn?: string;
-  @IsOptional() @IsString() note?: string;
-}
-export class ReturnToolDto {
-  @IsNumber() @Min(0.0001) qty: number;
-  @IsIn(['good', 'damaged', 'lost']) condition: 'good' | 'damaged' | 'lost';
-  @IsOptional() @IsString() note?: string;
-}
-export class ToolQuery extends PageQuery {
-  /** out (still with someone, the default view), done, all, or an exact status */
-  @IsOptional() @IsString() status?: string;
   @IsOptional() @IsMongoId() itemId?: string;
-  @IsOptional() @IsMongoId() issuedToId?: string;
-  @IsOptional() @IsMongoId() projectId?: string;
-  @IsOptional() @IsMongoId() deliverableId?: string;
-  @IsOptional() @IsMongoId() storeId?: string;
-  @IsOptional() @IsString() mine?: string;
+  /** out (default: still out or waiting to be accepted) | all */
+  @IsOptional() @IsIn(['out', 'all']) status?: string;
+  @IsOptional() @IsString() q?: string;
 }
