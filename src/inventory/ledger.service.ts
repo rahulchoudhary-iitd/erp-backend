@@ -9,7 +9,7 @@ import { Deliverable, Project } from '../projects/projects.schemas';
 import { InventoryItem, LedgerEntry, MaterialRequest, StockAdjustment, StockLocation, StockReturn } from './inventory.schemas';
 
 const TYPE_LABEL: Record<string, string> = {
-  opening: 'Opening stock', purchase_receipt: 'Purchase received', local_purchase: 'Local purchase', issue: 'Issued to work', consume: 'Consumed', return_in: 'Returned to store',
+  opening: 'Opening stock', purchase_receipt: 'Purchase received', purchase_return: 'Returned to vendor', tool_issue: 'Tool issued', tool_return: 'Tool returned', local_purchase: 'Local purchase', issue: 'Issued to work', consume: 'Consumed', return_in: 'Returned to store',
   return_out: 'Returned out', transfer_out: 'Transfer out', transfer_in: 'Transfer in', adjustment: 'Adjustment',
 };
 
@@ -86,11 +86,14 @@ export class LedgerService {
       adjIds.length ? this.adjustments.find({ _id: { $in: adjIds } }).select('number reason kind').lean() : [],
     ]);
     const retM = new Map((rets as any[]).map((x) => [String(x._id), x]));
+    const toolIds = rows.filter((r: any) => r.refType === 'tool_issue').map((r: any) => r.refId);
+    const toolM = new Map((toolIds.length ? await this.ledger.db.collection('tool_issues').find({ _id: { $in: toolIds } }).project({ number: 1 }).toArray() : []).map((x: any) => [String(x._id), x]));
     const adjM = new Map((adjs as any[]).map((x) => [String(x._id), x]));
     const doc = (r: any) => {
       if (r.refType === 'request_line') { const rq = reqByLine.get(String(r.refId)); return rq ? { kind: 'request', number: rq.number, id: String(rq._id), label: `Request #${rq.number}` } : null; }
       if (r.refType === 'return') { const x = retM.get(String(r.refId)); return x ? { kind: 'return', number: x.number, id: String(x._id), label: `Return #${x.number}` } : null; }
       if (r.refType === 'adjustment') { const x = adjM.get(String(r.refId)); return x ? { kind: 'adjustment', number: x.number, id: String(x._id), label: `Adjustment #${x.number}` } : null; }
+      if (r.refType === 'tool_issue') { const x = toolM.get(String(r.refId)); return x ? { kind: 'tool_issue', number: x.number, id: String(x._id), label: `Tool issue #${x.number}` } : null; }
       if (r.refType === 'po_line') return { kind: 'purchase_order', label: (r.note ?? '').split(' · ')[0] || 'Purchase order' };
       return null;
     };

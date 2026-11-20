@@ -10,6 +10,7 @@ import { AuditService } from '../audit/audit.service';
 import { Bom, InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, StockBalance, StockLocation, Movement } from './inventory.schemas';
 import { stockChangeDenied } from './plants.service';
 import { StockEngine } from './stock.engine';
+import { ToolsService } from './tools.service';
 
 /** "  Teak   wood " and "teak wood" are the same item: names are compared trimmed, with single spaces, ignoring case */
 export const itemKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -31,6 +32,7 @@ export class CatalogService {
     private readonly engine: StockEngine,
     private readonly tx: TxService,
     private readonly audit: AuditService,
+    private readonly tools: ToolsService,
   ) {}
 
   // ---------------------------------------------------------------- locations
@@ -174,6 +176,10 @@ export class CatalogService {
       patch.groupId = cat.groupId;
       patch.categoryId = cat._id;
     }
+    if (dto.isTool === false) {
+      const out = (await this.tools.outByItem(eid, [oid(id)])).get(id)?.out ?? 0;
+      if (out > 1e-9) throw new BadRequestException(`${out} of this tool is still issued to people - take it back before making it a material`);
+    }
     const item = await this.items.findOneAndUpdate({ _id: oid(id), enterpriseId: oid(eid) }, patch, { new: true });
     if (!item) throw new NotFoundException('Item not found');
     this.audit.record(actor, 'inventory.item_updated', 'item', item._id);
@@ -187,8 +193,10 @@ export class CatalogService {
   }
 
   /** Items with stock per location, total value and a low-stock flag. */
-  async stock(eid: string, q: { q?: string; categoryId?: string; groupId?: string; locationId?: string; plantId?: string; lowOnly?: boolean; page?: number; limit?: number; includeInactive?: boolean }) {
+  async stock(eid: string, q: { q?: string; categoryId?: string; groupId?: string; locationId?: string; plantId?: string; lowOnly?: boolean; page?: number; limit?: number; includeInactive?: boolean; kind?: string }) {
     const filter: any = { enterpriseId: oid(eid) };
+    if (q.kind === 'tools') filter.isTool = true;
+    else if (q.kind === 'materials') filter.isTool = { $ne: true };
     if (!q.includeInactive) filter.active = true;
     if (q.categoryId) filter.categoryId = oid(q.categoryId);
     if (q.groupId) filter.groupId = oid(q.groupId);
@@ -208,13 +216,16 @@ export class CatalogService {
     const transit = new Map<string, number>((await this.movements.aggregate([{ $match: { enterpriseId: oid(eid), type: 'issue', status: 'dispatched' } }, { $group: { _id: '$itemId', qty: { $sum: '$qty' } } }])).map((t) => [String(t._id), r4(t.qty)]));
     const by = new Map<string, typeof bal>();
     for (const b of bal) by.set(String(b.itemId), [...(by.get(String(b.itemId)) ?? []), b]);
+    // tools: how many are out with people (not on the shelf, still ours) and lost
+    const toolOut = await this.tools.outByItem(eid, all.filter((i: any) => i.isTool).map((i) => i._id));
 
     let rows = all.map((i: any) => {
       const bs = (by.get(String(i._id)) ?? []).filter((b) => b.qty !== 0);
       const qty = r4(bs.reduce((a, b) => a + b.qty, 0));
       const value = r2(bs.reduce((a, b) => a + b.qty * b.avgCost, 0));
       return {
-        id: String(i._id), name: i.name, sku: i.sku, unit: i.unit, active: i.active, reorderLevel: i.reorderLevel,
+        id: String(i._id), name: i.name, sku: i.sku, unit: i.unit, active: i.active, reorderLevel: i.reorderLevel, isTool: !!i.isTool,
+        ...(i.isTool ? { toolsOut: toolOut.get(String(i._id))?.out ?? 0, toolsOutValue: toolOut.get(String(i._id))?.outValue ?? 0, toolsLost: toolOut.get(String(i._id))?.lost ?? 0 } : {}),
         categoryId: String(i.categoryId), category: cats.get(String(i.categoryId)), groupId: String(i.groupId), group: grps.get(String(i.groupId)),
         qty, dispatchedNotReceived: transit.get(String(i._id)) ?? 0, value, avgCost: qty > 0 ? r4(value / qty) : 0, low: i.reorderLevel !== null && i.reorderLevel !== undefined && qty <= i.reorderLevel,
         locations: bs.map((b) => ({ locationId: String(b.locationId), name: locs.get(String(b.locationId)), plantId: locPlant.get(String(b.locationId)) ?? null, qty: b.qty, avgCost: b.avgCost, value: r2(b.qty * b.avgCost) })),

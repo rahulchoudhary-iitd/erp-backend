@@ -33,6 +33,11 @@ export class InventoryItem {
   @Prop() description?: string;
   /** Alert when the total across all locations falls to or below this */
   @Prop({ type: Number, default: null }) reorderLevel?: number | null;
+  /**
+   * A returnable tool (drill, clamp, ladder...): bought and stocked like any item, but issued to a person and returned
+   * rather than consumed - never through material requests and never part of a project's or deliverable's cost.
+   */
+  @Prop({ default: false }) isTool: boolean;
   @Prop({ default: true }) active: boolean;
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
 }
@@ -97,7 +102,7 @@ export const StockBalanceSchema = SchemaFactory.createForClass(StockBalance);
 StockBalanceSchema.index({ itemId: 1, locationId: 1 }, { unique: true });
 StockBalanceSchema.index({ enterpriseId: 1, locationId: 1 });
 
-export type LedgerType = 'opening' | 'purchase_receipt' | 'local_purchase' | 'issue' | 'consume' | 'return_in' | 'return_out' | 'transfer_out' | 'transfer_in' | 'adjustment';
+export type LedgerType = 'opening' | 'purchase_receipt' | 'purchase_return' | 'tool_issue' | 'tool_return' | 'local_purchase' | 'issue' | 'consume' | 'return_in' | 'return_out' | 'transfer_out' | 'transfer_in' | 'adjustment';
 
 /** Append-only. Balances can always be re-derived from this. */
 @Schema({ collection: 'stock_ledger', ...baseOptions, timestamps: { createdAt: true, updatedAt: false } })
@@ -305,3 +310,61 @@ export class Bom {
 }
 export const BomSchema = SchemaFactory.createForClass(Bom);
 BomSchema.index({ enterpriseId: 1, name: 1 }, { unique: true });
+
+export const TOOL_CONDITIONS = ['good', 'damaged', 'lost'] as const;
+export type ToolCondition = (typeof TOOL_CONDITIONS)[number];
+
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
+export class ToolReturnEntry {
+  _id: Types.ObjectId;
+  @Prop({ required: true }) qty: number;
+  /** good / damaged: back into the store at the issue cost; lost: never comes back (written off, still not project cost) */
+  @Prop({ type: String, enum: TOOL_CONDITIONS, required: true }) condition: ToolCondition;
+  @Prop() note?: string;
+  @Prop({ type: Types.ObjectId }) receivedBy?: Types.ObjectId;
+  @Prop({ default: () => new Date() }) at: Date;
+}
+const ToolReturnEntrySchema = SchemaFactory.createForClass(ToolReturnEntry);
+
+/**
+ * A returnable tool handed out from a store to a person, optionally for a project / deliverable. The stock leaves the
+ * store (ledger "tool_issue") at its average cost and comes back ("tool_return") at the same cost; nothing is ever
+ * booked to the project or deliverable, which are kept only to see who uses what where.
+ */
+@Schema({ collection: 'tool_issues', ...baseOptions })
+export class ToolIssue {
+  @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
+  @Prop() itemName: string;
+  @Prop() unit: string;
+  @Prop({ type: Types.ObjectId, required: true }) storeId: Types.ObjectId;
+  @Prop() storeName?: string;
+  @Prop({ type: Types.ObjectId, default: null }) plantId?: Types.ObjectId | null;
+  @Prop({ required: true }) qty: number;
+  /** the store's average cost when issued: what comes back goes back in at this cost */
+  @Prop({ required: true }) unitCost: number;
+  @Prop({ type: Types.ObjectId, required: true }) issuedTo: Types.ObjectId;
+  @Prop() issuedToName?: string;
+  @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
+  @Prop() projectName?: string;
+  @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  @Prop() deliverableName?: string;
+  /** yyyy-mm-dd */
+  @Prop() expectedReturn?: string;
+  @Prop() note?: string;
+  @Prop({ default: 0 }) returnedQty: number;
+  @Prop({ default: 0 }) lostQty: number;
+  /** out: nothing back yet; partially_returned; returned: all back; closed: nothing out, some lost */
+  @Prop({ enum: ['out', 'partially_returned', 'returned', 'closed'], default: 'out' }) status: string;
+  @Prop({ type: [ToolReturnEntrySchema], default: [] }) returns: ToolReturnEntry[];
+  @Prop({ type: Types.ObjectId, required: true }) issuedBy: Types.ObjectId;
+  @Prop({ type: [HistoryEntrySchema], default: [] }) history: any[];
+}
+export const ToolIssueSchema = SchemaFactory.createForClass(ToolIssue);
+ToolIssueSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
+ToolIssueSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });
+ToolIssueSchema.index({ enterpriseId: 1, issuedTo: 1, status: 1 });
+ToolIssueSchema.index({ enterpriseId: 1, projectId: 1 });
+ToolIssueSchema.index({ enterpriseId: 1, deliverableId: 1 });
+ToolIssueSchema.index({ enterpriseId: 1, itemId: 1 });

@@ -103,8 +103,11 @@ export class PoLine {
   @Prop({ required: true }) qty: number;
   @Prop({ required: true }) unitPrice: number;
   @Prop({ required: true }) lineTotal: number;
+  /** everything that ever arrived on this line (gross: returns are counted separately in returnedQty) */
   @Prop({ default: 0 }) receivedQty: number;
-  /** ordered but will not be received: closed short while the rest of the order carries on */
+  /** sent back to the vendor after receipt; what is kept is receivedQty - returnedQty */
+  @Prop({ default: 0 }) returnedQty: number;
+  /** ordered but will not be received: closed short while the rest of the order carries on (also returns the vendor credits instead of replacing) */
   @Prop({ default: 0 }) closedQty: number;
   @Prop({ enum: ['reorder', 'not_needed'] }) closedMode?: 'reorder' | 'not_needed';
   @Prop() closedReason?: string;
@@ -129,6 +132,56 @@ export class PoCharge {
   @Prop() note?: string;
 }
 const PoChargeSchema = SchemaFactory.createForClass(PoCharge);
+
+export const RETURN_MODES = ['replace', 'reorder', 'not_needed'] as const;
+export type ReturnMode = (typeof RETURN_MODES)[number];
+
+@Schema({ _id: false })
+export class PoReturnLine {
+  @Prop({ type: Types.ObjectId, required: true }) lineId: Types.ObjectId;
+  @Prop() itemName: string;
+  @Prop() unit: string;
+  @Prop({ required: true }) qty: number;
+  @Prop({ required: true }) unitPrice: number;
+  /** qty x unitPrice: what the vendor owes back when the return is credited */
+  @Prop({ required: true }) value: number;
+  /** the flat charges that had gone into the cost of these units and came out of stock with them */
+  @Prop({ default: 0 }) charge: number;
+}
+const PoReturnLineSchema = SchemaFactory.createForClass(PoReturnLine);
+
+/**
+ * Goods sent back to the vendor after they were received (damaged, wrong, excess...). Any part of any line, any
+ * number of times, up to what is still held from the order. The vendor either
+ *   replace    - sends them again: the quantity is due on this order again, the goods are not credited, or
+ *   reorder / not_needed - credits them: the quantity is closed on this order and goes back to the purchase request
+ *                to be ordered again, or is dropped as not needed.
+ * Like an order, a return carries its own flat charges (return freight, loading...) and round off. The charges are
+ * borne by us, the returner: the vendor deducts them from what it credits (bought at 100 + 5, refunded 100 - 6). On a
+ * replacement nothing is credited, so they add to what is payable. They never touch stock cost, and the order's own
+ * charges are never credited.
+ */
+@Schema({ _id: true, toJSON: baseOptions.toJSON })
+export class PoReturn {
+  _id: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ type: String, enum: RETURN_MODES, required: true }) mode: ReturnMode;
+  @Prop({ type: [PoReturnLineSchema], default: [] }) lines: PoReturnLine[];
+  /** goods value: qty x unit price over the lines */
+  @Prop({ required: true }) value: number;
+  /** what sending the goods back costs us, the returner: deducted from the vendor's credit */
+  @Prop({ type: [PoChargeSchema], default: [] }) charges: PoCharge[];
+  @Prop({ default: 0 }) chargesTotal: number;
+  /** signed adjustment of the credit to a whole amount, as on the debit note */
+  @Prop({ default: 0 }) roundOff: number;
+  /** owed back by the vendor: goods (credited modes only) - charges + round off; negative when we owe the vendor */
+  @Prop({ default: 0 }) credit: number;
+  @Prop({ required: true }) reason: string;
+  @Prop() note?: string;
+  @Prop({ type: Types.ObjectId }) returnedBy?: Types.ObjectId;
+  @Prop({ default: () => new Date() }) returnedAt: Date;
+}
+const PoReturnSchema = SchemaFactory.createForClass(PoReturn);
 
 @Schema({ collection: 'purchase_orders', ...baseOptions })
 export class PurchaseOrder {
@@ -155,6 +208,9 @@ export class PurchaseOrder {
   @Prop({ default: 0 }) roundOff: number;
   /** how much of chargesTotal has gone into stock cost through receipts */
   @Prop({ default: 0 }) chargesBooked: number;
+  @Prop({ type: [PoReturnSchema], default: [] }) returns: PoReturn[];
+  /** owed back by the vendor over all returns: totalAmount - creditTotal is payable */
+  @Prop({ default: 0 }) creditTotal: number;
   @Prop({ type: [PoLineSchema], default: [] }) lines: PoLine[];
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) approvedBy?: Types.ObjectId;

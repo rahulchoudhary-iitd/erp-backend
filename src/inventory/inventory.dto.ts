@@ -32,6 +32,8 @@ export class ItemDto {
   @IsString() @IsNotEmpty() unit: string;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsNumber() @Min(0) reorderLevel?: number;
+  /** a returnable tool: issued to people and returned, never part of project cost */
+  @IsOptional() @IsBoolean() isTool?: boolean;
   @IsOptional() @IsNumber() @Min(0) openingQty?: number;
   @IsOptional() @IsNumber() @Min(0) openingUnitCost?: number;
   @IsOptional() @IsMongoId() openingLocationId?: string;
@@ -45,6 +47,7 @@ export class UpdateItemDto {
   @IsOptional() @IsString() @IsNotEmpty() unit?: string;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsNumber() @Min(0) reorderLevel?: number | null;
+  @IsOptional() @IsBoolean() isTool?: boolean;
   @IsOptional() @IsBoolean() active?: boolean;
 }
 
@@ -55,6 +58,8 @@ export class StockQuery extends PageQuery {
   @IsOptional() @IsMongoId() locationId?: string;
   @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsString() lowOnly?: string;
+  /** tools | materials (default both) */
+  @IsOptional() @IsIn(['tools', 'materials']) kind?: string;
   @IsOptional() @IsString() includeInactive?: string;
 }
 
@@ -220,4 +225,32 @@ export class StoreToPlantQuery {
   @IsOptional() @IsMongoId() categoryId?: string;
   @IsOptional() @IsMongoId() itemId?: string;
   @IsOptional() @IsIn(['json', 'csv', 'xlsx']) format?: 'json' | 'csv' | 'xlsx';
+}
+
+export class IssueToolDto {
+  @IsMongoId() itemId: string;
+  @IsNumber() @Min(0.0001) qty: number;
+  /** the person who takes the tool */
+  @IsMongoId() issuedToId: string;
+  @IsOptional() @IsMongoId() storeId?: string;
+  /** what it is used for (only to see where tools are; never costed) */
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsMongoId() deliverableId?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) expectedReturn?: string;
+  @IsOptional() @IsString() note?: string;
+}
+export class ReturnToolDto {
+  @IsNumber() @Min(0.0001) qty: number;
+  @IsIn(['good', 'damaged', 'lost']) condition: 'good' | 'damaged' | 'lost';
+  @IsOptional() @IsString() note?: string;
+}
+export class ToolQuery extends PageQuery {
+  /** out (still with someone, the default view), done, all, or an exact status */
+  @IsOptional() @IsString() status?: string;
+  @IsOptional() @IsMongoId() itemId?: string;
+  @IsOptional() @IsMongoId() issuedToId?: string;
+  @IsOptional() @IsMongoId() projectId?: string;
+  @IsOptional() @IsMongoId() deliverableId?: string;
+  @IsOptional() @IsMongoId() storeId?: string;
+  @IsOptional() @IsString() mine?: string;
 }

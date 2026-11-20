@@ -5,7 +5,7 @@ import { Model, Types } from 'mongoose';
 import { oid } from '../common/db/objectid';
 import { toCsv } from '../common/utils/csv';
 import { r2, r4 } from '../common/utils/num';
-import { InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation } from '../inventory/inventory.schemas';
+import { InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation, ToolIssue } from '../inventory/inventory.schemas';
 import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { AuthUser } from '../common/decorators';
 import { ExecCostEntry } from '../execution/execution.schemas';
@@ -46,7 +46,20 @@ export class ReportsService {
     @InjectModel(InventoryGroup.name) private readonly groups: Model<InventoryGroup>,
     @InjectModel(InventoryCategory.name) private readonly categoriesModel: Model<InventoryCategory>,
     @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
+    @InjectModel(ToolIssue.name) private readonly toolIssues: Model<ToolIssue>,
   ) {}
+
+  /**
+   * Tools used on a project or deliverable: shown on their own and never part of its cost (they come back to the store).
+   * One row per issue, with what is still out and what was lost.
+   */
+  private async toolsOf(eid: string, scope: { projectId?: Types.ObjectId; deliverableId?: Types.ObjectId }) {
+    const rows = await this.toolIssues.find({ enterpriseId: oid(eid), ...scope }).sort({ createdAt: -1 }).lean();
+    return rows.map((t) => {
+      const out = r4(t.qty - t.returnedQty - t.lostQty);
+      return { id: String(t._id), number: t.number, itemId: String(t.itemId), name: t.itemName, unit: t.unit, issuedTo: t.issuedToName ?? null, deliverableId: t.deliverableId ? String(t.deliverableId) : null, deliverableName: t.deliverableName ?? null, store: t.storeName ?? null, issuedAt: (t as any).createdAt, expectedReturn: t.expectedReturn ?? null, qty: t.qty, returnedQty: t.returnedQty, lostQty: t.lostQty, outQty: out, outValue: r2(out * t.unitCost), lostValue: r2(t.lostQty * t.unitCost), status: t.status };
+    });
+  }
 
   /**
    * Every inventory item issued to / returned from / wasted on each deliverable (key = deliverable id), plus, with `siteProjectId`,
@@ -95,6 +108,8 @@ export class ReportsService {
     return {
       deliverable: { id: String(d._id), name: d.name, materialCost: d.materialCost, laborCost: d.laborCost, totalCost: d.totalCost, trackedMinutes: d.trackedMinutes },
       materials,
+      /** not part of the cost */
+      tools: await this.toolsOf(eid, { deliverableId: d._id }),
       labourByStage: stages.map((s) => ({ stage: s._id ?? 'unknown', hours: r4(s.hours), cost: r2(s.cost) })),
     };
   }
@@ -154,6 +169,8 @@ export class ReportsService {
       deliverables: rows,
       siteMaterials,
       items,
+      /** tools issued for the project (any deliverable or none): listed separately, never part of the cost */
+      tools: await this.toolsOf(eid, { projectId: p._id }),
       totals: { materialCost: total('materialCost'), laborCost: total('laborCost'), directMaterialCost: total('directMaterialCost'), totalCost },
       budgetUsedPct: budget ? r2((totalCost / budget) * 100) : null,
     };
@@ -162,8 +179,8 @@ export class ReportsService {
   /** What is still due from vendors, and what has been dispatched but not yet received. */
   async pendingReceipts(eid: string) {
     const pos = await this.pos.find({ enterpriseId: oid(eid), status: { $in: ['approved', 'partially_received'] } }).lean();
-    const dueOf = (l: { qty: number; receivedQty: number; closedQty?: number }) => l.qty - l.receivedQty - (l.closedQty ?? 0);
-    const vendorDue = pos.flatMap((po) => po.lines.filter((l) => dueOf(l) > 1e-9).map((l) => ({ poNumber: po.poNumber, vendor: po.vendorSnapshot?.name, item: l.itemName, unit: l.unit, ordered: l.qty, received: l.receivedQty, due: r4(dueOf(l)), value: r2(dueOf(l) * l.unitPrice), expectedDate: po.expectedDate ?? null, deliverTo: po.deliverToName })));
+    const dueOf = (l: { qty: number; receivedQty: number; returnedQty?: number; closedQty?: number }) => l.qty - l.receivedQty + (l.returnedQty ?? 0) - (l.closedQty ?? 0);
+    const vendorDue = pos.flatMap((po) => po.lines.filter((l) => dueOf(l) > 1e-9).map((l) => ({ poNumber: po.poNumber, vendor: po.vendorSnapshot?.name, item: l.itemName, unit: l.unit, ordered: l.qty, received: r4(l.receivedQty - (l.returnedQty ?? 0)), due: r4(dueOf(l)), value: r2(dueOf(l) * l.unitPrice), expectedDate: po.expectedDate ?? null, deliverTo: po.deliverToName })));
     const mvs = await this.movements.find({ enterpriseId: oid(eid), status: 'dispatched' }).lean();
     const items = new Map((await this.items.find({ _id: { $in: mvs.map((m) => m.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
@@ -172,7 +189,7 @@ export class ReportsService {
   }
 
   async purchases(eid: string, from?: string, to?: string): Promise<Table & { totals: { amount: number } }> {
-    const match: any = { enterpriseId: oid(eid), type: 'purchase_receipt' };
+    const match: any = { enterpriseId: oid(eid), type: { $in: ['purchase_receipt', 'purchase_return'] } };
     if (from || to) match.createdAt = { ...(from ? { $gte: new Date(from) } : {}), ...(to ? { $lte: new Date(`${to}T23:59:59.999Z`) } : {}) };
     const rows = await this.ledger.find(match).sort({ createdAt: 1 }).lean();
     const items = new Map((await this.items.find({ _id: { $in: rows.map((r) => r.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));

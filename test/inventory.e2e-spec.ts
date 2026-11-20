@@ -294,6 +294,158 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(o.history.map((x: any) => x.action)).toEqual(['created', 'approved', 'received', 'line_closed', 'received', 'line_closed']);
   });
 
+  it('returns received goods to the vendor: part of a line, fractions, to be replaced or credited', async () => {
+    const { adminToken } = await h.createEnterprise('PO Return Co', ['inventory', 'procurement'], 'admin@poreturn.test');
+    const a = h.api(adminToken);
+    const id = (x: any) => x._id ?? x.id;
+    const g = (await a.post('/inventory/groups', { name: 'Raw' }).expect(201)).body;
+    const c = (await a.post('/inventory/categories', { groupId: g.id, name: 'Misc' }).expect(201)).body;
+    const ply = (await a.post('/inventory/items', { categoryId: c.id, name: 'Plywood 18mm', unit: 'sheet', openingQty: 10, openingUnitCost: 1000 }).expect(201)).body;
+    const hinge = (await a.post('/inventory/items', { categoryId: c.id, name: 'Hinge', unit: 'pcs' }).expect(201)).body;
+    const v = (await a.post('/procurement/vendors', { name: 'Vendor One' }).expect(201)).body;
+    const pr = (await a.post('/procurement/requests', { lines: [{ itemId: ply.id, qty: 20 }, { itemId: hinge.id, qty: 100 }] }).expect(201)).body;
+    const allocs: any[] = [];
+    for (const [ln, qty, price] of [[id(pr.lines[0]), 20, 1200], [id(pr.lines[1]), 100, 40]] as const) {
+      const qd = (await a.post(`/procurement/requests/${id(pr)}/lines/${ln}/quotes`, { vendorId: id(v), unitPrice: price, quantityOffered: qty }).expect(201)).body;
+      const quoteId = id(qd.lines.find((l: any) => id(l) === ln).quotes[0]);
+      await a.post(`/procurement/requests/${id(pr)}/lines/${ln}/quotes/${quoteId}/allocate`, { qty }).expect(201);
+      allocs.push({ prId: id(pr), lineId: ln, quoteId });
+    }
+    // goods 28000 + 280 delivery: 12 per sheet, 0.40 per hinge
+    const po = (await a.post('/procurement/orders', { vendorId: id(v), allocations: allocs, charges: [{ type: 'delivery', amount: 280 }] }).expect(201)).body;
+    const poId = id(po);
+    const [poPly, poHinge] = po.lines.map(id);
+    const ret = (body: any) => a.post(`/procurement/orders/${poId}/return`, body);
+    const r = (n: number) => Math.round(n * 100) / 100;
+    await ret({ lines: [{ lineId: poPly, qty: 1 }], mode: 'replace', reason: 'damaged' }).expect(400); // nothing received yet
+    await a.post(`/procurement/orders/${poId}/approve`).expect(201);
+    await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poPly, qty: 20 }, { lineId: poHinge, qty: 100 }] }).expect(201);
+    const plyStock = async () => (await a.get('/inventory/stock').expect(200)).body.items.find((i: any) => i.name === 'Plywood 18mm');
+    expect((await plyStock()).avgCost).toBeCloseTo((10000 + 20 * 1212) / 30, 2);
+
+    await ret({ lines: [{ lineId: poPly, qty: 20.5 }], mode: 'replace', reason: 'damaged' }).expect(400); // only 20 held
+    await ret({ lines: [{ lineId: poPly, qty: 1 }], mode: 'replace', reason: ' ' }).expect(400); // a reason is required
+    await ret({ lines: [{ lineId: poPly, qty: 1 }], mode: 'swap', reason: 'x' }).expect(400);
+
+    // 2.5 sheets damaged, vendor will replace: they leave at what they cost (1212) and are due on the order again
+    await ret({ lines: [{ lineId: poPly, qty: 2.5 }], mode: 'replace', reason: 'x', roundOff: 1 }).expect(400); // round off under 1
+    // the returner bears the return freight: with nothing credited on a replacement, it adds to what we pay the vendor
+    let o = (await ret({ lines: [{ lineId: poPly, qty: 2.5 }], mode: 'replace', reason: 'damaged in transit', charges: [{ type: 'delivery', amount: 20 }] }).expect(201)).body;
+    expect(o.status).toBe('partially_received');
+    expect(o.lines[0]).toMatchObject({ receivedQty: 20, returnedQty: 2.5, closedQty: 0, status: 'partially_received' });
+    expect(o).toMatchObject({ chargesBooked: 250, creditTotal: -20 });
+    expect(o.returns[0]).toMatchObject({ chargesTotal: 20, credit: -20 });
+    let s = await plyStock();
+    expect(s.qty).toBe(27.5);
+    expect(s.avgCost).toBeCloseTo((10000 + 20 * 1212 - 2.5 * 1212) / 27.5, 2);
+    await a.post(`/procurement/orders/${poId}/receive`, { lines: [{ lineId: poPly, qty: 2.5 }] }).expect(201); // the replacement, again at 1212
+    s = await plyStock();
+    expect(s.avgCost).toBeCloseTo((10000 + 20 * 1212) / 30, 2);
+
+    // 10 hinges wrong size, credited and not needed: the vendor refunds 400 less our 49.50 loading, + 0.50 round off
+    o = (await ret({ lines: [{ lineId: poHinge, qty: 10 }], mode: 'not_needed', reason: 'wrong size', charges: [{ type: 'loading', amount: 49.5 }], roundOff: 0.5 }).expect(201)).body;
+    expect(o.status).toBe('closed');
+    expect(o.lines[1]).toMatchObject({ receivedQty: 100, returnedQty: 10, closedQty: 10, status: 'closed' });
+    expect(o.creditTotal).toBe(-20 + 351);
+    expect(o.returns[1]).toMatchObject({ value: 400, chargesTotal: 49.5, roundOff: 0.5, credit: 351 });
+
+    // 1 sheet credited, to be bought again: open on the purchase request
+    await ret({ lines: [{ lineId: poPly, qty: 1 }], mode: 'reorder', reason: 'warped' }).expect(201);
+    const r3 = (await a.get(`/procurement/orders/${poId}`).expect(200)).body.returns[2];
+    await a.put(`/procurement/orders/${poId}/returns/${r3.id}/charges`, { charges: [{ type: 'other', amount: 10 }] }).expect(400); // a reason is required
+    await a.put(`/procurement/orders/${poId}/returns/${r3.id}/charges`, { charges: [{ type: 'other', amount: 10, note: 'packing' }], roundOff: -0.25, reason: 'transporter bill' }).expect(200);
+    const full = (await a.get(`/procurement/orders/${poId}`).expect(200)).body;
+    expect(full).toMatchObject({ creditTotal: -20 + 351 + 1189.75, payable: r(28280 - 1520.75), returnChargesTotal: 79.5, status: 'closed' });
+    expect(full.lines[0]).toMatchObject({ receivedQty: 22.5, returnedQty: 3.5, closedQty: 1, held: 19, pending: 0 });
+    expect(full.returns.map((r: any) => [r.number, r.mode, r.value])).toEqual([[1, 'replace', 3000], [2, 'not_needed', 400], [3, 'reorder', 1200]]);
+    expect(full.returns.map((x: any) => x.credit)).toEqual([-20, 351, 1189.75]);
+    expect(full.returns[0]).toMatchObject({ reason: 'damaged in transit', returnedByName: expect.any(String), lines: [{ qty: 2.5, charge: 30 }] });
+    expect(full.history.map((x: any) => x.action)).toEqual(['created', 'approved', 'received', 'returned', 'received', 'returned', 'returned', 'return_charges_changed']);
+    const prl = (await a.get(`/procurement/requests/${id(pr)}`).expect(200)).body.lines;
+    expect(prl[0]).toMatchObject({ quantity: 20, receivedQty: 19, allocatedQty: 19, closedQty: 0, status: 'partially_received' });
+    expect(prl[1]).toMatchObject({ quantity: 100, receivedQty: 90, closedQty: 10, status: 'fully_received' });
+    expect((await plyStock()).qty).toBe(29);
+    const led = (await a.get(`/inventory/ledger?itemId=${ply.id}&type=purchase_return`).expect(200)).body.items;
+    expect(led.map((r: any) => r.qtyDelta).sort()).toEqual([-1, -2.5]);
+  });
+
+  it('returnable tools: issued to a person and taken back, kept out of project cost and shown on their own', async () => {
+    const { adminToken, adminId } = await h.createEnterprise('Tool Co', ['inventory', 'procurement', 'costing'], 'admin@tools.test');
+    const a = h.api(adminToken);
+    const id = (x: any) => x._id ?? x.id;
+    const g = (await a.post('/inventory/groups', { name: 'Equipment' }).expect(201)).body;
+    const c = (await a.post('/inventory/categories', { groupId: g.id, name: 'Power tools' }).expect(201)).body;
+    const drill = (await a.post('/inventory/items', { categoryId: c.id, name: 'Drill', unit: 'pcs', isTool: true, openingQty: 3, openingUnitCost: 5000 }).expect(201)).body;
+    const ply = (await a.post('/inventory/items', { categoryId: c.id, name: 'Plywood', unit: 'sheet', openingQty: 5, openingUnitCost: 1000 }).expect(201)).body;
+    const project = (await a.post('/projects', { name: 'Lobby', customer: { name: 'Acme' } }).expect(201)).body;
+    const dl = (await a.post(`/projects/${id(project)}/deliverables`, { name: 'Reception desk', kind: 'furniture' }).expect(201)).body;
+    const dlId = id(dl);
+    await a.patch(`/deliverables/${dlId}`, { ownerId: adminId }).expect(200);
+
+    // tools are never requested as material
+    const bad = await a.post('/inventory/requests', { deliverableId: dlId, lines: [{ itemId: drill.id, qty: 1 }] }).expect(400);
+    expect(bad.body.message).toMatch(/Drill is a tool/);
+    await a.post('/inventory/tools/issues', { itemId: ply.id, qty: 1, issuedToId: adminId }).expect(400); // not a tool
+
+    const roleId = (await a.post('/roles', { name: 'Carpenter', permissions: ['inventory.request'] }).expect(201)).body.id;
+    const other = await a.post('/users', { name: 'Fay', email: 'fay@tools.test', roleId }).expect(201);
+    await h.http().post('/api/v1/auth/set-password').send({ token: new URL(other.body.setPasswordUrl).searchParams.get('token'), password: 'password1234' }).expect(200);
+    const fay = h.api(await h.login('fay@tools.test', 'password1234'));
+    const fayId = other.body.id ?? other.body._id ?? other.body.user?.id;
+
+    const t1 = (await a.post('/inventory/tools/issues', { itemId: drill.id, qty: 2, issuedToId: adminId, deliverableId: dlId, expectedReturn: '2020-01-01', note: 'for the desk' }).expect(201)).body;
+    expect(t1).toMatchObject({ number: 1, qty: 2, unitCost: 5000, outQty: 2, outValue: 10000, status: 'out', overdue: true, projectName: 'Lobby', deliverableName: 'Reception desk' });
+    await fay.post('/inventory/tools/issues', { itemId: drill.id, qty: 1, issuedToId: fayId }).expect(403); // only the store issues
+    const t2 = (await a.post('/inventory/tools/issues', { itemId: drill.id, qty: 1, issuedToId: fayId }).expect(201)).body;
+    await a.post('/inventory/tools/issues', { itemId: drill.id, qty: 1, issuedToId: fayId }).expect(400); // none left on the shelf
+
+    // still ours: off the shelf but counted as out, and the item cannot stop being a tool while some are out
+    let row = (await a.get('/inventory/stock?kind=tools').expect(200)).body.items;
+    expect(row).toHaveLength(1);
+    expect(row[0]).toMatchObject({ name: 'Drill', isTool: true, qty: 0, toolsOut: 3, toolsOutValue: 15000, toolsLost: 0 });
+    expect((await a.get('/inventory/stock?kind=materials').expect(200)).body.items.map((x: any) => x.name)).toEqual(['Plywood']);
+    await a.patch(`/inventory/items/${drill.id}`, { isTool: false }).expect(400);
+
+    // never part of the deliverable's or project's cost; listed separately
+    expect((await a.get(`/deliverables/${dlId}`).expect(200)).body.materialCost).toBe(0);
+    const pc = (await a.get(`/reports/projects/${id(project)}/cost`).expect(200)).body;
+    expect(pc.totals.materialCost).toBe(0);
+    expect(pc.items).toEqual([]);
+    expect(pc.deliverables[0].materials).toEqual([]);
+    expect(pc.tools).toEqual([expect.objectContaining({ number: 1, name: 'Drill', issuedTo: expect.any(String), deliverableName: 'Reception desk', outQty: 2 })]);
+    expect((await a.get(`/reports/deliverables/${dlId}/cost`).expect(200)).body.tools).toHaveLength(1);
+
+    // a person sees only the tools issued to them
+    const mine = (await fay.get('/inventory/tools/issues').expect(200)).body;
+    expect(mine.items.map((x: any) => x.id)).toEqual([t2.id]);
+    await fay.get(`/inventory/tools/issues/${t1.id}`).expect(404);
+
+    // back in parts: good goes back on the shelf at the issue cost, lost needs a reason
+    await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 3, condition: 'good' }).expect(400);
+    let back = (await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 1, condition: 'good' }).expect(201)).body;
+    expect(back).toMatchObject({ returnedQty: 1, outQty: 1, status: 'partially_returned' });
+    await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 1, condition: 'lost' }).expect(400);
+    back = (await a.post(`/inventory/tools/issues/${t1.id}/return`, { qty: 1, condition: 'lost', note: 'stolen from site' }).expect(201)).body;
+    expect(back).toMatchObject({ returnedQty: 1, lostQty: 1, outQty: 0, status: 'closed', overdue: false });
+    await a.post(`/inventory/tools/issues/${t2.id}/return`, { qty: 0.5, condition: 'damaged', note: 'chuck loose' }).expect(201);
+
+    row = (await a.get('/inventory/stock?kind=tools').expect(200)).body.items[0];
+    expect(row).toMatchObject({ qty: 1.5, toolsOut: 0.5, toolsLost: 1, avgCost: 5000 });
+    const out = (await a.get('/inventory/tools/issues?status=out').expect(200)).body;
+    expect(out.items.map((x: any) => x.id)).toEqual([t2.id]);
+    expect(out.totals).toMatchObject({ outQty: 0.5, outValue: 2500 });
+    expect((await a.get('/inventory/tools/issues?status=all').expect(200)).body.total).toBe(2);
+    const full = (await a.get(`/inventory/tools/issues/${t1.id}`).expect(200)).body;
+    expect(full.returns.map((x: any) => x.condition)).toEqual(['good', 'lost']);
+    expect(full.history.map((x: any) => x.action)).toEqual(['issued', 'returned', 'lost']);
+
+    // own transactions in the ledger, linked to the issue, never tied to the deliverable
+    const led = (await a.get(`/inventory/ledger?itemId=${drill.id}&type=tool_issue,tool_return`).expect(200)).body.items;
+    expect(led.map((x: any) => x.typeLabel).sort()).toEqual(['Tool issued', 'Tool issued', 'Tool returned', 'Tool returned']);
+    expect(led.every((x: any) => x.deliverableId === null && x.doc?.kind === 'tool_issue')).toBe(true);
+    expect((await a.get(`/inventory/ledger?deliverableId=${dlId}`).expect(200)).body.items).toEqual([]);
+  });
+
   it('items and categories can be re-filed under another category/group without touching stock', async () => {
     const { adminToken } = await h.createEnterprise('Refile Co', ['inventory'], 'admin@refile.test');
     const a = h.api(adminToken);

@@ -17,7 +17,7 @@ import { StockEngine } from '../inventory/stock.engine';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
 import { Enterprise } from '../platform/enterprise.schema';
-import { PoLine, PrLine, PurchaseOrder, PurchaseRequest, Quote, Vendor } from './procurement.schemas';
+import { PrLine, PurchaseOrder, PurchaseRequest, Quote, ReturnMode, Vendor } from './procurement.schemas';
 
 export function prLineStatus(quantity: number, allocated: number, received: number): string {
   if (received >= quantity - 1e-9 && quantity > 0) return 'fully_received';
@@ -30,21 +30,40 @@ export function prLineStatus(quantity: number, allocated: number, received: numb
 /** What a purchase request line still has to buy: its quantity less what was closed as not needed. */
 export const prLineNeed = (l: { quantity: number; closedQty?: number }) => l.quantity - (l.closedQty ?? 0);
 
-/** Still expected from the vendor on a purchase order line. */
-export const poLineDue = (l: { qty: number; receivedQty: number; closedQty?: number }) => l.qty - l.receivedQty - (l.closedQty ?? 0);
+type PoQty = { qty: number; receivedQty: number; returnedQty?: number; closedQty?: number };
+
+/** Received on a purchase order line and still held: not sent back to the vendor. */
+export const poLineHeld = (l: PoQty) => l.receivedQty - (l.returnedQty ?? 0);
+
+/** Still expected from the vendor on a purchase order line (returns to be replaced are expected again). */
+export const poLineDue = (l: PoQty) => l.qty - poLineHeld(l) - (l.closedQty ?? 0);
+
+export function poLineStatus(l: PoQty): string {
+  if (poLineDue(l) > 1e-9) return poLineHeld(l) > 1e-9 ? 'partially_received' : 'pending';
+  return (l.closedQty ?? 0) > 0 ? 'closed' : 'fully_received';
+}
 
 /** Header status from the lines: "closed" (rather than fully received) once anything was closed short. */
-export function poStatus(lines: Array<{ qty: number; receivedQty: number; closedQty?: number }>): string {
-  if (lines.some((l) => poLineDue(l) > 1e-9)) return lines.some((l) => l.receivedQty > 0) ? 'partially_received' : 'approved';
+export function poStatus(lines: PoQty[]): string {
+  if (lines.some((l) => poLineDue(l) > 1e-9)) return lines.some((l) => poLineHeld(l) > 1e-9) ? 'partially_received' : 'approved';
   return lines.some((l) => (l.closedQty ?? 0) > 0) ? 'closed' : 'fully_received';
 }
 
 /** Charges still to go into stock cost, per unit received of a line: remaining charges spread by what is still due, valued at price. */
-export function chargePerUnit(po: { chargesTotal?: number; chargesBooked?: number; lines: Array<{ qty: number; receivedQty: number; closedQty?: number; unitPrice: number }> }, unitPrice: number): number {
+export function chargePerUnit(po: { chargesTotal?: number; chargesBooked?: number; lines: Array<PoQty & { unitPrice: number }> }, unitPrice: number): number {
   const left = (po.chargesTotal ?? 0) - (po.chargesBooked ?? 0);
   const dueValue = po.lines.reduce((a, l) => a + Math.max(0, poLineDue(l)) * l.unitPrice, 0);
   return left > 1e-9 && dueValue > 1e-9 ? (left * unitPrice) / dueValue : 0;
 }
+
+type ChargeIn = { type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string };
+const cleanCharges = (cs: ChargeIn[] = []) => cs.map((c) => ({ type: c.type, amount: r2(c.amount), note: c.note?.trim() || undefined }));
+
+/**
+ * What the vendor owes back on one return: the goods (unless replaced) less the return's charges, which the returner
+ * bears, plus the round off. Negative when the charges are more than what is credited: we owe the vendor that much.
+ */
+export const returnCredit = (r: { mode: string; value: number; chargesTotal?: number; roundOff?: number }) => r2((r.mode === 'replace' ? 0 : r.value) - (r.chargesTotal ?? 0) + (r.roundOff ?? 0));
 
 export function prHeaderStatus(lineStatuses: string[]): string {
   if (lineStatuses.every((s) => s === 'cancelled')) return 'cancelled';
@@ -421,11 +440,19 @@ export class ProcurementService {
   async getPo(eid: string, id: string) {
     const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!po) throw new NotFoundException('Purchase order not found');
-    const people = await this.users.refs([po.createdBy, po.approvedBy, po.cancelledBy, ...po.lines.map((l) => l.closedBy)]);
+    const people = await this.users.refs([po.createdBy, po.approvedBy, po.cancelledBy, ...po.lines.map((l) => l.closedBy), ...(po.returns ?? []).map((r) => r.returnedBy)]);
     const prs = new Map((await this.prs.find({ _id: { $in: [...new Set(po.lines.map((l) => String(l.prId)))].map(oid) } }).select('number').lean()).map((p: any) => [String(p._id), p.number]));
     const o: any = po.toJSON();
     const originOf = await this.origins(eid, po.lines);
-    return { ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null, lines: o.lines.map((l: any) => ({ ...l, prNumber: prs.get(String(l.prId)) ?? null, origin: originOf(l), pending: r4(Math.max(0, poLineDue(l))), closedByName: l.closedBy ? people.get(String(l.closedBy))?.name ?? null : null })) };
+    return {
+      ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null,
+      /** what is owed to the vendor once credited returns come off */
+      payable: r2(po.totalAmount - (po.creditTotal ?? 0)),
+      /** what sending goods back cost us over all returns (already taken off creditTotal) */
+      returnChargesTotal: r2((po.returns ?? []).reduce((a, r) => a + (r.chargesTotal ?? 0), 0)),
+      returns: (o.returns ?? []).map((r: any) => ({ ...r, returnedByName: r.returnedBy ? people.get(String(r.returnedBy))?.name ?? null : null })),
+      lines: o.lines.map((l: any) => ({ ...l, prNumber: prs.get(String(l.prId)) ?? null, origin: originOf(l), pending: r4(Math.max(0, poLineDue(l))), held: r4(Math.max(0, poLineHeld(l))), closedByName: l.closedBy ? people.get(String(l.closedBy))?.name ?? null : null })),
+    };
   }
 
   async approvePo(eid: string, actor: AuthUser, id: string) {
@@ -520,7 +547,7 @@ export class ProcurementService {
       line.closedReason = dto.reason;
       line.closedBy = oid(actor.sub);
       line.closedAt = new Date();
-      line.status = 'closed';
+      line.status = poLineStatus(line);
       po.status = poStatus(po.lines);
       const what = `${qty} ${line.unit} of ${line.itemName}`;
       po.history.push(historyEntry(actor, 'line_closed', `Closed ${what} that will not be received - ${dto.mode === 'reorder' ? 'to be ordered again' : 'no longer needed'}`, dto.reason, { item: line.itemName, qty, unit: line.unit, mode: dto.mode, value: r2(qty * line.unitPrice) }));
@@ -575,7 +602,7 @@ export class ProcurementService {
         await this.engine.increase(eid, { itemId: line.itemId, locationId: po.deliverToLocationId, qty: r.qty, type: 'purchase_receipt', refType: 'po_line', refId: line._id, userId: actor.sub, note: [po.poNumber, dto.invoiceNo, dto.note].filter(Boolean).join(' · ') }, landed, session);
         await this.movements.create([{ enterpriseId: oid(eid), type: 'receipt', itemId: line.itemId, qty: r.qty, unitCost: landed, toLocationId: po.deliverToLocationId, sourceType: 'purchase_order', sourceId: po._id, requestId: line.originRequestId, lineId: line.originLineId, status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date(), dispatchedAt: new Date(), note: po.poNumber }], { session });
         line.receivedQty = r4(line.receivedQty + r.qty);
-        line.status = poLineDue(line) <= 1e-9 ? 'fully_received' : 'partially_received';
+        line.status = poLineStatus(line);
 
         const pr = prCache.get(String(line.prId)) ?? (await this.loadPr(eid, String(line.prId), session));
         prCache.set(String(line.prId), pr);
@@ -597,6 +624,122 @@ export class ProcurementService {
       this.audit.record(actor, 'procurement.po_received', 'purchase_order', po._id, { poNumber: po.poNumber, lines: dto.lines.length });
       return po;
     });
+  }
+
+  /**
+   * Send received goods back to the vendor: any part of any line, up to what is still held from this order. The goods
+   * leave the store at what they cost (price plus their share of the flat charges), so the store keeps the value of what
+   * remains. Then, by `mode`:
+   *   replace    - the vendor sends them again: due on this order again (the next receipt books the charges again);
+   *   reorder    - the vendor credits them: closed on this order, open on the purchase request to buy again;
+   *   not_needed - the vendor credits them: closed here and on the purchase request, handed back to the material request.
+   * Credited returns add their goods value to creditTotal, which comes off what is payable.
+   */
+  async returnPo(eid: string, actor: AuthUser, id: string, dto: { lines: Array<{ lineId: string; qty: number }>; mode: ReturnMode; reason: string; note?: string; charges?: ChargeIn[]; roundOff?: number }) {
+    return this.tx.run(async (session) => {
+      const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
+      if (!po) throw new NotFoundException('Purchase order not found');
+      // the store sends the goods back; the buyer may record it too
+      await this.plants.assertStoreHand(eid, actor, 'procurement.receive', po.deliverToLocationId, 'return goods from this store').catch(async (e) => {
+        if (actor.permissions.has('procurement.approve')) return;
+        await this.buyer(eid, actor, 'procurement.order', po.plantId, 'return goods on orders of this plant').catch(() => { throw e; });
+      });
+      if (['pending_approval', 'cancelled'].includes(po.status)) throw new BadRequestException('Nothing has been received on this order');
+      const reason = dto.reason?.trim();
+      if (!reason) throw new BadRequestException('Give a reason for the return');
+      if (new Set(dto.lines.map((l) => l.lineId)).size !== dto.lines.length) throw new BadRequestException('Each line can appear once in a return');
+      const credit = dto.mode !== 'replace';
+
+      const prCache = new Map<string, any>();
+      const out: Array<{ lineId: Types.ObjectId; itemName: string; unit: string; qty: number; unitPrice: number; value: number; charge: number }> = [];
+      let chargeOut = 0;
+      for (const r of dto.lines) {
+        const line = po.lines.find((l) => String(l._id) === r.lineId);
+        if (!line) throw new NotFoundException('Line not found on this order');
+        const held = r4(poLineHeld(line));
+        if (r.qty > held + 1e-9) throw new BadRequestException(held > 1e-9 ? `Only ${held} ${line.unit} of ${line.itemName} can be returned` : `Nothing of ${line.itemName} is held from this order`);
+        // the returned units take their share of the charges that went into stock with them
+        const charge = r2(held > 1e-9 ? ((line.chargeBooked ?? 0) * r.qty) / held : 0);
+        const landed = r4(line.unitPrice + charge / r.qty);
+        await this.engine.decrease(eid, { itemId: line.itemId, locationId: po.deliverToLocationId, qty: r.qty, type: 'purchase_return', refType: 'po_line', refId: line._id, userId: actor.sub, note: [po.poNumber, 'returned to vendor', reason].join(' · ') }, session, landed);
+        await this.movements.create([{ enterpriseId: oid(eid), type: 'return', itemId: line.itemId, qty: r.qty, unitCost: landed, fromLocationId: po.deliverToLocationId, toLocationId: null, sourceType: 'purchase_return', sourceId: po._id, requestId: line.originRequestId, lineId: line.originLineId, status: 'received', dispatchedBy: oid(actor.sub), dispatchedAt: new Date(), note: `${po.poNumber} returned to ${po.vendorSnapshot?.name ?? 'vendor'}` }], { session });
+        line.returnedQty = r4((line.returnedQty ?? 0) + r.qty);
+        line.chargeBooked = r2(Math.max(0, (line.chargeBooked ?? 0) - charge));
+        if (credit) line.closedQty = r4((line.closedQty ?? 0) + r.qty);
+        line.status = poLineStatus(line);
+        chargeOut += charge;
+        out.push({ lineId: line._id, itemName: line.itemName, unit: line.unit, qty: r.qty, unitPrice: line.unitPrice, value: r2(r.qty * line.unitPrice), charge });
+
+        const pr = prCache.get(String(line.prId)) ?? (await this.loadPr(eid, String(line.prId), session));
+        prCache.set(String(line.prId), pr);
+        const prl: PrLine | undefined = pr.lines.find((l: PrLine) => eq(l._id, line.prLineId));
+        if (!prl) continue;
+        prl.receivedQty = r4(Math.max(0, prl.receivedQty - r.qty));
+        if (credit) {
+          // the vendor will not send these again: its allocation shrinks to what it still delivers
+          const q = prl.quotes.find((x) => eq(x._id, line.quoteId));
+          if (q?.allocation) {
+            const left = r4(q.allocation.qty - r.qty);
+            q.allocation = left > 1e-9 ? ({ ...((q.allocation as any).toObject?.() ?? q.allocation), qty: left } as any) : null;
+          }
+        }
+        if (dto.mode === 'not_needed') {
+          prl.closedQty = r4((prl.closedQty ?? 0) + r.qty);
+          if (prl.originRequestId && prl.originLineId) {
+            await this.requestsSvc.requests.updateOne({ _id: prl.originRequestId, 'lines._id': prl.originLineId }, { $inc: { 'lines.$.purchaseRequestedQty': -r.qty } }, { session });
+            await this.requestsSvc.refreshLine(prl.originRequestId, prl.originLineId, session);
+          }
+        }
+      }
+      const value = r2(out.reduce((a, l) => a + l.value, 0));
+      const charges = cleanCharges(dto.charges);
+      const chargesTotal = r2(charges.reduce((a, c) => a + c.amount, 0));
+      const roundOff = r2(dto.roundOff ?? 0);
+      const rec = { number: (po.returns?.length ?? 0) + 1, mode: dto.mode, lines: out, value, charges, chargesTotal, roundOff, credit: 0, reason, note: dto.note?.trim() || undefined, returnedBy: oid(actor.sub), returnedAt: new Date() };
+      rec.credit = returnCredit(rec);
+      po.chargesBooked = r2(Math.max(0, (po.chargesBooked ?? 0) - chargeOut));
+      po.returns.push(rec as any);
+      po.creditTotal = r2(po.returns.reduce((a, r) => a + (r.credit ?? 0), 0));
+      po.status = poStatus(po.lines);
+      const what = out.map((l) => `${l.qty} ${l.unit} ${l.itemName}`).join(', ');
+      const less = chargesTotal ? ` after ${chargesTotal} return charges` : '';
+      const then = { replace: `to be replaced${chargesTotal ? `; ${chargesTotal} return charges payable` : ''}`, reorder: `credited ${rec.credit}${less} - to be ordered again`, not_needed: `credited ${rec.credit}${less} - no longer needed` }[dto.mode];
+      po.history.push(historyEntry(actor, 'returned', `Returned ${what} to ${po.vendorSnapshot?.name ?? 'the vendor'} - ${then}`, reason, { mode: dto.mode, lines: out.map((l) => ({ item: l.itemName, qty: l.qty, unit: l.unit, value: l.value })), value, chargesTotal, roundOff, credit: rec.credit, note: dto.note }));
+      await po.save({ session: session ?? undefined });
+      for (const pr of prCache.values()) {
+        pr.history.push(historyEntry(actor, 'returned', `${what} returned to the vendor on ${po.poNumber} - ${then}`, reason, { po: po.poNumber, mode: dto.mode }));
+        this.recompute(pr);
+        await pr.save({ session: session ?? undefined });
+      }
+
+      const link = `/procurement/orders/${po._id}`;
+      if (po.createdBy && !eq(po.createdBy, actor.sub)) await this.notifications.notify(eid, [po.createdBy], { type: 'procurement.po_returned', title: `${po.poNumber}: goods returned to ${po.vendorSnapshot?.name ?? 'the vendor'}`, body: `${what} - ${then}`, link });
+      if (dto.mode === 'reorder') for (const pr of prCache.values()) await this.notifications.notifyPermission(eid, 'procurement.allocate', { type: 'procurement.po_line_reorder', title: `Order ${what} again`, body: `Returned on ${po.poNumber} - ${reason}`, link: `/procurement/requests/${pr._id}` }, actor.sub);
+      this.audit.record(actor, 'procurement.po_returned', 'purchase_order', po._id, { poNumber: po.poNumber, mode: dto.mode, value, credit: rec.credit, lines: out.length });
+      return po;
+    });
+  }
+
+  /** The charges and round off of a return, once the vendor's acknowledgement or the transporter's bill is in: always with a reason. */
+  async setReturnCharges(eid: string, actor: AuthUser, id: string, returnId: string, input: ChargeIn[], reason: string, roundOffIn?: number) {
+    const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!po) throw new NotFoundException('Purchase order not found');
+    if (!actor.permissions.has('procurement.approve')) await this.buyer(eid, actor, 'procurement.order', po.plantId, 'change returns on orders of this plant');
+    const r = po.returns.find((x) => String(x._id) === returnId);
+    if (!r) throw new NotFoundException('Return not found on this order');
+    if (!reason?.trim()) throw new BadRequestException('Give a reason for changing the charges of a return');
+    const before = r.credit ?? 0;
+    const charges = cleanCharges(input);
+    const chargesTotal = r2(charges.reduce((a, c) => a + c.amount, 0));
+    const roundOff = roundOffIn === undefined ? r.roundOff ?? 0 : r2(roundOffIn);
+    const credit = returnCredit({ mode: r.mode, value: r.value, chargesTotal, roundOff });
+    Object.assign(r, { charges, chargesTotal, roundOff, credit });
+    po.markModified('returns');
+    po.creditTotal = r2(po.returns.reduce((a, x) => a + (x.credit ?? 0), 0));
+    po.history.push(historyEntry(actor, 'return_charges_changed', `Return ${r.number}: return charges ${chargesTotal}, round off ${roundOff} - owed back ${before} → ${credit}`, reason.trim(), { return: r.number, before, after: credit, chargesTotal, roundOff }));
+    await po.save();
+    this.audit.record(actor, 'procurement.po_return_charges', 'purchase_order', po._id, { poNumber: po.poNumber, return: r.number, before, after: credit });
+    return this.getPo(eid, id);
   }
 
   async attach(eid: string, id: string, file: { key: string; name: string; size?: number; contentType?: string }) {

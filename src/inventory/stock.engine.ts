@@ -86,8 +86,12 @@ export class StockEngine {
     return { unitCost, ...out };
   }
 
-  /** Removes stock at the location's current average cost; returns that cost basis. */
-  async decrease(eid: string | Types.ObjectId, op: StockOp, session?: ClientSession) {
+  /**
+   * Removes stock at the location's current average cost; returns that cost basis. With `atCost` (a purchase going
+   * back to the vendor) it comes out at that cost instead and what remains is re-averaged, so the store keeps the
+   * value of what it still holds rather than the value of what left.
+   */
+  async decrease(eid: string | Types.ObjectId, op: StockOp, session?: ClientSession, atCost?: number) {
     if (!(op.qty > 0)) throw new BadRequestException('Quantity must be positive');
     const e = oid(eid);
     const itemId = oid(op.itemId);
@@ -95,7 +99,9 @@ export class StockEngine {
     const out = await this.mutate(e, itemId, locationId, session, (oldQty, oldAvg) => {
       if (op.qty > oldQty + 1e-9) throw new BadRequestException(`Not enough stock: ${r4(oldQty)} available, ${op.qty} needed`);
       const newQty = r4(oldQty - op.qty);
-      return { qty: newQty, avg: oldAvg, out: { runningQty: newQty, runningAvg: oldAvg, unitCost: oldAvg } };
+      const cost = atCost ?? oldAvg;
+      const avg = atCost === undefined || newQty <= 1e-9 ? oldAvg : Math.max(0, (oldQty * oldAvg - op.qty * cost) / newQty);
+      return { qty: newQty, avg, out: { runningQty: newQty, runningAvg: r4(avg), unitCost: cost } };
     });
     await this.append(e, op, -op.qty, out.unitCost, out, session);
     return { unitCost: out.unitCost, runningQty: out.runningQty, runningAvg: out.runningAvg };

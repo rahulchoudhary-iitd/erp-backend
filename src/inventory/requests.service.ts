@@ -99,6 +99,8 @@ export class RequestsService {
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each item can appear only once per request');
     const items = await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid), active: true }).lean();
     if (items.length !== ids.length) throw new BadRequestException('One or more items were not found');
+    const tools = items.filter((i) => i.isTool);
+    if (tools.length) throw new BadRequestException(`${tools.map((i) => i.name).join(', ')} ${tools.length === 1 ? 'is a tool' : 'are tools'}: the store issues tools to a person and takes them back - they are not requested as material`);
     const byId = new Map(items.map((i) => [String(i._id), i]));
 
     const number = await this.counters.next(oid(eid), 'MATERIAL_REQUEST');
@@ -212,6 +214,7 @@ export class RequestsService {
       const line = r.lines.find((l) => String(l._id) === lineId);
       if (!line) throw new NotFoundException('Line not found');
       if (line.approvedQty === null || line.approvedQty === undefined) throw new BadRequestException('This line has no approved quantity');
+      if ((await this.items.findById(line.itemId).select('isTool').lean())?.isTool) throw new BadRequestException(`${line.itemName} is a tool: issue it to a person from Tools instead - tools are never part of a deliverable's cost`);
       // capacity is approved - closed - provided; "out for purchase" is only a tracker and never blocks issuing what is on the shelf
       const remaining = lineTarget(line) - line.providedQty;
       if (dto.qty > remaining + 1e-9) throw new BadRequestException(`Cannot provide more than the remaining unfulfilled quantity (${r4(remaining)})`);

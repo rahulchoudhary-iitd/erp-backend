@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, Max, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
-import { CHARGE_TYPES } from './procurement.schemas';
+import { CHARGE_TYPES, RETURN_MODES } from './procurement.schemas';
 import { PageQuery } from '../common/utils/pagination';
 
 export class VendorDto {
@@ -93,6 +93,23 @@ export class ClosePoLineDto {
   /** reorder: the shortfall goes back to the purchase request to be bought again; not_needed: it is dropped there too */
   @IsIn(['reorder', 'not_needed']) mode: 'reorder' | 'not_needed';
   @IsOptional() @IsString() reason?: string;
+}
+export class ReturnPoDto {
+  /** any part of any received line; fractions allowed */
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ReceiveLineDto) lines: ReceiveLineDto[];
+  /** replace: the vendor sends them again on this order; reorder / not_needed: the vendor credits them (see closing a line) */
+  @IsIn([...RETURN_MODES]) mode: (typeof RETURN_MODES)[number];
+  @IsString() @IsNotEmpty() reason: string;
+  @IsOptional() @IsString() note?: string;
+  /** what sending them back costs us (return freight...): borne by the returner, deducted from the vendor's credit */
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges?: PoChargeDto[];
+  @IsOptional() @IsNumber() @Min(-0.99) @Max(0.99) roundOff?: number;
+}
+export class SetReturnChargesDto {
+  @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges: PoChargeDto[];
+  /** left out keeps the current one */
+  @IsOptional() @IsNumber() @Min(-0.99) @Max(0.99) roundOff?: number;
+  @IsString() @IsNotEmpty() reason: string;
 }
 export class CancelPoDto {
   @IsOptional() @IsString() reason?: string;

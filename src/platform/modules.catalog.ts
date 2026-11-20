@@ -207,6 +207,7 @@ export const MODULES: ModuleManifest[] = [
     nav: [
       { key: 'stock', label: 'Stock', path: '/inventory', icon: 'Boxes', perms: ['inventory.view'], section: 'Operations' },
       { key: 'requests', label: 'Material requests', path: '/inventory/requests', icon: 'ClipboardList', perms: ['inventory.request', 'inventory.approve', 'inventory.approve_return', 'inventory.issue', 'inventory.receive_return', 'inventory.plant_head', 'inventory.store_manager'], section: 'Operations' },
+      { key: 'tools', label: 'Tools', path: '/inventory/tools', icon: 'Wrench', perms: ['inventory.view', 'inventory.issue', 'inventory.store_manager', 'inventory.request', 'inventory.production_incharge'], section: 'Operations' },
       { key: 'catalog', label: 'Catalog', path: '/inventory/catalog', icon: 'Library', perms: ['inventory.catalog'], section: 'Operations' },
       { key: 'plants', label: 'Plants & stores', path: '/inventory/plants', icon: 'Factory', perms: ['inventory.view', 'inventory.plants_manage', 'inventory.assign_plant_roles', 'inventory.assign_store_managers', 'inventory.plant_head', 'inventory.store_manager'], section: 'Operations' },
     ],

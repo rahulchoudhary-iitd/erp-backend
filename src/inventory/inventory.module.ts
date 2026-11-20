@@ -7,13 +7,14 @@ import { CatalogService } from './catalog.service';
 import { InventoryController } from './inventory.controller';
 import {
   Bom, BomSchema, InventoryCategory, InventoryCategorySchema, InventoryGroup, InventoryGroupSchema, InventoryItem, InventoryItemSchema, LedgerEntry, LedgerEntrySchema, MaterialRequest, MaterialRequestSchema,
-  Movement, MovementSchema, Plant, PlantSchema, StockAdjustment, StockAdjustmentSchema, StockBalance, StockBalanceSchema, StockLocation, StockLocationSchema, StockReturn, StockReturnSchema,
+  Movement, MovementSchema, Plant, PlantSchema, StockAdjustment, StockAdjustmentSchema, StockBalance, StockBalanceSchema, StockLocation, StockLocationSchema, StockReturn, StockReturnSchema, ToolIssue, ToolIssueSchema,
 } from './inventory.schemas';
 import { LedgerService } from './ledger.service';
 import { PlantsService } from './plants.service';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
 import { StockEngine } from './stock.engine';
+import { ToolsService } from './tools.service';
 
 @Global()
 @Module({
@@ -33,11 +34,12 @@ import { StockEngine } from './stock.engine';
       { name: StockReturn.name, schema: StockReturnSchema },
       { name: StockAdjustment.name, schema: StockAdjustmentSchema },
       { name: Bom.name, schema: BomSchema },
+      { name: ToolIssue.name, schema: ToolIssueSchema },
     ]),
   ],
   controllers: [InventoryController],
-  providers: [StockEngine, LedgerService, CatalogService, PlantsService, RequestsService, ReturnsService, AdjustmentsService],
-  exports: [StockEngine, CatalogService, PlantsService, RequestsService, MongooseModule],
+  providers: [StockEngine, LedgerService, CatalogService, PlantsService, RequestsService, ReturnsService, AdjustmentsService, ToolsService],
+  exports: [StockEngine, CatalogService, PlantsService, RequestsService, ToolsService, MongooseModule],
 })
 export class InventoryModule implements OnModuleInit {
   constructor(

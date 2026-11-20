@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
-import { AllocateDto, AttachDto, CancelPoDto, ClosePoLineDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, SetChargesDto, StandalonePrDto, VendorDto } from './procurement.dto';
+import { AllocateDto, AttachDto, CancelPoDto, ClosePoLineDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, ReturnPoDto, SetChargesDto, SetReturnChargesDto, StandalonePrDto, VendorDto } from './procurement.dto';
 import { ProcurementService } from './procurement.service';
 
 @ApiTags('procurement')
@@ -104,6 +104,14 @@ export class ProcurementController {
   @Post('orders/:id/receive') @Perm('procurement.receive', 'inventory.store_manager')
   poReceive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReceivePoDto) {
     return this.svc.receivePo(eid, u, id, b);
+  }
+  @Post('orders/:id/return') @Perm('procurement.receive', 'inventory.store_manager', 'procurement.approve', 'procurement.order', 'procurement.purchase_manager')
+  poReturn(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReturnPoDto) {
+    return this.svc.returnPo(eid, u, id, b);
+  }
+  @Put('orders/:id/returns/:returnId/charges') @Perm('procurement.approve', 'procurement.order', 'procurement.purchase_manager')
+  poReturnCharges(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('returnId') returnId: string, @Body() b: SetReturnChargesDto) {
+    return this.svc.setReturnCharges(eid, u, id, returnId, b.charges, b.reason, b.roundOff);
   }
   @Post('orders/:id/attachments') @Perm('procurement.attach', 'procurement.order', 'procurement.receive', 'procurement.purchase_manager', 'inventory.store_manager')
   poAttach(@Eid() eid: string, @Param('id') id: string, @Body() b: AttachDto) {

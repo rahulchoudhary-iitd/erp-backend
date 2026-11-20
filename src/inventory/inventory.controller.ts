@@ -7,10 +7,11 @@ import { LedgerService } from './ledger.service';
 import { PlantsService } from './plants.service';
 import { CatalogService } from './catalog.service';
 import {
-  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, UpdateCategoryDto, MoveItemsDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto,
+  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, UpdateCategoryDto, MoveItemsDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto, IssueToolDto, ReturnToolDto, ToolQuery,
 } from './inventory.dto';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
+import { ToolsService } from './tools.service';
 
 /** everyone who takes part in furniture inventory */
 const ANY_FURNITURE = [
@@ -29,6 +30,7 @@ export class InventoryController {
     private readonly adjustments: AdjustmentsService,
     private readonly ledgerSvc: LedgerService,
     private readonly plants: PlantsService,
+    private readonly tools: ToolsService,
   ) {}
 
   // ---------------------------------------------------------------- plants & stores
@@ -267,5 +269,24 @@ export class InventoryController {
   @Post('adjustments/:id/cancel') @Perm('inventory.adjust', 'inventory.store_manager')
   adjustmentCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.adjustments.cancel(eid, u, id);
+  }
+
+  // ---------------------------------------------------------------- returnable tools
+  /** store hands see their stores' tools, everyone else the tools issued to them */
+  @Get('tools/issues') @Perm(...ANY_FURNITURE)
+  toolIssues(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: ToolQuery) {
+    return this.tools.list(eid, u, q);
+  }
+  @Get('tools/issues/:id') @Perm(...ANY_FURNITURE)
+  toolIssue(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.tools.get(eid, u, id);
+  }
+  @Post('tools/issues') @Perm('inventory.issue', 'inventory.store_manager')
+  toolIssueCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: IssueToolDto) {
+    return this.tools.issue(eid, u, b);
+  }
+  @Post('tools/issues/:id/return') @Perm('inventory.issue', 'inventory.store_manager')
+  toolReturn(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReturnToolDto) {
+    return this.tools.return(eid, u, id, b);
   }
 }
