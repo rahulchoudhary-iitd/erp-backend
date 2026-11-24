@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@
 import { ApiTags } from '@nestjs/swagger';
 import { ANY_MANAGE, LINE_KEYS, LineKey } from './lines';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
-import { AllDeliverablesQuery, CommentDto, DeliverableDto, ProjectDto, ReorderDto, SetStatusDto, TemplateDto, TrackerDto, TrackerTemplateDto, UpdateDeliverableDto, UpdateProjectDto, WorkflowDto } from './projects.dto';
+import { AllDeliverablesQuery, CommentDto, DeliverableDto, DeliverableProgressDto, ProjectWeightsDto, ProjectDto, ReorderDto, SetStatusDto, TemplateDto, TrackerDto, TrackerTemplateDto, UpdateDeliverableDto, UpdateProjectDto, WorkflowDto } from './projects.dto';
 import { ProjectsService } from './projects.service';
 import { TemplatesService } from './templates.service';
 
@@ -104,6 +104,16 @@ export class ProjectsController {
   @Delete('deliverables/:id') @Perm(...ANY_MANAGE)
   removeDeliverable(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.svc.removeDeliverable(eid, u, id);
+  }
+
+  @Put('deliverables/:id/progress') @Perm(...ANY_MANAGE, 'deliverables.update')
+  progress(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: DeliverableProgressDto) {
+    return this.svc.setProgress(eid, u, id, b);
+  }
+
+  @Put('projects/:id/weights') @Perm('projects.manage')
+  weights(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ProjectWeightsDto) {
+    return this.svc.setWeights(eid, u, id, b.weights);
   }
 
   @Post('deliverables/:id/status') @Perm(...ANY_MANAGE, 'deliverables.update')

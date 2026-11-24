@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -158,4 +158,19 @@ export class AllDeliverablesQuery {
   @IsOptional() @IsString() q?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
+}
+
+export class DeliverableProgressDto {
+  /** m - leave both out (null) to go back to progress by status only */
+  @IsOptional() @IsNumber() @Min(0) done?: number | null;
+  /** n */
+  @IsOptional() @IsNumber() @Min(0.0001) total?: number | null;
+  @IsOptional() @IsString() unit?: string;
+}
+export class WeightDto {
+  @IsMongoId() deliverableId: string;
+  @IsNumber() @Min(0.01) @Max(10000) weight: number;
+}
+export class ProjectWeightsDto {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => WeightDto) weights: WeightDto[];
 }

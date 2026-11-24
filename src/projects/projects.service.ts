@@ -1,3 +1,4 @@
+import { PCT_EXPR, WEIGHT_EXPR, deliverablePct, projectPct, weightOf } from './progress';
 import { ANY_MANAGE, LINE_KEYS, LineKey, canManageLine, canViewLine, defaultLine, lineEnabled, lineLabel, manageableLines, viewableLines } from './lines';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -130,25 +131,28 @@ export class ProjectsService {
       filter._id = { $in: mine };
     }
     const items = await this.projects.find(filter).sort({ createdAt: -1 }).limit(500).lean();
-    const stats = await this.deliverables.aggregate([
-      { $match: { enterpriseId: oid(eid), projectId: { $in: items.map((i) => i._id) }, isHidden: { $ne: true } } },
-      { $group: { _id: { p: '$projectId', c: '$statusCategory' }, n: { $sum: 1 } } },
+    const match = { enterpriseId: oid(eid), projectId: { $in: items.map((i) => i._id) }, isHidden: { $ne: true } };
+    const [stats, weighted] = await Promise.all([
+      this.deliverables.aggregate([{ $match: match }, { $group: { _id: { p: '$projectId', c: '$statusCategory' }, n: { $sum: 1 } } }]),
+      // progress: each deliverable's progress weighted by its weight, cancelled ones left out
+      this.deliverables.aggregate([{ $match: { ...match, statusCategory: { $ne: 'cancelled' } } }, { $group: { _id: '$projectId', w: { $sum: WEIGHT_EXPR }, wp: { $sum: { $multiply: [WEIGHT_EXPR, PCT_EXPR] } } } }]),
     ]);
+    const pctOf = new Map(weighted.map((x) => [String(x._id), x.w ? Math.round(x.wp / x.w) : 0]));
     const by = new Map<string, Record<string, number>>();
     for (const s of stats) by.set(String(s._id.p), { ...(by.get(String(s._id.p)) ?? {}), [s._id.c]: s.n });
     const owners = await this.users.refs(items.map((i) => i.ownerId));
     return items.map((p: any) => {
       const c = by.get(String(p._id)) ?? {};
       const total = Object.values(c).reduce((a, b) => a + b, 0);
-      const done = (c.done ?? 0) + (c.cancelled ?? 0);
-      return { ...p, id: String(p._id), _id: undefined, owner: p.ownerId ? owners.get(String(p.ownerId)) ?? null : null, counts: c, total, progress: total ? Math.round((done / total) * 100) : 0 };
+      return { ...p, id: String(p._id), _id: undefined, owner: p.ownerId ? owners.get(String(p.ownerId)) ?? null : null, counts: c, total, progress: pctOf.get(String(p._id)) ?? 0 };
     });
   }
 
   async get(eid: string, actor: AuthUser, id: string) {
     const p = await this.assertProjectAccess(eid, actor, id);
     const [owners, wf] = await Promise.all([this.users.refs([p.ownerId, ...(p.memberIds ?? [])]), this.workflowFor(eid, p.workflowId)]);
-    return { ...(p as any).toJSON(), owner: p.ownerId ? owners.get(String(p.ownerId)) ?? null : null, members: (p.memberIds ?? []).map((m) => owners.get(String(m))).filter(Boolean), workflow: wf };
+    const ds = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, isHidden: { $ne: true } }).select('statusCategory progressDone progressTotal weight').lean();
+    return { ...(p as any).toJSON(), owner: p.ownerId ? owners.get(String(p.ownerId)) ?? null : null, members: (p.memberIds ?? []).map((m) => owners.get(String(m))).filter(Boolean), workflow: wf, progress: projectPct(ds) };
   }
 
   async create(eid: string, actor: AuthUser, dto: any) {
@@ -199,6 +203,9 @@ export class ProjectsService {
     const byId = new Map(list.map((d) => [String(d._id), d]));
     const people = await this.users.refs(list.flatMap((d) => [d.ownerId, ...(d.collaboratorIds ?? [])]));
     const statusOf = new Map(wf.statuses.map((s) => [s.key, s]));
+    // each deliverable's share of its project's progress: its weight over the weights of the project's live deliverables
+    const pids = [...new Set(list.map((d) => String(d.projectId)))].map(oid);
+    const weights = new Map((await this.deliverables.aggregate([{ $match: { enterpriseId: oid(eid), projectId: { $in: pids }, isHidden: { $ne: true }, statusCategory: { $ne: 'cancelled' } } }, { $group: { _id: '$projectId', w: { $sum: WEIGHT_EXPR } } }])).map((x) => [String(x._id), x.w as number]));
     return list.map((d) => {
       const blockedBy = (d.dependsOn ?? []).map(String).filter((x: string) => {
         const dep = byId.get(x);
@@ -216,6 +223,10 @@ export class ProjectsService {
         blockedBy,
         isBlocked: blockedBy.length > 0 && !SATISFIED.includes(d.statusCategory),
         isOverdue: !!d.dueDate && !SATISFIED.includes(d.statusCategory) && d.dueDate < new Date().toISOString().slice(0, 10),
+        weight: weightOf(d),
+        progress: deliverablePct(d),
+        share: d.statusCategory === 'cancelled' || !weights.get(String(d.projectId)) ? 0 : Math.round((weightOf(d) / weights.get(String(d.projectId))!) * 1000) / 10,
+        readyToMarkDone: !SATISFIED.includes(d.statusCategory) && !!d.progressTotal && (d.progressDone ?? 0) >= d.progressTotal - 1e-9,
       };
     });
   }
@@ -410,6 +421,46 @@ export class ProjectsService {
       if (added.length) await this.notifications.notify(eid, added.filter((x) => x !== actor.sub), { type: 'deliverable.collaborator', title: `You were added to "${d.name}"`, body: p.name, link: `/projects/${p._id}?d=${d._id}` });
     }
     return d;
+  }
+
+  /** The manual "m of n" progress of a deliverable: its owner / collaborators (or a manager) keep it up; logged on the deliverable. */
+  async setProgress(eid: string, actor: AuthUser, id: string, dto: { done?: number | null; total?: number | null; unit?: string }) {
+    const d = await this.deliverables.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!d) throw new NotFoundException('Deliverable not found');
+    await this.assertProjectAccess(eid, actor, String(d.projectId));
+    const involved = eq(d.ownerId, actor.sub) || d.collaboratorIds.some((c) => eq(c, actor.sub));
+    if (!canManageLine(actor, d.kind ?? 'studio') && !(actor.permissions.has('deliverables.update') && involved)) throw new ForbiddenException('Only the owner / collaborators (or a manager) can update the progress');
+    const before = d.progressTotal ? `${d.progressDone ?? 0} of ${d.progressTotal}${d.progressUnit ? ` ${d.progressUnit}` : ''}` : 'by status';
+    const clear = (dto.total === null || dto.total === undefined) && (dto.done === null || dto.done === undefined);
+    if (clear) Object.assign(d, { progressDone: null, progressTotal: null, progressUnit: undefined });
+    else {
+      const total = dto.total ?? d.progressTotal;
+      if (!total || total <= 0) throw new BadRequestException('Say out of how many (n) - it must be above 0');
+      const done = dto.done ?? d.progressDone ?? 0;
+      if (done < 0 || done > total + 1e-9) throw new BadRequestException(`Done (${done}) must be between 0 and ${total}`);
+      Object.assign(d, { progressDone: done, progressTotal: total, progressUnit: dto.unit !== undefined ? dto.unit.trim() || undefined : d.progressUnit });
+    }
+    await d.save();
+    const after = d.progressTotal ? `${d.progressDone} of ${d.progressTotal}${d.progressUnit ? ` ${d.progressUnit}` : ''} (${deliverablePct(d)}%)` : 'by status';
+    if (before !== after) await this.systemComment(eid, 'deliverable', d._id, actor, `Progress: ${before} → ${after}`);
+    return this.getDeliverable(eid, actor, id);
+  }
+
+  /** Relative weights of a project's deliverables in its progress - only those who manage the project set them. */
+  async setWeights(eid: string, actor: AuthUser, projectId: string, weights: Array<{ deliverableId: string; weight: number }>) {
+    const p = await this.assertProjectAccess(eid, actor, projectId);
+    const ds = await this.deliverables.find({ enterpriseId: oid(eid), projectId: p._id, _id: { $in: weights.map((w) => oid(w.deliverableId)) } });
+    if (ds.length !== new Set(weights.map((w) => w.deliverableId)).size) throw new BadRequestException('Every deliverable must belong to this project');
+    for (const w of weights) {
+      const d = ds.find((x) => eq(x._id, w.deliverableId))!;
+      const was = weightOf(d), now = Math.round(w.weight * 100) / 100;
+      if (Math.abs(was - now) < 1e-9) continue;
+      d.weight = now;
+      await d.save();
+      await this.systemComment(eid, 'deliverable', d._id, actor, `Weight in the project's progress: ${was} → ${now}`);
+    }
+    this.audit.record(actor, 'project.weights', 'project', p._id, { count: weights.length });
+    return this.listDeliverables(eid, actor, projectId);
   }
 
   async setStatus(eid: string, actor: AuthUser, id: string, statusKey: string, force = false) {

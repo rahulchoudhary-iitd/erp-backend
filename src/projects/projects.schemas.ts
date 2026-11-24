@@ -105,6 +105,12 @@ export class Deliverable {
   @Prop({ default: 0 }) trackedMinutes: number;
   @Prop({ type: [Attachment], default: [] }) attachments: Attachment[];
   @Prop({ default: false }) isHidden: boolean;
+  /** manual progress "m of n <unit>" (e.g. 12 of 40 panels), kept up by the owner / collaborators; none = by status only */
+  @Prop({ type: Number, default: null }) progressDone?: number | null;
+  @Prop({ type: Number, default: null }) progressTotal?: number | null;
+  @Prop() progressUnit?: string;
+  /** relative weight in the project's progress (1 = default); set by whoever manages the project */
+  @Prop({ default: 1 }) weight: number;
   @Prop() completedAt?: Date;
   @Prop({ type: Date }) lastCommentAt?: Date;
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
