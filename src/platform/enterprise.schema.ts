@@ -54,5 +54,8 @@ export class SuperAdmin {
   @Prop({ required: true }) name: string;
   @Prop({ required: true }) passwordHash: string;
   @Prop() lastLoginAt?: Date;
+  @Prop({ select: false }) setPasswordTokenHash?: string;
+  @Prop({ select: false }) setPasswordTokenExpiresAt?: Date;
 }
 export const SuperAdminSchema = SchemaFactory.createForClass(SuperAdmin);
+SuperAdminSchema.index({ setPasswordTokenHash: 1 }, { sparse: true });

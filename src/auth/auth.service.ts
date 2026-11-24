@@ -156,7 +156,14 @@ export class AuthService {
     const user = await this.users
       .findOne({ setPasswordTokenHash: sha(token), setPasswordTokenExpiresAt: { $gt: new Date() } })
       .select('+setPasswordTokenHash');
-    if (!user) throw new BadRequestException('This link is invalid or has expired');
+    if (!user) {
+      // a platform superadmin resetting their password
+      const sa = await this.supers.findOne({ setPasswordTokenHash: sha(token), setPasswordTokenExpiresAt: { $gt: new Date() } });
+      if (!sa) throw new BadRequestException('This link is invalid or has expired');
+      await this.supers.updateOne({ _id: sa._id }, { passwordHash: await bcrypt.hash(password, 11), $unset: { setPasswordTokenHash: 1, setPasswordTokenExpiresAt: 1 } });
+      await this.sessions.deleteMany({ subjectId: sa._id });
+      return { ok: true };
+    }
     await this.users.updateOne(
       { _id: user._id },
       {
@@ -171,7 +178,16 @@ export class AuthService {
   }
 
   async forgotPassword(email: string) {
-    const user = await this.users.findOne({ email: email.trim().toLowerCase(), status: { $ne: 'disabled' } });
+    email = email.trim().toLowerCase();
+    // superadmins first - the login checks them first too
+    const sa = await this.supers.findOne({ email });
+    if (sa) {
+      const raw = randomBytes(32).toString('base64url');
+      await this.supers.updateOne({ _id: sa._id }, { setPasswordTokenHash: sha(raw), setPasswordTokenExpiresAt: new Date(Date.now() + 2 * 3600_000) });
+      await this.mail.send(sa.email, 'Reset your password', this.mail.layout('Reset your password', 'Use the button below to choose a new password. The link is valid for 2 hours. If you did not ask for this you can ignore this e-mail.', { label: 'Choose a new password', url: this.setPasswordUrl(raw) }), undefined);
+      return { ok: true };
+    }
+    const user = await this.users.findOne({ email, status: { $ne: 'disabled' } });
     if (user) {
       const ent = await this.enterprises.findById(user.enterpriseId).lean();
       const url = this.setPasswordUrl(await this.createSetPasswordToken(user._id, 2));
