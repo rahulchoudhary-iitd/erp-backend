@@ -9,7 +9,7 @@ import { escapeRegex } from '../common/utils/pagination';
 import { toZoned } from '../common/utils/dates';
 import { r2, r4 } from '../common/utils/num';
 import { AuditService } from '../audit/audit.service';
-import { Deliverable } from '../projects/projects.schemas';
+import { Deliverable, Project } from '../projects/projects.schemas';
 import { ProjectsService } from '../projects/projects.service';
 import { Enterprise } from '../platform/enterprise.schema';
 import { LabourLog, Worker } from './time.schemas';
@@ -26,6 +26,7 @@ export class LabourService {
     @InjectModel(Worker.name) private readonly workers: Model<Worker>,
     @InjectModel(LabourLog.name) private readonly logs: Model<LabourLog>,
     @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
+    @InjectModel(Project.name) private readonly projectModel: Model<Project>,
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
     private readonly projects: ProjectsService,
     private readonly counters: CounterService,
@@ -141,8 +142,15 @@ export class LabourService {
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 50, 200);
     const [rows, total] = await Promise.all([this.logs.find(filter).sort({ startTime: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.logs.countDocuments(filter)]);
-    const dl = new Map((await this.deliverables.find({ _id: { $in: rows.map((r) => r.deliverableId) } }).select('name').lean()).map((d) => [String(d._id), d.name]));
-    return { items: rows.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, deliverableName: dl.get(String(r.deliverableId)) })), total, page, limit };
+    const dl = await this.names(rows.map((r) => r.deliverableId));
+    return { items: rows.map((r: any) => { const n = dl.get(String(r.deliverableId)); return { ...r, id: String(r._id), _id: undefined, deliverableName: n?.name, projectId: r.projectId ?? n?.projectId ?? null, projectName: n?.projectName ?? null }; }), total, page, limit };
+  }
+
+  /** Deliverable and project names for log rows. */
+  private async names(ids: any[]) {
+    const dels = await this.deliverables.find({ _id: { $in: ids } }).select('name projectId').lean();
+    const pm = new Map((await this.projectModel.find({ _id: { $in: dels.map((d: any) => d.projectId).filter(Boolean) } }).select('name').lean()).map((p: any) => [String(p._id), p.name as string]));
+    return new Map(dels.map((d: any) => [String(d._id), { name: d.name as string, projectId: d.projectId ? String(d.projectId) : null, projectName: pm.get(String(d.projectId)) ?? null }]));
   }
 
   async profile(eid: string, id: string) {
@@ -153,9 +161,9 @@ export class LabourService {
       { $group: { _id: '$deliverableId', hours: { $sum: { $ifNull: ['$hours', 0] } }, units: { $sum: { $ifNull: ['$unitsCompleted', 0] } }, cost: { $sum: '$cost' }, logs: { $sum: 1 }, last: { $max: '$startTime' } } },
       { $sort: { last: -1 } },
     ]);
-    const dl = new Map((await this.deliverables.find({ _id: { $in: byDeliverable.map((b) => b._id) } }).select('name').lean()).map((d) => [String(d._id), d.name]));
+    const dl = await this.names(byDeliverable.map((b) => b._id));
     const totals = byDeliverable.reduce((a, b) => ({ hours: a.hours + b.hours, units: a.units + b.units, cost: a.cost + b.cost }), { hours: 0, units: 0, cost: 0 });
-    return { worker: w, totals: { hours: r4(totals.hours), units: totals.units, cost: r2(totals.cost) }, deliverables: byDeliverable.map((b) => ({ deliverableId: String(b._id), name: dl.get(String(b._id)), hours: r4(b.hours), units: b.units, cost: r2(b.cost), logs: b.logs, last: b.last })) };
+    return { worker: w, totals: { hours: r4(totals.hours), units: totals.units, cost: r2(totals.cost) }, deliverables: byDeliverable.map((b) => ({ deliverableId: String(b._id), name: dl.get(String(b._id))?.name, projectId: dl.get(String(b._id))?.projectId ?? null, projectName: dl.get(String(b._id))?.projectName ?? null, hours: r4(b.hours), units: b.units, cost: r2(b.cost), logs: b.logs, last: b.last })) };
   }
 
   /** labour cost / hours by production stage (deliverable status when logged) */

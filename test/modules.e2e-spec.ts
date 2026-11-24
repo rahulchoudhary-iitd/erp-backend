@@ -66,6 +66,10 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(log1.cost).toBe(400);
     await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, endTime: end, unitsCompleted: 5 }).expect(400); // piece rate must go with units
     await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, unitsCompleted: 5, pieceRate: 90 }).expect(201);
+    const wl = (await a.get(`/labour/logs?workerId=${wid}`).expect(200)).body.items;
+    expect(wl[0]).toMatchObject({ deliverableName: 'Wardrobe finishing', projectName: 'Show flat' });
+    const wp = (await a.get(`/labour/workers/${wid}`).expect(200)).body;
+    expect(wp.deliverables[0]).toMatchObject({ name: 'Wardrobe finishing', projectName: 'Show flat' });
     let d2 = (await a.get(`/deliverables/${dl2Id}`).expect(200)).body;
     expect(d2.laborCost).toBe(850);
     await a.put(`/labour/logs/${log1._id ?? log1.id}`, { endTime: new Date(Date.now() - 3 * 3600_000).toISOString() }).expect(200);
