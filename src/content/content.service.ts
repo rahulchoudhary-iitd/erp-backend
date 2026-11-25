@@ -96,17 +96,26 @@ export class ContentService implements OnApplicationBootstrap, OnApplicationShut
     return p;
   }
 
+  /** All-or-nothing: every row is checked first; if any row is bad, nothing is created. */
   async bulkAdd(eid: string, actor: AuthUser, rows: any[]) {
-    const created = [];
+    const [settings, tz] = await Promise.all([
+      this.settings(eid),
+      this.enterprises.findById(oid(eid)).select('settings.timezone').lean().then((e) => e?.settings?.timezone || 'Asia/Kolkata'),
+    ]);
     const errors: Array<{ row: number; error: string }> = [];
-    for (const [i, r] of rows.entries()) {
-      try {
-        created.push(await this.posts.create(await this.build(eid, actor, r)));
-      } catch (e: any) {
-        errors.push({ row: i + 1, error: e.message });
-      }
-    }
-    return { created: created.length, rejected: errors.length, errors };
+    rows.forEach((r, i) => {
+      const bad = (error: string) => errors.push({ row: i + 1, error });
+      if (!r.topic?.trim()) bad('Topic is missing');
+      const at = r.scheduledAt.length <= 16 ? zonedToInstant(r.scheduledAt.replace('T', ' '), tz) : new Date(r.scheduledAt);
+      if (isNaN(at.getTime())) bad('Invalid schedule date');
+      if (r.postType && !settings.postTypes.some((t: string) => t.toLowerCase() === r.postType.toLowerCase())) bad(`Type "${r.postType}" is not one of: ${settings.postTypes.join(', ')}`);
+      const unknown = (r.channels ?? []).filter((c: string) => !settings.channels.some((k: string) => k.toLowerCase() === c.toLowerCase()));
+      if (unknown.length) bad(`Unknown channel ${unknown.map((u: string) => `"${u}"`).join(', ')}`);
+    });
+    if (errors.length) return { created: 0, rejected: errors.length, errors };
+    const created = [];
+    for (const r of rows) created.push(await this.posts.create(await this.build(eid, actor, r)));
+    return { created: created.length, rejected: 0, errors };
   }
 
   async update(eid: string, actor: AuthUser, id: string, patch: any) {
