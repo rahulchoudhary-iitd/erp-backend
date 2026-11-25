@@ -203,18 +203,18 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     const a = h.api(adminToken);
     const roles = async () => (await a.get('/roles').expect(200)).body as any[];
     let names = (await roles()).map((r) => r.name);
-    for (const n of ['Administrator', 'Employee', 'HR', 'Furniture head', 'Furniture plant head', 'Furniture purchase manager', 'Furniture store manager', 'Furniture floor in-charge', 'Furniture accounts']) expect(names).toContain(n);
+    for (const n of ['Administrator', 'Employee', 'HR', 'Factory head', 'Plant head', 'Factory purchase manager', 'Factory store manager', 'Floor in-charge', 'Factory accounts']) expect(names).toContain(n);
     expect(names).not.toContain('Execution site supervisor'); // no execution module yet
     expect(names).not.toContain('Studio head'); // furniture brings Projects along, but not the Studio line
     expect(names).not.toContain('Social media head');
     expect(names).not.toContain('Support');
 
-    const store = (await roles()).find((r) => r.name === 'Furniture store manager');
+    const store = (await roles()).find((r) => r.name === 'Factory store manager');
     // store and plant roles act for the store / plant they are assigned to, not everywhere
     expect(store.permissions).toEqual(expect.arrayContaining(['inventory.store_manager', 'inventory.catalog', 'procurement.request']));
     expect(store.permissions).not.toContain('inventory.issue');
     expect(store.permissions).not.toContain('inventory.approve'); // approving request lines is the plant head's job
-    const plant = (await roles()).find((r) => r.name === 'Furniture plant head');
+    const plant = (await roles()).find((r) => r.name === 'Plant head');
     expect(plant.permissions).toEqual(expect.arrayContaining(['inventory.plant_head', 'procurement.approve', 'procurement.allocate']));
     expect(plant.permissions).not.toContain('inventory.approve');
 

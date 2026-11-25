@@ -5,6 +5,7 @@ import { ProvisioningRegistry } from '../common/provisioning.registry';
 import { ProjectsController } from './projects.controller';
 import { Comment, CommentSchema, Deliverable, DeliverableSchema, Project, ProjectSchema, ProjectTemplate, ProjectTemplateSchema, ProjectTracker, ProjectTrackerSchema, ReadMarker, ReadMarkerSchema, TrackerTemplate, TrackerTemplateSchema, Workflow, WorkflowSchema } from './projects.schemas';
 import { DEFAULT_STATUSES, ProjectsService } from './projects.service';
+import { RENAMED_ROLES } from '../org/role-templates';
 import { TemplatesService } from './templates.service';
 
 @Global()
@@ -65,6 +66,18 @@ export class ProjectsModule implements OnModuleInit {
     if (!(await db.collection('_migrations').findOne({ key: 'studio-module-v1' }).catch(() => ({ skip: true })))) try {
       await db.collection('enterprises').updateMany({ enabledModules: 'projects' }, { $addToSet: { enabledModules: 'studio' } });
       await db.collection('_migrations').insertOne({ key: 'studio-module-v1', at: new Date() });
+    } catch { /* retried on the next start */ }
+    // the furniture line is called "Factory" on screen: once, rename the starter roles still carrying their old names
+    // (a role is left alone when the enterprise already has one with the new name)
+    if (!(await db.collection('_migrations').findOne({ key: 'factory-roles-v1' }).catch(() => ({ skip: true })))) try {
+      const roles = db.collection('roles');
+      for (const [from, to] of Object.entries(RENAMED_ROLES)) {
+        for (const r of await roles.find({ name: from }).project({ _id: 1, enterpriseId: 1 }).toArray()) {
+          if (await roles.findOne({ enterpriseId: r.enterpriseId, name: to }, { projection: { _id: 1 } })) continue;
+          await roles.updateOne({ _id: r._id }, { $set: { name: to, updatedAt: new Date() } });
+        }
+      }
+      await db.collection('_migrations').insertOne({ key: 'factory-roles-v1', at: new Date() });
     } catch { /* retried on the next start */ }
     this.provisioning.register('projects', async (eid: Types.ObjectId) => {
       if (await this.workflows.exists({ enterpriseId: eid })) return;

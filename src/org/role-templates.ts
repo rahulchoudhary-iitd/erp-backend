@@ -37,29 +37,29 @@ const RAW_TEMPLATES: RoleTemplate[] = [
   },
   { name: 'Studio', needs: 'studio', description: 'Designer: works on the deliverables assigned to them.', permissions: ['projects.view_assigned', 'deliverables.update', 'projects.comment', ...SELF] },
 
-  // ------------------------------------------------------------------ furniture
+  // ------------------------------------------------------------------ factory (internally the 'furniture' line)
   {
-    name: 'Furniture head', needs: 'inventory', description: 'Oversees the furniture business: stock, purchasing, labour, costs and project trackers.',
+    name: 'Factory head', needs: 'inventory', description: 'Oversees the factory business: stock, purchasing, labour, costs and project trackers.',
     permissions: ['inventory.view', 'procurement.view', 'labour.view', 'reports.cost', 'billing.view', 'projects.view_all', 'projects.manage', 'projects.templates', 'deliverables.update', 'projects.comment', 'time.view_all', 'users.view', 'attendance.self', 'leave.self', 'deliverables.manage_furniture', 'inventory.plants_manage', 'inventory.assign_plant_roles', 'inventory.assign_store_managers'],
   },
   {
-    name: 'Furniture plant head', needs: 'inventory', description: 'Heads a plant: approves its material requests, returns and wastage; vendor quotes and purchase orders.',
+    name: 'Plant head', needs: 'inventory', description: 'Heads a plant: approves its material requests, returns and wastage; vendor quotes and purchase orders.',
     permissions: ['inventory.view', 'inventory.plant_head', 'inventory.assign_store_managers', 'procurement.view', 'procurement.allocate', 'procurement.approve', 'labour.view', 'reports.cost', 'projects.view_all', 'projects.comment', 'attendance.self', 'leave.self', 'deliverables.manage_furniture'],
   },
   {
-    name: 'Furniture purchase manager', needs: 'procurement', description: 'Buys for a plant: vendors, quotes and purchase orders.',
+    name: 'Factory purchase manager', needs: 'procurement', description: 'Buys for a plant: vendors, quotes and purchase orders.',
     permissions: ['inventory.view', 'procurement.view', 'procurement.vendors', 'procurement.purchase_manager', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Furniture store manager', needs: 'inventory', description: 'Runs a store: catalog, issuing, goods receipt, returns, stock counts and labour logging.',
+    name: 'Factory store manager', needs: 'inventory', description: 'Runs a store: catalog, issuing, goods receipt, returns, stock counts and labour logging.',
     permissions: ['inventory.view', 'inventory.catalog', 'inventory.store_manager', 'procurement.view', 'procurement.request', 'labour.view', 'labour.log', 'projects.view_assigned', 'attendance.self', 'leave.self'],
   },
   {
-    name: 'Furniture floor in-charge', needs: 'inventory', description: 'Production in-charge on the shop floor: produces deliverables, requests their material, returns what is unused.',
+    name: 'Floor in-charge', needs: 'inventory', description: 'Production in-charge on the shop floor: produces deliverables, requests their material, returns what is unused.',
     permissions: ['inventory.view', 'inventory.request', 'inventory.production_incharge', 'projects.view_assigned', 'deliverables.update', 'projects.comment', 'attendance.self', 'attendance.checkin', 'leave.self', 'time.self'],
   },
   {
-    name: 'Furniture accounts', needs: 'procurement', description: 'Vendor invoices on purchase orders, customer invoices and payments.',
+    name: 'Factory accounts', needs: 'procurement', description: 'Vendor invoices on purchase orders, customer invoices and payments.',
     permissions: ['procurement.view', 'procurement.attach', 'inventory.view', 'billing.view', 'billing.manage', 'billing.payments', 'reports.cost', 'attendance.self', 'leave.self'],
   },
 
@@ -103,7 +103,11 @@ const RAW_TEMPLATES: RoleTemplate[] = [
  * furniture, execution roles execution, and roles that look across the business (accountant) see every line. A plain employee
  * keeps seeing only what is assigned to them.
  */
-const lineOfRole = (name: string) => (name.startsWith('Studio') ? 'studio' : name.startsWith('Furniture') ? 'furniture' : name.startsWith('Execution') ? 'execution' : null);
+/** The factory line's starter roles (the line is called 'furniture' inside; people see "Factory"). */
+const FACTORY_ROLES = new Set(['Factory head', 'Plant head', 'Factory purchase manager', 'Factory store manager', 'Floor in-charge', 'Factory accounts']);
+/** Old starter-role names -> new ones; existing roles are renamed once at start-up. */
+export const RENAMED_ROLES: Record<string, string> = { 'Furniture head': 'Factory head', 'Furniture plant head': 'Plant head', 'Furniture purchase manager': 'Factory purchase manager', 'Furniture store manager': 'Factory store manager', 'Furniture floor in-charge': 'Floor in-charge', 'Furniture accounts': 'Factory accounts' };
+const lineOfRole = (name: string) => (name.startsWith('Studio') ? 'studio' : FACTORY_ROLES.has(name) ? 'furniture' : name.startsWith('Execution') ? 'execution' : null);
 
 /** Everyone creates and works on tasks; heads see every task and manage them, leads and project managers manage them. */
 const taskPermsOf = (name: string) => ['tasks.use', 'tasks.create', ...(/head$/i.test(name) ? ['tasks.manage', 'tasks.view_all'] : /(lead|project manager)$/i.test(name) ? ['tasks.manage'] : [])];
@@ -113,7 +117,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = RAW_TEMPLATES.map((r) => ({ ...r, 
   const ln = lineOfRole(raw.name);
   const t = ln ? { ...raw, permissions: raw.permissions.map((p) => (p === 'billing.view' || p === 'billing.manage' ? `${p}_${ln}` : p)) } : raw;
   if (!t.permissions.some((p) => p === 'projects.view_all' || p === 'projects.view_assigned') || t.name === 'Employee') return t;
-  const view = t.name.startsWith('Studio') ? 'deliverables.view_studio' : t.name.startsWith('Furniture') ? 'deliverables.view_furniture' : t.name.startsWith('Execution') ? 'deliverables.view_execution' : 'deliverables.view_all_lines';
+  const view = ln ? `deliverables.view_${ln}` : 'deliverables.view_all_lines';
   return { ...t, permissions: t.permissions.includes(view) ? t.permissions : [...t.permissions, view] };
 });
 

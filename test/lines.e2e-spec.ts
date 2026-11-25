@@ -51,7 +51,7 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     // views: per project by line, and across projects with counts
     const execOnly = (await admin.get(`/projects/${pid}/deliverables?kind=execution`).expect(200)).body;
     expect(execOnly.deliverables.map((d: any) => d.name).sort()).toEqual(['Foundation', 'Handover']);
-    expect(execOnly.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }, { key: 'furniture', label: 'Furniture', canManage: true }, { key: 'execution', label: 'Execution', canManage: true }]);
+    expect(execOnly.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }, { key: 'furniture', label: 'Factory', canManage: true }, { key: 'execution', label: 'Execution', canManage: true }]);
     // each person sees only their own line (managing a line implies viewing it)
     const sv = (await studio.get(`/projects/${pid}/deliverables`).expect(200)).body;
     expect(sv.lines).toEqual([{ key: 'studio', label: 'Studio', canManage: true }]);

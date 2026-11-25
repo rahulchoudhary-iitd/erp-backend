@@ -5,7 +5,7 @@
 export const CATEGORIES: Array<{ key: string; label: string; module: string | null; description: string }> = [
   { key: 'chat', label: 'Chat', module: 'chat', description: 'New messages and @mentions' },
   { key: 'execution', label: 'Site execution', module: 'execution', description: 'Requests, approvals, transfers, POs, work orders, BOQs and reminders' },
-  { key: 'inventory', label: 'Furniture inventory', module: 'inventory', description: 'Material requests, issues, returns and stock adjustments' },
+  { key: 'inventory', label: 'Factory inventory', module: 'inventory', description: 'Material requests, issues, returns and stock adjustments' },
   { key: 'procurement', label: 'Procurement', module: 'procurement', description: 'Purchase requests and orders' },
   { key: 'deliverable', label: 'Projects & deliverables', module: 'projects', description: 'Assignments, status changes and comments' },
   { key: 'task', label: 'Tasks', module: 'tasks', description: 'Tasks assigned to you and their updates' },

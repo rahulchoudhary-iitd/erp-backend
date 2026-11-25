@@ -354,14 +354,14 @@ export class ProjectsService {
     const dependsOn = oids(dto.dependsOn ?? []);
     await this.assertDependenciesValid(eid, p._id, null, dependsOn);
     const last = await this.deliverables.findOne({ projectId: p._id }).sort({ order: -1 }).select('order').lean();
-    if (dto.bomId && kind !== 'furniture') throw new BadRequestException('A bill of materials only applies to furniture deliverables');
+    if (dto.bomId && kind !== 'furniture') throw new BadRequestException('A bill of materials only applies to factory deliverables');
     // furniture is produced at a plant; its owner is the production in-charge there
     let plantId: Types.ObjectId | null = null;
     if (kind === 'furniture') {
       plantId = dto.plantId ? (await this.plants.plantOrFail(eid, dto.plantId))._id : await this.plants.onlyPlant(eid);
       if (!plantId) throw new BadRequestException('Choose the plant that produces this deliverable');
       if (dto.ownerId) await this.plants.assertEligible(eid, dto.ownerId, 'production_incharge', plantId);
-    } else if (dto.plantId) throw new BadRequestException('Only furniture deliverables have a plant');
+    } else if (dto.plantId) throw new BadRequestException('Only factory deliverables have a plant');
     const d = await this.deliverables.create({
       ...dto,
       kind,
@@ -387,9 +387,9 @@ export class ProjectsService {
     const p = await this.assertProjectAccess(eid, actor, String(d.projectId));
     this.assertCanManage(actor, d.kind ?? 'studio');
     const { ownerId, collaboratorIds, dependsOn, bomId, plantId, kind: _kind, ...rest } = dto;
-    if (bomId && (d.kind ?? 'studio') !== 'furniture') throw new BadRequestException('A bill of materials only applies to furniture deliverables');
+    if (bomId && (d.kind ?? 'studio') !== 'furniture') throw new BadRequestException('A bill of materials only applies to factory deliverables');
     if (plantId !== undefined) {
-      if ((d.kind ?? 'studio') !== 'furniture') throw new BadRequestException('Only furniture deliverables have a plant');
+      if ((d.kind ?? 'studio') !== 'furniture') throw new BadRequestException('Only factory deliverables have a plant');
       d.plantId = (await this.plants.plantOrFail(eid, plantId))._id;
     }
     // a new production in-charge, or the same one at another plant, must be allowed there

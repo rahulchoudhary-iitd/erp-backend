@@ -7,7 +7,7 @@ import { ReportsService, tableFile } from './reports.service';
 
 /** Purchases, stock, pending receipts and wastage are furniture inventory: only for people who may see the furniture line. */
 function furniture(u: AuthUser) {
-  if (!canViewLine(u, 'furniture')) throw new ForbiddenException('These reports cover furniture inventory - you cannot see the furniture line');
+  if (!canViewLine(u, 'furniture')) throw new ForbiddenException('These reports cover factory inventory - you cannot see the factory line');
 }
 
 @ApiTags('reports')

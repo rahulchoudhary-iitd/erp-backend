@@ -115,7 +115,7 @@ export const MODULES: ModuleManifest[] = [
   {
     key: 'projects',
     name: 'Projects & deliverables',
-    description: 'Projects, deliverables with dependencies, custom workflows, templates and discussion threads. The shared base of the Studio, Furniture and Execution business lines.',
+    description: 'Projects, deliverables with dependencies, custom workflows, templates and discussion threads. The shared base of the Studio, Factory and Execution business lines.',
     group: 'Operations',
     permissions: [
       P('projects.view_all', 'View all projects'),
@@ -181,13 +181,13 @@ export const MODULES: ModuleManifest[] = [
   },
   {
     key: 'inventory',
-    name: 'Furniture inventory',
+    name: 'Factory inventory',
     description: 'Central store with weighted-average costing: material requests by deliverable owners, issue, returns, wastage and adjustments, bills of material, stock ledger.',
     group: 'Operations',
     dependsOn: ['projects'],
     permissions: [
-      P('deliverables.manage_furniture', 'Create & manage furniture deliverables'),
-      P('deliverables.view_furniture', 'See furniture deliverables, trackers and templates'),
+      P('deliverables.manage_furniture', 'Create & manage factory deliverables'),
+      P('deliverables.view_furniture', 'See factory deliverables, trackers and templates'),
       P('inventory.view', 'View stock & ledger'),
       P('inventory.catalog', 'Manage item catalog & bills of material'),
       P('inventory.request', 'Raise material requests (for deliverables you own) & confirm receipt'),
@@ -202,7 +202,7 @@ export const MODULES: ModuleManifest[] = [
       P('inventory.assign_store_managers', 'Assign store managers'),
       P('inventory.plant_head', 'Can be a plant head (approves the plant\'s material requests, returns & adjustments)'),
       P('inventory.store_manager', 'Can be a store manager (issues, receives & counts stock for their store)'),
-      P('inventory.production_incharge', 'Can be a production in-charge (assigned furniture deliverables to produce; requests their material)'),
+      P('inventory.production_incharge', 'Can be a production in-charge (assigned factory deliverables to produce; requests their material)'),
     ],
     nav: [
       { key: 'stock', label: 'Stock', path: '/inventory', icon: 'Boxes', perms: ['inventory.view'], section: 'Operations' },
@@ -214,7 +214,7 @@ export const MODULES: ModuleManifest[] = [
   },
   {
     key: 'procurement',
-    name: 'Furniture procurement',
+    name: 'Factory procurement',
     description: 'Vendors, purchase requests, competitive quotes with split allocation, purchase orders (always approved) and goods receipt into the store.',
     group: 'Operations',
     dependsOn: ['inventory'],
@@ -309,8 +309,8 @@ export const MODULES: ModuleManifest[] = [
       P('billing.payments', 'Record payments (on the invoices you can see)'),
       P('billing.view_studio', 'View studio invoices', 'studio'),
       P('billing.manage_studio', 'Create & issue studio invoices', 'studio'),
-      P('billing.view_furniture', 'View furniture invoices', 'inventory'),
-      P('billing.manage_furniture', 'Create & issue furniture invoices', 'inventory'),
+      P('billing.view_furniture', 'View factory invoices', 'inventory'),
+      P('billing.manage_furniture', 'Create & issue factory invoices', 'inventory'),
       P('billing.view_execution', 'View execution invoices', 'execution'),
       P('billing.manage_execution', 'Create & issue execution invoices', 'execution'),
     ],
@@ -319,7 +319,7 @@ export const MODULES: ModuleManifest[] = [
   {
     key: 'costing',
     name: 'Cost reports',
-    description: 'Project and deliverable cost by business line (studio, furniture, execution); with furniture inventory also purchases, stock valuation, pending receipts and wastage.',
+    description: 'Project and deliverable cost by business line (studio, factory, execution); with factory inventory also purchases, stock valuation, pending receipts and wastage.',
     group: 'Finance',
     dependsOn: ['projects'],
     permissions: [P('reports.cost', 'View cost & operations reports')],
