@@ -108,10 +108,29 @@ export class PlatformService {
     return { enterprise: ent, admins: adminUsers.map((u: any) => ({ ...u, id: String(u._id), _id: undefined })), userCount: await this.users.countDocuments({ enterpriseId: ent._id }) };
   }
 
+  /** The superadmin edits an enterprise's profile; empty values clear a field (the name cannot be cleared). */
   async updateEnterprise(id: string, dto: UpdateEnterpriseDto, actor: AuthUser) {
-    const ent = await this.enterprises.findByIdAndUpdate(oid(id), dto, { new: true });
+    const ent = await this.enterprises.findById(oid(id));
     if (!ent) throw new NotFoundException('Enterprise not found');
-    this.audit.record(actor, 'enterprise.updated', 'enterprise', ent._id);
+    const changed: Record<string, { from: any; to: any }> = {};
+    for (const [k, raw] of Object.entries(dto)) {
+      if (raw === undefined) continue;
+      let v: string | undefined = typeof raw === 'string' ? raw.trim() : raw;
+      if (k === 'contactEmail' && v) v = v.toLowerCase();
+      if (k === 'gstNumber' && v) v = v.toUpperCase();
+      if (k === 'name' && !v) throw new BadRequestException('The enterprise needs a name');
+      if (k === 'country' && !v) v = 'India';
+      const before = (ent as any)[k] ?? undefined;
+      const after = v || undefined;
+      if (before === after) continue;
+      changed[k] = { from: before ?? null, to: after ?? null };
+      ent.set(k, after);
+    }
+    if (Object.keys(changed).length) {
+      await ent.save();
+      await this.ctx.invalidateEnterprise(id);
+      this.audit.record(actor, 'enterprise.updated', 'enterprise', ent._id, { changed });
+    }
     return ent;
   }
 

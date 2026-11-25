@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayUnique, IsArray, IsEmail, IsIn, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, MinLength, ValidateNested } from 'class-validator';
+import { ArrayUnique, IsArray, IsEmail, IsIn, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 
 export class AdminSeedDto {
   @IsString() @IsNotEmpty() name: string;
@@ -41,18 +41,19 @@ export class CreateEnterpriseDto {
 }
 
 export class UpdateEnterpriseDto {
-  @IsOptional() @IsString() @IsNotEmpty() name?: string;
-  @IsOptional() @IsString() legalName?: string;
-  @IsOptional() @IsString() addressLine1?: string;
-  @IsOptional() @IsString() addressLine2?: string;
-  @IsOptional() @IsString() city?: string;
-  @IsOptional() @IsString() state?: string;
-  @IsOptional() @IsString() pincode?: string;
-  @IsOptional() @IsString() country?: string;
-  @IsOptional() @IsString() gstNumber?: string;
-  @IsOptional() @IsString() registrationNumber?: string;
-  @IsOptional() @IsEmail() contactEmail?: string;
-  @IsOptional() @IsString() contactPhone?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(120) name?: string;
+  // the rest may be sent empty to clear them
+  @IsOptional() @IsString() @MaxLength(200) legalName?: string;
+  @IsOptional() @IsString() @MaxLength(200) addressLine1?: string;
+  @IsOptional() @IsString() @MaxLength(200) addressLine2?: string;
+  @IsOptional() @IsString() @MaxLength(80) city?: string;
+  @IsOptional() @IsString() @MaxLength(80) state?: string;
+  @IsOptional() @IsString() @MaxLength(12) pincode?: string;
+  @IsOptional() @IsString() @MaxLength(80) country?: string;
+  @IsOptional() @IsString() @MaxLength(20) gstNumber?: string;
+  @IsOptional() @IsString() @MaxLength(60) registrationNumber?: string;
+  @ValidateIf((o) => o.contactEmail != null && String(o.contactEmail).trim() !== '') @IsEmail() contactEmail?: string;
+  @IsOptional() @IsString() @MaxLength(30) contactPhone?: string;
 }
 
 export class SetModulesDto {
