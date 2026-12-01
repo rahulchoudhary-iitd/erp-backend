@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
-import { AllocateDto, AttachDto, CancelPoDto, ClosePoLineDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, ReturnPoDto, RejectReturnDto, SetReturnReasonDto, SetChargesDto, SetReturnChargesDto, StandalonePrDto, VendorDto } from './procurement.dto';
+import { AllocateDto, AttachDto, CancelPoDto, ClosePoLineDto, CreatePoDto, EditQuoteDto, FromRequestDto, ProcQuery, QuoteDto, ReceivePoDto, ReturnPoDto, RejectReturnDto, SetReturnReasonDto, SetChargesDto, SetTermsDto, SetReturnChargesDto, StandalonePrDto, VendorDto } from './procurement.dto';
 import { ProcurementService } from './procurement.service';
 
 @ApiTags('procurement')
@@ -88,6 +88,10 @@ export class ProcurementController {
   @Post('orders/:id/approve') @Perm('procurement.approve')
   poApprove(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.svc.approvePo(eid, u, id);
+  }
+  @Put('orders/:id/terms') @Perm('procurement.approve', 'procurement.order', 'procurement.purchase_manager')
+  poTerms(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: SetTermsDto) {
+    return this.svc.setTerms(eid, u, id, b.terms);
   }
   @Put('orders/:id/charges') @Perm('procurement.approve', 'procurement.order', 'procurement.purchase_manager')
   poCharges(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: SetChargesDto) {

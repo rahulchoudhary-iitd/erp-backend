@@ -69,6 +69,10 @@ export class PoChargeDto {
   @IsNumber() @Min(0.01) amount: number;
   @IsOptional() @IsString() note?: string;
 }
+export class SetTermsDto {
+  /** empty clears the terms */
+  @IsString() @MaxLength(5000) terms: string;
+}
 export class SetChargesDto {
   @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges: PoChargeDto[];
   /** signed, e.g. -0.40; left out keeps the current one */

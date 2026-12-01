@@ -88,6 +88,11 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(poFull.history.map((h: any) => h.action)).toEqual(['created', 'charges_changed', 'approved', 'received', 'received']);
     expect(poFull).toMatchObject({ createdByName: expect.any(String), approvedByName: expect.any(String), totalAmount: 6299.6, chargesTotal: 300, chargesBooked: 300, roundOff: -0.4 });
     expect(poFull.history[3].data).toMatchObject({ invoiceNo: 'TT-1' });
+    // terms belong to the order and can be written, changed and cleared on it
+    const withTerms = (await a.put(`/procurement/orders/${poId}/terms`, { terms: '  Pay in 30 days  ' }).expect(200)).body as any;
+    expect(withTerms.terms).toBe('Pay in 30 days');
+    expect((await a.put(`/procurement/orders/${poId}/terms`, { terms: 'Pay in 45 days' }).expect(200)).body.history.map((h: any) => h.action).filter((x: string) => x === 'terms_changed')).toHaveLength(2);
+    expect((await a.put(`/procurement/orders/${poId}/terms`, { terms: '' }).expect(200)).body.terms).toBeUndefined();
     const prFull = (await a.get(`/procurement/requests/${prId}`).expect(200)).body as any;
     expect(prFull.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(['created', 'quoted', 'approved', 'ordered']));
     expect(prFull.lines[0].quotes[0].allocation).toMatchObject({ approvedByName: expect.any(String), poNumber: poFull.poNumber });

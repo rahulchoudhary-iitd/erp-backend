@@ -520,6 +520,22 @@ export class ProcurementService {
    * Flat charges (delivery, insurance...) of an order. They go into stock cost as goods arrive, so after approval they
    * can still change (with a reason) but never below what receipts already booked.
    */
+  /** The terms and conditions belong to the order: they can be written or changed until the order is cancelled. */
+  async setTerms(eid: string, actor: AuthUser, id: string, input: string) {
+    const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
+    if (!po) throw new NotFoundException('Purchase order not found');
+    if (!actor.permissions.has('procurement.approve')) await this.buyer(eid, actor, 'procurement.order', po.plantId, 'change terms on orders of this plant');
+    if (po.status === 'cancelled') throw new BadRequestException('A cancelled order cannot be changed');
+    const terms = input.trim() || undefined;
+    const had = !!po.terms;
+    if (terms === (po.terms || undefined)) return this.getPo(eid, id);
+    po.set({ terms });
+    po.history.push(historyEntry(actor, 'terms_changed', terms ? `Terms and conditions ${had ? 'updated' : 'added'} on ${po.poNumber}` : `Terms and conditions removed from ${po.poNumber}`));
+    await po.save();
+    this.audit.record(actor, 'procurement.po_terms', 'purchase_order', po._id, { poNumber: po.poNumber });
+    return this.getPo(eid, id);
+  }
+
   async setCharges(eid: string, actor: AuthUser, id: string, input: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }>, reason?: string, roundOffIn?: number) {
     const po = await this.pos.findOne({ _id: oid(id), enterpriseId: oid(eid) });
     if (!po) throw new NotFoundException('Purchase order not found');
