@@ -6,6 +6,7 @@ import { eq, oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
 import { TxService } from '../common/tx.service';
 import { r4 } from '../common/utils/num';
+import { escapeRegex } from '../common/utils/pagination';
 import { historyEntry } from '../common/history';
 import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -344,8 +345,14 @@ export class RequestsService {
     return { $or: or };
   }
 
-  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; projectId?: string; deliverableId?: string; actionable?: boolean; plantId?: string; storeId?: string; page?: number; limit?: number }) {
+  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; projectId?: string; deliverableId?: string; actionable?: boolean; plantId?: string; storeId?: string; q?: string; page?: number; limit?: number }) {
     const filter: any = { enterpriseId: oid(eid), ...(await this.visibility(eid, actor)) };
+    const term = q.q?.trim();
+    if (term) {
+      const rx = new RegExp(escapeRegex(term), 'i');
+      const num = /^(?:req-?)?0*(\d+)$/i.exec(term);
+      filter.$and = [{ $or: [...(num ? [{ number: +num[1] }] : []), { projectName: rx }, { deliverableName: rx }, { notes: rx }, { 'lines.itemName': rx }] }];
+    }
     if (q.status) filter.status = q.status;
     if (q.mine) filter.requestedBy = oid(actor.sub);
     if (q.projectId) filter.projectId = oid(q.projectId);
