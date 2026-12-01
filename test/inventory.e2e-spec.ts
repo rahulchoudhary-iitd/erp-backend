@@ -62,6 +62,9 @@ describe('projects, inventory and procurement (e2e)', () => {
     await a.post(`/procurement/requests/${prId}/lines/${prLineId}/quotes/${quote._id ?? quote.id}/allocate`, { qty: 5 }).expect(201);
     const allocs = (await a.get('/procurement/allocations').expect(200)).body;
     expect(allocs).toHaveLength(1);
+    // the company's standard terms come back from settings and land on an order created without terms
+    await a.patch('/enterprise', { settings: { poTerms: 'Standard terms' } }).expect(200);
+    expect((await a.get('/enterprise').expect(200)).body.settings.poTerms).toBe('Standard terms');
     const po = (await a.post('/procurement/orders', { vendorId: vendor.id ?? vendor._id, allocations: [{ prId, lineId: prLineId, quoteId: quote._id ?? quote.id }], charges: [{ type: 'delivery', amount: 200 }] }).expect(201)).body;
     expect(po.status).toBe('pending_approval'); // always, whatever the amount
     expect(po).toMatchObject({ totalAmount: 6200, goodsTotal: 6000, chargesTotal: 200 });
@@ -85,6 +88,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     expect(await find('from=2000-01-01&to=2999-01-01')).toEqual([poId]);
     const poFull = (await a.get(`/procurement/orders/${poId}`).expect(200)).body as any;
     expect(poFull.status).toBe('fully_received');
+    expect(poFull.terms).toBe('Standard terms');
     expect(poFull.history.map((h: any) => h.action)).toEqual(['created', 'charges_changed', 'approved', 'received', 'received']);
     expect(poFull).toMatchObject({ createdByName: expect.any(String), approvedByName: expect.any(String), totalAmount: 6299.6, chargesTotal: 300, chargesBooked: 300, roundOff: -0.4 });
     expect(poFull.history[3].data).toMatchObject({ invoiceNo: 'TT-1' });
