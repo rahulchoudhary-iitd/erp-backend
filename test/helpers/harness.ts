@@ -1,3 +1,6 @@
+import { getConnectionToken } from '@nestjs/mongoose';
+import { Connection, Types } from 'mongoose';
+import { starterRolePlan } from '../../src/org/role-templates';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
@@ -11,7 +14,7 @@ export interface Harness {
   close: () => Promise<void>;
   superToken: string;
   /** creates an enterprise and returns an admin access token */
-  createEnterprise: (name: string, modules: string[], adminEmail: string) => Promise<{ enterpriseId: string; adminToken: string; adminId: string }>;
+  createEnterprise: (name: string, modules: string[], adminEmail: string, opts?: { starterRoles?: boolean }) => Promise<{ enterpriseId: string; adminToken: string; adminId: string }>;
   login: (email: string, password: string) => Promise<string>;
   api: (token: string) => {
     get: (url: string) => request.Test;
@@ -52,12 +55,17 @@ export async function startHarness(): Promise<Harness> {
     del: (url: string) => http().delete(`/api/v1${url}`).set('Authorization', `Bearer ${token}`),
   });
 
-  const createEnterprise = async (name: string, modules: string[], adminEmail: string) => {
+  const createEnterprise = async (name: string, modules: string[], adminEmail: string, opts: { starterRoles?: boolean } = {}) => {
     const r = await api(superToken).post('/platform/enterprises', { name, modules, admin: { name: `${name} Admin`, email: adminEmail } });
     if (r.status !== 201) throw new Error(`create enterprise failed ${r.status} ${JSON.stringify(r.body)}`);
     const token = new URL(r.body.setPasswordUrl).searchParams.get('token')!;
     await http().post('/api/v1/auth/set-password').send({ token, password: 'password1234' }).expect(200);
     const adminToken = await login(adminEmail, 'password1234');
+    // new enterprises start with only the Administrator; most tests work with the old starter roles, so seed them
+    if (opts.starterRoles !== false) {
+      const plan = starterRolePlan([], r.body.enterprise.enabledModules ?? modules, { all: true });
+      await app.get<Connection>(getConnectionToken()).db!.collection('roles').insertMany(plan.create.map((t) => ({ enterpriseId: new Types.ObjectId(r.body.enterprise.id), name: t.name, description: t.description, permissions: t.permissions, isSystem: false, createdAt: new Date(), updatedAt: new Date() })));
+    }
     return { enterpriseId: r.body.enterprise.id as string, adminToken, adminId: r.body.admin.id as string };
   };
 

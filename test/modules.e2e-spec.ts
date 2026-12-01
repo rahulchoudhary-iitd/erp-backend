@@ -198,7 +198,7 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(((await a.post(`/projects/${bid}/apply-template/${t._id ?? t.id}`).expect(201)).body)).toEqual({ added: 0, skipped: 122, tracker: false }); // the tracker is never overwritten
   });
 
-  it('seeds every legacy role, limited to enabled modules, and extends them when a module is switched on later', async () => {
+  it('the old starter roles, limited to enabled modules, are extended when a module is switched on later', async () => {
     const { adminToken, enterpriseId } = await h.createEnterprise('Roles Ltd', ['inventory', 'procurement'], 'admin@roles.test');
     const a = h.api(adminToken);
     const roles = async () => (await a.get('/roles').expect(200)).body as any[];
@@ -218,21 +218,13 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     expect(plant.permissions).toEqual(expect.arrayContaining(['inventory.plant_head', 'procurement.approve', 'procurement.allocate']));
     expect(plant.permissions).not.toContain('inventory.approve');
 
-    // switching modules on later brings the matching roles in
+    // switching modules on later adds their permissions to the roles the enterprise has; it creates no roles
+    const before = (await roles()).length;
     await h.api(h.superToken).put(`/platform/enterprises/${enterpriseId}/modules`, { modules: ['inventory', 'procurement', 'execution', 'content', 'studio'] }).expect(200);
     const after = await roles();
-    names = after.map((r) => r.name);
-    for (const n of ['Execution head', 'Execution site supervisor', 'Execution project manager', 'Execution procurement manager', 'Execution store manager', 'Social media team member', 'Social media team lead', 'Social media head', 'Studio head', 'Studio lead', 'Studio']) expect(names).toContain(n);
-    expect(after.find((r) => r.name === 'Execution site supervisor').permissions).toContain('execution.site_supervisor');
+    expect(after.length).toBe(before);
+    expect(after.map((r) => r.name)).not.toContain('Execution head');
     expect(after.find((r) => r.name === 'Employee').permissions).toContain('projects.view_assigned'); // existing role extended
-
-    // the explicit action only adds what is missing
-    const gone = after.find((r) => r.name === 'Studio');
-    await a.del(`/roles/${gone.id}`).expect(200);
-    const added = (await a.post('/roles/starter').expect(201)).body;
-    expect(added.created).toEqual(['Studio']);
-    expect((await a.post('/roles/starter').expect(201)).body.created).toEqual([]);
-    expect((await roles()).length).toBe(after.length);
   });
 
   it('stores the logo as a bare file key and never keeps an access token', async () => {

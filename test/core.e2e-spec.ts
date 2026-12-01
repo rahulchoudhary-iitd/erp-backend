@@ -32,6 +32,9 @@ describe('platform, auth and people (e2e)', () => {
     await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { email: 'boss@other.test' }).expect(409);
     await h.api(h.superToken).patch(`/platform/enterprises/${other.enterpriseId}/admins/${adminId}`, { email: 'x@typo.test' }).expect(404);
     const roles = (await h.api(adminToken).get('/roles').expect(200)).body as any[];
+    expect(roles.map((x) => x.name)).toEqual(['Administrator']); // a new enterprise has only the Administrator role
+    roles.push((await h.api(adminToken).post('/roles', { name: 'Employee', permissions: [] }).expect(201)).body);
+    roles.forEach((x) => (x.id ??= x._id));
     const emp = await h.api(adminToken).post('/users', { name: 'Eli', email: 'eli@typo.test', roleId: roles.find((x) => x.name === 'Employee').id }).expect(201);
     await h.api(h.superToken).patch(`/platform/enterprises/${eid}/admins/${emp.body.user.id}`, { email: 'eli2@typo.test' }).expect(400);
     await h.api(adminToken).patch(`/platform/enterprises/${eid}/admins/${adminId}`, { email: 'hijack@typo.test' }).expect(403);

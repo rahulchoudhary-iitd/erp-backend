@@ -204,9 +204,9 @@ describe('business lines: studio, furniture and execution deliverables (e2e)', (
     await a.post('/project-setup/template-library/architecture-studio/install').expect(400);
     expect((await a.post('/project-setup/templates', { name: 'Wardrobe kit', items: [] }).expect(201)).body.kind).toBe('furniture');
 
-    // switching Studio on later brings the line, its permissions and its starter roles
+    // switching Studio on later brings the line and its permissions - but no roles: the enterprise makes those itself
     await h.api(h.superToken).put(`/platform/enterprises/${fur.enterpriseId}/modules`, { modules: ['inventory', 'billing', 'studio'] }).expect(200);
-    expect((await a.get('/roles').expect(200)).body.map((r: any) => r.name)).toEqual(expect.arrayContaining(['Studio head', 'Studio lead', 'Studio']));
+    expect((await a.get('/roles').expect(200)).body.map((r: any) => r.name)).not.toContain('Studio head');
     expect((await a.get('/me/bootstrap').expect(200)).body.permissions).toEqual(expect.arrayContaining(['deliverables.manage_studio', 'billing.view_studio']));
     expect((await a.post(`/projects/${pid}/deliverables`, { name: 'Moodboard', kind: 'studio' }).expect(201)).body.kind).toBe('studio');
 

@@ -51,11 +51,6 @@ export class OrgController {
     return this.roles.list(eid);
   }
 
-  @Post('roles/starter') @Perm('roles.manage')
-  roleStarter(@Eid() eid: string, @CurrentUser() u: AuthUser) {
-    return this.roles.addStarterRoles(eid, u);
-  }
-
   @Post('roles') @Perm('roles.manage')
   roleCreate(@Eid() eid: string, @Body() dto: RoleDto, @CurrentUser() u: AuthUser) {
     return this.roles.create(eid, dto, u);

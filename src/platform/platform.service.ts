@@ -74,8 +74,7 @@ export class PlatformService {
     try {
       // Built-in administrator role: holds every permission of whatever modules are enabled, now and later.
       const adminRole = await this.roles.create({ enterpriseId: ent._id, name: 'Administrator', description: 'Full access to every enabled module', permissions: [], isSystem: true });
-      const plan = starterRolePlan([], modules, { all: true });
-      await this.roles.insertMany(plan.create.map((t) => ({ enterpriseId: ent._id, name: t.name, description: t.description, permissions: t.permissions, isSystem: false })));
+      // only the Administrator: the enterprise makes its own roles (the Roles page can still add the starter set on demand)
       const user = await this.users.create({ enterpriseId: ent._id, email: adminEmail, name: admin.name, phone: admin.phone, roleId: adminRole._id, designation: 'Administrator', status: 'invited' });
       await this.provisioning.provision(ent._id, modules);
       const invite = await this.auth.sendInvite({ _id: user._id, email: user.email, name: user.name }, ent.name);
@@ -142,11 +141,10 @@ export class PlatformService {
     return ent;
   }
 
-  /** Switching a module on gives the starter roles built for it their permissions (and brings back roles that are only useful with it). */
+  /** Switching a module on gives the enterprise's existing starter roles that module's permissions. No roles are created. */
   private async syncStarterRoles(enterpriseId: any, enabled: string[], justEnabled: string[]) {
     const existing = await this.roles.find({ enterpriseId }).select('name').lean();
     const plan = starterRolePlan(existing.map((r) => r.name), enabled, { justEnabled });
-    if (plan.create.length) await this.roles.insertMany(plan.create.map((t) => ({ enterpriseId, name: t.name, description: t.description, permissions: t.permissions, isSystem: false })));
     for (const e of plan.extend) await this.roles.updateOne({ enterpriseId, name: e.name, isSystem: false }, { $addToSet: { permissions: { $each: e.add } } });
   }
 
