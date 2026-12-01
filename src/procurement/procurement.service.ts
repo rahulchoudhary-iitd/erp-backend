@@ -456,6 +456,11 @@ export class ProcurementService {
     const people = await this.users.refs([po.createdBy, po.approvedBy, po.cancelledBy, ...po.lines.map((l) => l.closedBy), ...(po.returns ?? []).flatMap((r) => [r.returnedBy, r.decidedBy, r.reversedBy])]);
     const prs = new Map((await this.prs.find({ _id: { $in: [...new Set(po.lines.map((l) => String(l.prId)))].map(oid) } }).select('number').lean()).map((p: any) => [String(p._id), p.number]));
     const o: any = po.toJSON();
+    // orders raised before the company profile was filled in have a thin snapshot: fill the gaps from the current profile
+    const ent: any = await this.enterprises.findById(oid(eid)).lean();
+    const snap = o.enterpriseSnapshot ?? {};
+    if (ent) for (const k of ['name', 'legalName', 'gstNumber', 'addressLine1', 'addressLine2', 'city', 'state', 'pincode', 'country', 'contactEmail', 'contactPhone']) if (!snap[k] && ent[k]) snap[k] = ent[k];
+    o.enterpriseSnapshot = snap;
     const originOf = await this.origins(eid, po.lines);
     return {
       ...o, createdByName: people.get(String(po.createdBy))?.name, approvedByName: po.approvedBy ? people.get(String(po.approvedBy))?.name : null, cancelledByName: po.cancelledBy ? people.get(String(po.cancelledBy))?.name : null,
