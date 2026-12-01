@@ -219,6 +219,7 @@ export class PurchaseOrder {
   @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop() expectedDate?: string;
   @Prop() notes?: string;
+  @Prop() terms?: string;
   /** goods + flat charges + round off (prices are GST-inclusive; GST is not tracked separately) */
   @Prop({ required: true }) totalAmount: number;
   @Prop({ default: 0 }) goodsTotal: number;

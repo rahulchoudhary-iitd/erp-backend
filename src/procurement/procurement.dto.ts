@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, Max, IsOptional, IsString, Matches, Min, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsBoolean, IsEmail, IsIn, IsMongoId, IsNotEmpty, IsNumber, Max, IsOptional, IsString, Matches, MaxLength, Min, ValidateNested } from 'class-validator';
 import { CHARGE_TYPES, RETURN_MODES } from './procurement.schemas';
 import { PageQuery } from '../common/utils/pagination';
 
@@ -81,6 +81,8 @@ export class CreatePoDto {
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => PoAllocationDto) allocations: PoAllocationDto[];
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) expectedDate?: string;
   @IsOptional() @IsString() notes?: string;
+  /** terms and conditions printed on the order; defaults to the company's standard terms when not sent */
+  @IsOptional() @IsString() @MaxLength(5000) terms?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PoChargeDto) charges?: PoChargeDto[];
   @IsOptional() @IsNumber() @Min(-0.99) @Max(0.99) roundOff?: number;
 }

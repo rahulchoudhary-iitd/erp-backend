@@ -15,6 +15,8 @@ export class EnterpriseSettings {
   @Prop({ default: 18 }) defaultTaxPercent: number;
   /** Purchase orders above this value need approval (0 = every PO needs approval) */
   @Prop({ default: 0 }) poApprovalThreshold: number;
+  /** Default terms and conditions printed on purchase orders (can be changed per order) */
+  @Prop() poTerms?: string;
   /** Home state code (GST) used to suggest intra/inter-state tax treatment */
   @Prop() gstStateCode?: string;
 }

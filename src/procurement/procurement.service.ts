@@ -372,7 +372,7 @@ export class ProcurementService {
 
   // ---------------------------------------------------------------- purchase orders
 
-  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; expectedDate?: string; notes?: string; charges?: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }>; roundOff?: number }) {
+  async createPo(eid: string, actor: AuthUser, dto: { vendorId: string; allocations: Array<{ prId: string; lineId: string; quoteId: string }>; expectedDate?: string; notes?: string; terms?: string; charges?: Array<{ type: 'delivery' | 'insurance' | 'loading' | 'other'; amount: number; note?: string }>; roundOff?: number }) {
     const vendor = await this.vendors.findOne({ _id: oid(dto.vendorId), enterpriseId: oid(eid) }).lean();
     if (!vendor) throw new NotFoundException('Vendor not found');
     const ent = await this.enterprises.findById(oid(eid)).lean();
@@ -409,7 +409,7 @@ export class ProcurementService {
           enterpriseId: oid(eid), number, poNumber: `${prefix}-${String(number).padStart(5, '0')}`, vendorId: vendor._id,
           vendorSnapshot: { name: vendor.name, gstNumber: vendor.gstNumber, address: vendor.address, contactName: vendor.contactName, contactPhone: vendor.contactPhone, contactEmail: vendor.contactEmail, bankAccountName: vendor.bankAccountName, bankAccountNumber: vendor.bankAccountNumber, bankIfsc: vendor.bankIfsc, paymentTerms: vendor.paymentTerms },
           enterpriseSnapshot: { name: ent.name, legalName: ent.legalName, gstNumber: ent.gstNumber, addressLine1: ent.addressLine1, addressLine2: ent.addressLine2, city: ent.city, state: ent.state, pincode: ent.pincode, country: ent.country, contactEmail: ent.contactEmail, contactPhone: ent.contactPhone },
-          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total, goodsTotal: goods, charges, chargesTotal, chargesBooked: 0, roundOff,
+          status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, terms: (dto.terms !== undefined ? dto.terms : ent.settings?.poTerms)?.trim() || undefined, totalAmount: total, goodsTotal: goods, charges, chargesTotal, chargesBooked: 0, roundOff,
           createdBy: oid(actor.sub),
           history: [historyEntry(actor, 'created', `Created ${prefix}-${String(number).padStart(5, '0')} for ${vendor.name} (${lines.length} line${lines.length === 1 ? '' : 's'}, total ${total}${chargesTotal ? ` incl. ${chargesTotal} charges` : ''})`, dto.notes, { vendor: vendor.name, total, goods, chargesTotal, expectedDate: dto.expectedDate })],
           lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, basePrice: q.basePrice, gstPercent: q.gstPercent, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),

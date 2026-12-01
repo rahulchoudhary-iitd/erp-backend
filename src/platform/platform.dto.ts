@@ -18,6 +18,7 @@ export class EnterpriseSettingsDto {
   @IsOptional() @IsNumber() defaultTaxPercent?: number;
   @IsOptional() @IsNumber() poApprovalThreshold?: number;
   @IsOptional() @IsString() gstStateCode?: string;
+  @IsOptional() @IsString() @MaxLength(5000) poTerms?: string;
 }
 
 export class CreateEnterpriseDto {
@@ -85,6 +86,8 @@ export class UpdateOwnSettingsDto {
   @IsOptional() @IsObject() @ValidateNested() @Type(() => EnterpriseSettingsDto) settings?: EnterpriseSettingsDto;
   @IsOptional() @ValidateNested() @Type(() => UpdateBrandingDto) branding?: UpdateBrandingDto;
   @IsOptional() @IsString() @IsNotEmpty() name?: string;
+  /** the company's official name, printed on purchase orders (empty clears it) */
+  @IsOptional() @IsString() @MaxLength(200) legalName?: string;
   @IsOptional() @IsString() addressLine1?: string;
   @IsOptional() @IsString() city?: string;
   @IsOptional() @IsString() state?: string;
