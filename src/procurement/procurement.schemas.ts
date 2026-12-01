@@ -40,7 +40,11 @@ export class Quote {
   _id: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) vendorId: Types.ObjectId;
   @Prop() vendorName: string;
+  /** GST-inclusive price per unit - what the PO, costing and receipts use */
   @Prop({ required: true }) unitPrice: number;
+  /** price before GST and the GST rate, when the quote was entered with GST added on top */
+  @Prop() basePrice?: number;
+  @Prop() gstPercent?: number;
   @Prop({ required: true }) quantityOffered: number;
   @Prop({ type: Types.ObjectId }) quotedBy?: Types.ObjectId;
   @Prop({ default: () => new Date() }) quotedAt: Date;

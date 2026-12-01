@@ -50,6 +50,11 @@ export function poStatus(lines: PoQty[]): string {
 }
 
 /** Charges still to go into stock cost, per unit received of a line: remaining charges spread by what is still due, valued at price. */
+/** A quote price with GST added on top: the stored unitPrice is GST-inclusive, basePrice/gstPercent keep how it was built. */
+export function priced(price: number, gstPercent?: number): { unitPrice: number; basePrice?: number; gstPercent?: number } {
+  return gstPercent ? { unitPrice: r4(price * (1 + gstPercent / 100)), basePrice: price, gstPercent } : { unitPrice: price, basePrice: undefined, gstPercent: undefined };
+}
+
 export function chargePerUnit(po: { chargesTotal?: number; chargesBooked?: number; lines: Array<PoQty & { unitPrice: number }> }, unitPrice: number): number {
   const left = (po.chargesTotal ?? 0) - (po.chargesBooked ?? 0);
   const dueValue = po.lines.reduce((a, l) => a + Math.max(0, poLineDue(l)) * l.unitPrice, 0);
@@ -266,7 +271,7 @@ export class ProcurementService {
 
   // ---------------------------------------------------------------- quotes & allocations
 
-  async addQuote(eid: string, actor: AuthUser, prId: string, lineId: string, dto: { vendorId: string; unitPrice: number; quantityOffered: number; validUntil?: string; leadTimeDays?: number; notes?: string }) {
+  async addQuote(eid: string, actor: AuthUser, prId: string, lineId: string, dto: { vendorId: string; unitPrice: number; gstPercent?: number; quantityOffered: number; validUntil?: string; leadTimeDays?: number; notes?: string }) {
     const vendor = await this.vendors.findOne({ _id: oid(dto.vendorId), enterpriseId: oid(eid), active: true });
     if (!vendor) throw new BadRequestException('Unknown vendor');
     await this.tx.run(async (session) => {
@@ -275,20 +280,23 @@ export class ProcurementService {
       const line = pr.lines.find((l) => String(l._id) === lineId);
       if (!line || line.status === 'cancelled') throw new NotFoundException('Line not found');
       if (line.quotes.some((q) => !q.cancelled && eq(q.vendorId, vendor._id))) throw new ConflictException('This vendor has already quoted for the line - edit that quote instead');
-      line.quotes.push({ vendorId: vendor._id, vendorName: vendor.name, unitPrice: dto.unitPrice, quantityOffered: dto.quantityOffered, quotedBy: oid(actor.sub), quotedAt: new Date(), validUntil: dto.validUntil, leadTimeDays: dto.leadTimeDays, notes: dto.notes, allocation: null, cancelled: false } as any);
-      pr.history.push(historyEntry(actor, 'quoted', `${vendor.name} quoted ${dto.quantityOffered} ${line.unit} of ${line.itemName} at ${dto.unitPrice}`, dto.notes, { vendor: vendor.name, item: line.itemName, unitPrice: dto.unitPrice, qty: dto.quantityOffered, leadTimeDays: dto.leadTimeDays }));
+      line.quotes.push({ vendorId: vendor._id, vendorName: vendor.name, ...priced(dto.unitPrice, dto.gstPercent), quantityOffered: dto.quantityOffered, quotedBy: oid(actor.sub), quotedAt: new Date(), validUntil: dto.validUntil, leadTimeDays: dto.leadTimeDays, notes: dto.notes, allocation: null, cancelled: false } as any);
+      pr.history.push(historyEntry(actor, 'quoted', `${vendor.name} quoted ${dto.quantityOffered} ${line.unit} of ${line.itemName} at ${priced(dto.unitPrice, dto.gstPercent).unitPrice}${dto.gstPercent ? ` (${dto.unitPrice} + ${dto.gstPercent}% GST)` : ''}`, dto.notes, { vendor: vendor.name, item: line.itemName, unitPrice: priced(dto.unitPrice, dto.gstPercent).unitPrice, qty: dto.quantityOffered, leadTimeDays: dto.leadTimeDays }));
       await pr.save({ session: session ?? undefined });
     });
     return this.getPr(eid, prId);
   }
 
-  async editQuote(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string, dto: { unitPrice?: number; quantityOffered?: number; validUntil?: string; leadTimeDays?: number; notes?: string }) {
+  async editQuote(eid: string, actor: AuthUser, prId: string, lineId: string, quoteId: string, dto: { unitPrice?: number; gstPercent?: number; quantityOffered?: number; validUntil?: string; leadTimeDays?: number; notes?: string }) {
     const pr = await this.loadPr(eid, prId);
     await this.buyer(eid, actor, 'procurement.quote', pr.plantId, 'edit quotes for this plant');
     const q = pr.lines.find((l) => String(l._id) === lineId)?.quotes.find((x) => String(x._id) === quoteId);
     if (!q) throw new NotFoundException('Quote not found');
     if (q.allocation && q.allocation.status !== 'unapproved') throw new BadRequestException('Un-approve the allocation before changing this quote');
-    Object.assign(q, defined(dto));
+    const { unitPrice, gstPercent, ...rest } = dto;
+    Object.assign(q, defined(rest));
+    // price and GST are re-worked together: the entered price is before GST when a rate is set
+    if (unitPrice != null || gstPercent != null) Object.assign(q, priced(unitPrice ?? q.basePrice ?? q.unitPrice, gstPercent ?? q.gstPercent));
     pr.history.push(historyEntry(actor, 'quote_edited', `Changed ${q.vendorName}'s quote`, undefined, { vendor: q.vendorName, unitPrice: q.unitPrice, qty: q.quantityOffered }));
     await pr.save();
     return this.getPr(eid, prId);

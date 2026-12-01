@@ -38,7 +38,10 @@ export class FromRequestDto {
 
 export class QuoteDto {
   @IsMongoId() vendorId: string;
+  /** price per unit; before GST when gstPercent is given */
   @IsNumber() @Min(0) unitPrice: number;
+  /** GST % added on top of unitPrice */
+  @IsOptional() @IsNumber() @Min(0) @Max(100) gstPercent?: number;
   @IsNumber() @Min(0.0001) quantityOffered: number;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) validUntil?: string;
   @IsOptional() @IsNumber() @Min(0) leadTimeDays?: number;
@@ -46,6 +49,7 @@ export class QuoteDto {
 }
 export class EditQuoteDto {
   @IsOptional() @IsNumber() @Min(0) unitPrice?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) gstPercent?: number;
   @IsOptional() @IsNumber() @Min(0.0001) quantityOffered?: number;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) validUntil?: string;
   @IsOptional() @IsNumber() @Min(0) leadTimeDays?: number;
