@@ -105,7 +105,11 @@ export class PoLine {
   @Prop() itemName: string;
   @Prop() unit: string;
   @Prop({ required: true }) qty: number;
+  /** GST-inclusive, as quoted */
   @Prop({ required: true }) unitPrice: number;
+  /** price before GST and the GST rate, when the quote had GST added on top */
+  @Prop() basePrice?: number;
+  @Prop() gstPercent?: number;
   @Prop({ required: true }) lineTotal: number;
   /** everything that ever arrived on this line (gross: returns are counted separately in returnedQty) */
   @Prop({ default: 0 }) receivedQty: number;

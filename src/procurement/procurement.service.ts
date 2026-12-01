@@ -412,7 +412,7 @@ export class ProcurementService {
           status: 'pending_approval', deliverToLocationId: target, deliverToName: targetLoc?.name, plantId: targetLoc.plantId ?? lines[0].pr.plantId ?? null, expectedDate: dto.expectedDate, notes: dto.notes, totalAmount: total, goodsTotal: goods, charges, chargesTotal, chargesBooked: 0, roundOff,
           createdBy: oid(actor.sub),
           history: [historyEntry(actor, 'created', `Created ${prefix}-${String(number).padStart(5, '0')} for ${vendor.name} (${lines.length} line${lines.length === 1 ? '' : 's'}, total ${total}${chargesTotal ? ` incl. ${chargesTotal} charges` : ''})`, dto.notes, { vendor: vendor.name, total, goods, chargesTotal, expectedDate: dto.expectedDate })],
-          lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
+          lines: lines.map(({ pr, line, q }) => ({ prId: pr._id, prLineId: line._id, quoteId: q._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qty: q.allocation.qty, unitPrice: q.unitPrice, basePrice: q.basePrice, gstPercent: q.gstPercent, lineTotal: r2(q.allocation.qty * q.unitPrice), receivedQty: 0, status: 'pending', originRequestId: line.originRequestId, originLineId: line.originLineId })),
         }],
         { session },
       );
