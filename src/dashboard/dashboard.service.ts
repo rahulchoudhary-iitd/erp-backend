@@ -104,6 +104,13 @@ export class DashboardService {
       return { value: r2(bal.reduce((a, b) => a + b.value, 0)), lowCount: low.length, low: low.slice(0, 5).map((i) => ({ id: String(i._id), name: i.name, qty: q.get(String(i._id))?.qty ?? 0, reorderLevel: i.reorderLevel })) };
     });
     if (has('procurement') && can('procurement.view')) add('openPurchaseOrders', () => this.pos.countDocuments({ enterpriseId: E, status: { $in: ['approved', 'partially_received'] } }));
+    if (has('procurement') && can('procurement.view')) add('purchasingThisMonth', async () => {
+      // orders raised this month that were approved (or beyond), net of cancelled ones and of what the vendor credited back
+      const [y, m] = today.split('-').map(Number);
+      const from = new Date(Date.UTC(y, m - 1, 1)), to = new Date(Date.UTC(y, m, 1));
+      const [r] = await this.pos.aggregate([{ $match: { enterpriseId: E, createdAt: { $gte: from, $lt: to }, status: { $in: ['approved', 'partially_received', 'fully_received', 'closed'] } } }, { $group: { _id: null, amount: { $sum: { $subtract: ['$totalAmount', { $ifNull: ['$creditTotal', 0] }] } }, count: { $sum: 1 } } }]);
+      return { amount: r2(r?.amount ?? 0), count: r?.count ?? 0 };
+    });
     if (has('billing') && billViewableLines(u).length) add('receivables', async () => {
       const open = await this.invoices.find({ enterpriseId: E, kind: { $in: billViewableLines(u) }, status: { $in: ['issued', 'partially_paid'] } }).select('totalAmount paidAmount dueDate').lean();
       const due = open.reduce((a, i) => a + i.totalAmount - i.paidAmount, 0);

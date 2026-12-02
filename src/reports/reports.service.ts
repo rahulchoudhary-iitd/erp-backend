@@ -191,6 +191,26 @@ export class ReportsService {
     return { title: 'Purchases', columns: ['Date', 'Item', 'Unit', 'Qty', 'Unit cost', 'Amount', 'Reference'], rows: out, totals: { amount: r2(out.reduce((a, r) => a + (r[5] as number), 0)) } };
   }
 
+  /** Purchase orders added up per vendor: what was ordered, credited back, and what is still to arrive. */
+  async vendorOrders(eid: string, from?: string, to?: string): Promise<Table & { totals: { netAmount: number } }> {
+    const match: any = { enterpriseId: oid(eid), status: { $in: ['approved', 'partially_received', 'fully_received', 'closed'] } };
+    if (from || to) match.createdAt = { ...(from ? { $gte: new Date(from) } : {}), ...(to ? { $lte: new Date(`${to}T23:59:59.999Z`) } : {}) };
+    const pos = await this.pos.find(match).select('vendorId vendorSnapshot totalAmount creditTotal status lines').lean();
+    const by = new Map<string, { name: string; count: number; open: number; amount: number; credit: number; pending: number }>();
+    for (const po of pos as any[]) {
+      const k = String(po.vendorId);
+      const v = by.get(k) ?? { name: po.vendorSnapshot?.name ?? '', count: 0, open: 0, amount: 0, credit: 0, pending: 0 };
+      v.count += 1;
+      if (['approved', 'partially_received'].includes(po.status)) v.open += 1;
+      v.amount += po.totalAmount ?? 0;
+      v.credit += po.creditTotal ?? 0;
+      v.pending += po.lines.reduce((a: number, l: any) => a + Math.max(0, l.qty - l.receivedQty + (l.returnedQty ?? 0) - (l.closedQty ?? 0)) * l.unitPrice, 0);
+      by.set(k, v);
+    }
+    const rows = [...by.values()].sort((a, b) => b.amount - a.amount).map((v) => [v.name, v.count, v.open, r2(v.amount), r2(v.credit), r2(v.amount - v.credit), r2(v.pending)] as Array<string | number | null>);
+    return { title: 'Vendor-wise purchase orders', columns: ['Vendor', 'POs', 'Open POs', 'Order amount', 'Credits', 'Net amount', 'Pending value'], rows, totals: { netAmount: r2(rows.reduce((a, r) => a + (r[5] as number), 0)) } };
+  }
+
   async stockValuation(eid: string): Promise<Table & { totals: { value: number } }> {
     const bal = await this.balances.find({ enterpriseId: oid(eid), qty: { $ne: 0 } }).lean();
     const items = new Map((await this.items.find({ _id: { $in: bal.map((b) => b.itemId) } }).lean()).map((i) => [String(i._id), i]));

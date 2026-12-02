@@ -44,6 +44,16 @@ export class ReportsController {
     res.setHeader('Content-Disposition', `attachment; filename="${f.filename}"`);
     res.send(f.buffer);
   }
+  @Get('vendor-orders') @Perm('reports.cost')
+  async vendorOrders(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('from') from: string, @Query('to') to: string, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
+    furniture(u);
+    const t = await this.svc.vendorOrders(eid, from, to);
+    if (format === 'json') return res.json(t);
+    const f = await tableFile(t, format);
+    res.setHeader('Content-Type', f.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${f.filename}"`);
+    res.send(f.buffer);
+  }
   @Get('stock-valuation') @Perm('reports.cost')
   async valuation(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
     furniture(u);

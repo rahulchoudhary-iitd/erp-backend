@@ -359,11 +359,16 @@ export class RequestsService {
     if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
     if (q.plantId) filter.plantId = oid(q.plantId);
     if (q.storeId) filter['lines.storeId'] = oid(q.storeId);
-    if (q.actionable) filter.status = 'approved';
+    if (q.actionable) {
+      // approved requests with at least one line (in the chosen store) not yet fully provided — done in the query so paging and totals stay right
+      filter.status = 'approved';
+      const pending: any = { $gt: [{ $subtract: [{ $subtract: [{ $ifNull: ['$$l.approvedQty', 0] }, { $ifNull: ['$$l.closedQty', 0] }] }, { $add: [{ $ifNull: ['$$l.providedQty', 0] }, { $ifNull: ['$$l.directQty', 0] }] }] }, 1e-9] };
+      const cond = q.storeId ? { $and: [pending, { $eq: ['$$l.storeId', oid(q.storeId)] }] } : pending;
+      (filter.$and ??= []).push({ $expr: { $gt: [{ $size: { $filter: { input: '$lines', as: 'l', cond } } }, 0] } });
+    }
     const page = q.page ?? 1;
     const limit = Math.min(q.limit ?? 30, 100);
-    let [items, total] = await Promise.all([this.requests.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.requests.countDocuments(filter)]);
-    if (q.actionable) items = items.filter((r) => r.lines.some((l) => lineTarget(l) - l.providedQty - l.directQty > 1e-9 && (!q.storeId || eq(l.storeId, q.storeId))));
+    const [items, total] = await Promise.all([this.requests.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(), this.requests.countDocuments(filter)]);
     const people = await this.users.refs(items.flatMap((i: any) => [i.requestedBy, i.decidedBy]));
     const { storeName, plantName } = await this.plants.names(eid);
     return {
