@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { BOQ_KINDS, BoqKind } from './execution.schemas';
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -404,4 +404,21 @@ export class CostQuery {
   @IsOptional() @IsString() category?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) limit?: number;
+}
+
+export class ExecCommentDto {
+  @IsString() @IsNotEmpty() @MaxLength(2000) body: string;
+  /** reply to this comment (a reply to a reply stays in the same thread) */
+  @IsOptional() @IsMongoId() parentId?: string;
+}
+
+export class AskStoreDto {
+  @IsMongoId() storeId: string;
+  @IsOptional() @IsString() @MaxLength(500) note?: string;
+}
+export class AnswerStoreDto {
+  @IsIn(['available', 'partial', 'unavailable']) answer: 'available' | 'partial' | 'unavailable';
+  /** how much the store can give: needed for "partial", optional for "available" */
+  @IsOptional() @IsNumber() @Min(0) qty?: number;
+  @IsOptional() @IsString() @MaxLength(500) note?: string;
 }

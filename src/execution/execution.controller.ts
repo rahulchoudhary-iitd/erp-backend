@@ -9,7 +9,7 @@ import { ExecBoqService } from './boq.service';
 import { ExecCostService } from './cost.service';
 import { P, seesCosts, strip } from './exec-access';
 import {
-  AdjustImportDto, AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, EligibleQuery, StoreDto, BoqChangeDto, BoqDecisionDto, CostQuery, CreateExecRequestDto, CreatePoDto, CreateReturnDto, DecideDto, DecisionDto, ExecItemDto, ExecSettingsDto,
+  AdjustImportDto, AdjustStoreDto, AllocateDto, ApproveReturnDto, AssignSiteDto, EligibleQuery, StoreDto, BoqChangeDto, BoqDecisionDto, CostQuery, CreateExecRequestDto, ExecCommentDto, AskStoreDto, AnswerStoreDto, CreatePoDto, CreateReturnDto, DecideDto, DecisionDto, ExecItemDto, ExecSettingsDto,
   ExecVendorDto, GrnDto, ImportExecItemsDto, InvoiceDto, LoanDecisionDto, LoanQtyDto, LoanQuery, PmDecisionDto, PoQuery, ProjectReportQuery, PurchaseQuery, QuoteDto, RangeQuery, ReasonDto, ReceiveDto,
   ReceiveReturnDto, ReqQuery, SaveBoqDto, BoqTemplateDto, BoqChangesQuery, SetVendorDto, StorePurchaseDto, TxnQuery, UpdateExecItemDto, UpdateWoDto, WoDto, WoProgressDto, WoQuery,
 } from './execution.dto';
@@ -254,6 +254,27 @@ export class ExecutionController {
   @Get('requests/:id') @Perm(...VIEW)
   requestOne(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.requests.detail(eid, u, id);
+  }
+  @Get('requests/:id/comments') @Perm(...VIEW)
+  requestComments(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.requests.comments(eid, u, id);
+  }
+  @Post('requests/:id/comments') @Perm(...VIEW)
+  requestComment(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ExecCommentDto) {
+    return this.requests.addComment(eid, u, id, b.body, b.parentId);
+  }
+  // ---- store availability: procurement asks a store, the store's manager answers
+  @Get('requests/:id/store-queries') @Perm(...VIEW)
+  requestStoreQueries(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.requests.storeQueries(eid, u, id);
+  }
+  @Post('requests/:id/lines/:lineId/ask-store') @Perm(...PROC)
+  requestAskStore(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string, @Body() b: AskStoreDto) {
+    return this.requests.askStore(eid, u, id, lineId, b.storeId, b.note);
+  }
+  @Post('requests/:id/store-queries/:queryId/answer') @Perm(...STORE_HAND)
+  requestAnswerStore(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('queryId') queryId: string, @Body() b: AnswerStoreDto) {
+    return this.requests.answerStore(eid, u, id, queryId, b);
   }
   @Post('requests/:id/lines/:lineId/cancel') @Perm(...SUPERVISOR)
   lineCancel(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Param('lineId') lineId: string) {

@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
 import { AuthUser } from '../common/decorators';
@@ -15,7 +15,7 @@ import { ExecBoqService } from './boq.service';
 import { ExecCatalogService } from './catalog.service';
 import { ExecCostService } from './cost.service';
 import { P, notSelf } from './exec-access';
-import { ExecFulfilment, ExecItem, ExecPurchase, ExecRequest, ExecSite } from './execution.schemas';
+import { ExecFulfilment, ExecItem, ExecPurchase, ExecRequest, ExecRequestComment, ExecSite, ExecStore, ExecStoreQuery, ExecStoreStock } from './execution.schemas';
 import { refreshLine, unallocatedOf } from './line-state';
 import { ExecLoansService } from './loans.service';
 import { ExecPoService } from './po.service';
@@ -67,6 +67,10 @@ export function requestStatus(lines: Array<{ status: string }>): 'pending' | 'ap
 export class ExecRequestsService {
   constructor(
     @InjectModel(ExecRequest.name) readonly requests: Model<ExecRequest>,
+    @InjectModel(ExecRequestComment.name) private readonly requestComments: Model<ExecRequestComment>,
+    @InjectModel(ExecStore.name) private readonly stores: Model<ExecStore>,
+    @InjectModel(ExecStoreQuery.name) private readonly storeQueriesM: Model<ExecStoreQuery>,
+    @InjectModel(ExecStoreStock.name) private readonly storeStock: Model<ExecStoreStock>,
     @InjectModel(ExecFulfilment.name) readonly fulfilments: Model<ExecFulfilment>,
     @InjectModel(ExecPurchase.name) readonly purchases: Model<ExecPurchase>,
     @InjectModel(ExecItem.name) private readonly items: Model<ExecItem>,
@@ -502,6 +506,8 @@ export class ExecRequestsService {
   private async scopeFilter(eid: string, actor: AuthUser) {
     const sc = await this.scope.scope(eid, actor);
     if (sc.all) return {};
+    // whoever runs a store sees every request, so they can answer "do you have this?" and plan what is coming
+    if (sc.stores.length) return {};
     const giving = sc.projects.length ? await this.fulfilments.find({ enterpriseId: oid(eid), kind: 'site', fromSiteId: { $in: sc.projects } }).select('requestId').lean() : [];
     const serving = sc.stores.length ? await this.fulfilments.find({ enterpriseId: oid(eid), kind: 'store', storeId: { $in: sc.stores } }).select('requestId').lean() : [];
     return { $or: [{ requestedBy: oid(actor.sub) }, { projectId: { $in: sc.projects } }, { _id: { $in: [...giving, ...serving].map((g) => g.requestId) } }] };
@@ -523,6 +529,102 @@ export class ExecRequestsService {
     const page = q.page ?? 1, limit = Math.min(q.limit ?? 30, 100);
     const people = await this.users.refs(rows.map((r) => r.requestedBy));
     return { items: rows.slice((page - 1) * limit, page * limit).map((r) => ({ ...r, requestedByUser: people.get(String(r.requestedBy)) ?? null, requestedByName: people.get(String(r.requestedBy))?.name ?? null })), total: rows.length, page, limit };
+  }
+
+  /** Anyone who can see a request can read and write its discussion. */
+  private async visible(eid: string, actor: AuthUser, id: string) {
+    const r = await this.load(eid, id);
+    const scope = await this.scopeFilter(eid, actor);
+    if (Object.keys(scope).length && !(await this.requests.exists({ _id: r._id, ...scope }))) throw new ForbiddenException();
+    return r;
+  }
+
+  async comments(eid: string, actor: AuthUser, id: string) {
+    const r = await this.visible(eid, actor, id);
+    const rows = await this.requestComments.find({ enterpriseId: oid(eid), requestId: r._id }).sort({ createdAt: 1 }).limit(1000).lean();
+    return rows.map((c: any) => ({ id: String(c._id), parentId: c.parentId ? String(c.parentId) : null, replyToName: c.replyToName ?? null, authorId: String(c.authorId), authorName: c.authorName ?? null, body: c.body, createdAt: c.createdAt }));
+  }
+
+  /** A comment, or a reply to one. The people on the request are told: the requester, the site's three approvers, and whoever is replied to. */
+  async addComment(eid: string, actor: AuthUser, id: string, body: string, parentId?: string) {
+    const r = await this.visible(eid, actor, id);
+    const text = body?.trim();
+    if (!text) throw new BadRequestException('Write something first');
+    let parent: any = null;
+    if (parentId) {
+      parent = await this.requestComments.findOne({ _id: oid(parentId), enterpriseId: oid(eid), requestId: r._id }).lean();
+      if (!parent) throw new NotFoundException('The comment you are replying to no longer exists');
+    }
+    const c = await this.requestComments.create({
+      enterpriseId: oid(eid), requestId: r._id, authorId: oid(actor.sub), authorName: actor.name, body: text,
+      // a reply to a reply joins the same thread, still addressed to the person it answers
+      parentId: parent ? parent.parentId ?? parent._id : null, replyToName: parent?.authorName,
+    });
+    const site = await this.catalog.siteFor(eid, r.projectId);
+    const who = [r.requestedBy, site?.supervisorId, site?.managerId, site?.procurementManagerId, parent?.authorId].filter((x) => x && !eq(x, actor.sub));
+    await this.notifications.notify(eid, who, { type: 'execution.request_comment', title: `${actor.name} ${parent ? 'replied on' : 'commented on'} site request #${r.number} (${r.projectName})`, body: text.slice(0, 200), link: `/execution/requests/${r._id}` });
+    return { id: String(c._id), parentId: c.parentId ? String(c.parentId) : null, replyToName: c.replyToName ?? null, authorId: String(c.authorId), authorName: c.authorName ?? null, body: c.body, createdAt: (c as any).createdAt };
+  }
+
+  // ---------------------------------------------------------------- store availability
+
+  /** Questions asked of stores on this request, the stores that can be asked, and what the viewer may do. */
+  async storeQueries(eid: string, actor: AuthUser, id: string) {
+    const r = await this.visible(eid, actor, id);
+    const rows = await this.storeQueriesM.find({ enterpriseId: oid(eid), requestId: r._id }).sort({ createdAt: 1 }).lean();
+    const canAsk = await this.scope.isProcurementOf(eid, actor, r.projectId);
+    const stores = await this.stores.find({ enterpriseId: oid(eid), active: true }).sort({ name: 1 }).lean();
+    const people = await this.users.refs(stores.map((x) => x.managerId));
+    const held = rows.length ? await this.storeStock.find({ enterpriseId: oid(eid), $or: rows.map((q) => ({ storeId: q.storeId, itemId: q.itemId })) }).lean() : [];
+    const qtyIn = (q: any) => held.find((h) => eq(h.storeId, q.storeId) && eq(h.itemId, q.itemId))?.qty ?? 0;
+    const items = await Promise.all(rows.map(async (q: any) => ({
+      id: String(q._id), lineId: String(q.lineId), itemName: q.itemName, unit: q.unit, qtyNeeded: q.qtyNeeded, storeId: String(q.storeId), storeName: q.storeName,
+      askedByName: q.askedByName, askedAt: q.createdAt, note: q.note ?? null, status: q.status,
+      answer: q.answer ?? null, answerQty: q.answerQty ?? null, answerNote: q.answerNote ?? null, answeredByName: q.answeredByName ?? null, answeredAt: q.answeredAt ?? null,
+      // what the books say the store holds - a hint for whoever answers; only the store's own people see it
+      systemQty: q.status === 'open' && (await this.scope.managesStore(eid, actor, q.storeId)) ? qtyIn(q) : null,
+      canAnswer: q.status === 'open' && (await this.scope.managesStore(eid, actor, q.storeId)),
+    })));
+    return {
+      items, canAsk,
+      stores: canAsk ? stores.map((x) => ({ id: String(x._id), name: x.name, managerName: x.managerId ? people.get(String(x.managerId))?.name ?? null : null })) : [],
+    };
+  }
+
+  /** Procurement (of this site) asks a store's manager whether an item of the request is available in that store. */
+  async askStore(eid: string, actor: AuthUser, id: string, lineId: string, storeId: string, note?: string) {
+    const r = await this.visible(eid, actor, id);
+    await this.scope.assertProcurementOf(eid, actor, r.projectId, r.projectName, 'ask a store about this request');
+    const line = this.lineOf(r, lineId);
+    if (line.status !== 'pm_approved') throw new BadRequestException('A store can be asked while the line is waiting for procurement');
+    const store = await this.stores.findOne({ _id: oid(storeId), enterpriseId: oid(eid), active: true }).lean();
+    if (!store) throw new NotFoundException('Store not found');
+    if (!store.managerId) throw new BadRequestException(`${store.name} has no manager yet, so nobody can answer. Assign one in Stores first.`);
+    if (await this.storeQueriesM.exists({ enterpriseId: oid(eid), requestId: r._id, lineId: line._id, storeId: store._id, status: 'open' })) throw new ConflictException(`${store.name} has already been asked about ${line.itemName} and has not answered yet`);
+    const q = await this.storeQueriesM.create({ enterpriseId: oid(eid), requestId: r._id, lineId: line._id, itemId: line.itemId, itemName: line.itemName, unit: line.unit, qtyNeeded: line.pmQty ?? line.qty, storeId: store._id, storeName: store.name, askedBy: oid(actor.sub), askedByName: actor.name, note: note?.trim() || undefined });
+    r.history.push(historyEntry(actor, 'store_asked', `Asked ${store.name} whether ${line.itemName} is available`, note?.trim() || undefined, { item: line.itemName, store: store.name }));
+    await r.save();
+    await this.notifications.notify(eid, [store.managerId], { type: 'execution.store_question', title: `${actor.name} asks if ${line.itemName} is available in ${store.name}`, body: `Site request #${r.number} (${r.projectName}) - ${line.pmQty ?? line.qty} ${line.unit} needed${note?.trim() ? `. ${note.trim()}` : ''}`, link: `/execution/requests/${r._id}` });
+    return { id: String(q._id) };
+  }
+
+  /** The store's manager answers: yes, only some, or no. */
+  async answerStore(eid: string, actor: AuthUser, id: string, queryId: string, dto: { answer: 'available' | 'partial' | 'unavailable'; qty?: number; note?: string }) {
+    const r = await this.visible(eid, actor, id);
+    const q = await this.storeQueriesM.findOne({ _id: oid(queryId), enterpriseId: oid(eid), requestId: r._id });
+    if (!q) throw new NotFoundException('Question not found');
+    if (!(await this.scope.managesStore(eid, actor, q.storeId))) throw new ForbiddenException(`Only the manager of ${q.storeName ?? 'this store'} can answer`);
+    if (q.status !== 'open') throw new ConflictException('This question has already been answered');
+    if (dto.answer === 'partial' && !(dto.qty! > 0)) throw new BadRequestException('Say how much the store can give');
+    if (dto.answer === 'partial' && q.qtyNeeded != null && dto.qty! >= q.qtyNeeded) throw new BadRequestException('That covers everything needed - answer "available" instead');
+    const qty = dto.answer === 'unavailable' ? 0 : dto.answer === 'available' ? dto.qty ?? q.qtyNeeded : dto.qty;
+    q.set({ status: 'answered', answer: dto.answer, answerQty: qty, answerNote: dto.note?.trim() || undefined, answeredBy: oid(actor.sub), answeredByName: actor.name, answeredAt: new Date() });
+    await q.save();
+    const what = dto.answer === 'available' ? `is available${qty != null ? ` (${qty} ${q.unit ?? ''})` : ''}` : dto.answer === 'partial' ? `only ${qty} ${q.unit ?? ''} is available` : 'is not available';
+    r.history.push(historyEntry(actor, 'store_answered', `${q.storeName}: ${q.itemName} ${what}`, dto.note?.trim() || undefined, { item: q.itemName, store: q.storeName, answer: dto.answer, qty }));
+    await r.save();
+    await this.notifications.notify(eid, [q.askedBy], { type: 'execution.store_answer', title: `${q.storeName}: ${q.itemName} ${what}`, body: `Site request #${r.number} (${r.projectName})${dto.note?.trim() ? `. ${dto.note.trim()}` : ''}`, link: `/execution/requests/${r._id}` });
+    return { ok: true };
   }
 
   /** Detail with each line's live BOQ position, so approvers see what is left before they decide. */

@@ -166,6 +166,50 @@ export const ExecRequestSchema = SchemaFactory.createForClass(ExecRequest);
 ExecRequestSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
 ExecRequestSchema.index({ enterpriseId: 1, projectId: 1 });
 
+/** A comment on a site request. Replies hang off the top-level comment they answer (one level of threading). */
+@Schema({ collection: 'exec_request_comments', ...baseOptions })
+export class ExecRequestComment {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true, index: true }) requestId: Types.ObjectId;
+  /** the top-level comment this is a reply to; empty for a top-level comment */
+  @Prop({ type: Types.ObjectId, default: null }) parentId?: Types.ObjectId | null;
+  /** who the reply is aimed at (the author of the comment or reply it answers) */
+  @Prop() replyToName?: string;
+  @Prop({ type: Types.ObjectId, required: true }) authorId: Types.ObjectId;
+  @Prop() authorName?: string;
+  @Prop({ required: true }) body: string;
+}
+export const ExecRequestCommentSchema = SchemaFactory.createForClass(ExecRequestComment);
+ExecRequestCommentSchema.index({ enterpriseId: 1, requestId: 1, createdAt: 1 });
+
+/** The procurement manager asking a store's manager whether an item of a request is available in that store. */
+@Schema({ collection: 'exec_store_queries', ...baseOptions })
+export class ExecStoreQuery {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true, index: true }) requestId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) lineId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
+  @Prop() itemName?: string;
+  @Prop() unit?: string;
+  /** the quantity the request line needs, as it stood when asked */
+  @Prop() qtyNeeded?: number;
+  @Prop({ type: Types.ObjectId, required: true }) storeId: Types.ObjectId;
+  @Prop() storeName?: string;
+  @Prop({ type: Types.ObjectId, required: true }) askedBy: Types.ObjectId;
+  @Prop() askedByName?: string;
+  @Prop() note?: string;
+  @Prop({ enum: ['open', 'answered'], default: 'open' }) status: 'open' | 'answered';
+  @Prop({ enum: ['available', 'partial', 'unavailable'] }) answer?: 'available' | 'partial' | 'unavailable';
+  @Prop() answerQty?: number;
+  @Prop() answerNote?: string;
+  @Prop({ type: Types.ObjectId }) answeredBy?: Types.ObjectId;
+  @Prop() answeredByName?: string;
+  @Prop() answeredAt?: Date;
+}
+export const ExecStoreQuerySchema = SchemaFactory.createForClass(ExecStoreQuery);
+ExecStoreQuerySchema.index({ enterpriseId: 1, requestId: 1, createdAt: 1 });
+ExecStoreQuerySchema.index({ enterpriseId: 1, storeId: 1, status: 1 });
+
 @Schema({ _id: false })
 export class ReceiptEntry {
   @Prop({ default: () => new Date() }) at: Date;
