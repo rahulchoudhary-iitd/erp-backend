@@ -196,7 +196,7 @@ export class ExecRequestsService {
   private async procurementChecks(eid: string, actor: AuthUser, r: ExecRequest, l: { pmApprovedBy?: Types.ObjectId }) {
     await this.scope.assertProcurementOf(eid, actor, r.projectId, r.projectName, 'decide this request');
     notSelf(actor, r.requestedBy, 'request');
-    if (l.pmApprovedBy && eq(l.pmApprovedBy, actor.sub)) throw new ForbiddenException('You approved this as project manager - procurement approval must come from someone else');
+    // the same person may be both the project manager and the procurement manager: they approve at each level, the only bar is approving a request they raised themselves
   }
 
   async rejectLine(eid: string, actor: AuthUser, id: string, lineId: string, reason?: string) {
