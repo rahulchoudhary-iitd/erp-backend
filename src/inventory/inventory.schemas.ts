@@ -156,7 +156,12 @@ export class Movement {
   @Prop() dispatchedAt?: Date;
   @Prop({ type: Types.ObjectId }) receivedBy?: Types.ObjectId;
   @Prop() receivedAt?: Date;
+  /** the sender's comment (for a direct tool allocation: why / what for) */
   @Prop() note?: string;
+  /** a direct tool allocation (no material request): the person it was handed to, who alone may accept it */
+  @Prop({ type: Types.ObjectId }) toUserId?: Types.ObjectId;
+  /** the receiver's comment when accepting */
+  @Prop() receiveComment?: string;
 }
 export const MovementSchema = SchemaFactory.createForClass(Movement);
 MovementSchema.index({ enterpriseId: 1, status: 1, type: 1 });

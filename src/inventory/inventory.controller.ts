@@ -7,7 +7,7 @@ import { LedgerService } from './ledger.service';
 import { PlantsService } from './plants.service';
 import { CatalogService } from './catalog.service';
 import {
-  AdjustmentImportDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, UpdateCategoryDto, MoveItemsDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto, ToolQuery,
+  AdjustmentImportDto, AllocateToolDto, ReceiveDto, ApproveRequestDto, ApproveReturnDto, BomDto, StoreToPlantQuery, EligibleQuery, PlantDto, StoreDto, CategoryDto, UpdateCategoryDto, MoveItemsDto, CreateAdjustmentDto, CreateRequestDto, CreateReturnDto, FromBomDto, ImportItemsDto, ItemDto, LedgerQuery, NameCodeDto, ProvideDto, ReasonDto, RequestQuery, StockQuery, UpdateItemDto, ToolQuery,
 } from './inventory.dto';
 import { RequestsService } from './requests.service';
 import { AdjustmentsService, ReturnsService } from './returns.service';
@@ -202,13 +202,13 @@ export class InventoryController {
   }
 
   // ---------------------------------------------------------------- movements
-  @Get('movements/pending') @Perm('inventory.request')
+  @Get('movements/pending') @Perm(...ANY_FURNITURE)
   pending(@Eid() eid: string, @CurrentUser() u: AuthUser) {
     return this.requests.pendingReceipts(eid, u);
   }
-  @Post('movements/:id/receive') @Perm('inventory.request')
-  receive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string) {
-    return this.requests.receive(eid, u, id);
+  @Post('movements/:id/receive') @Perm(...ANY_FURNITURE)
+  receive(@Eid() eid: string, @CurrentUser() u: AuthUser, @Param('id') id: string, @Body() b: ReceiveDto) {
+    return this.requests.receive(eid, u, id, b?.comment);
   }
 
   // ---------------------------------------------------------------- returns
@@ -273,6 +273,15 @@ export class InventoryController {
 
   // ---------------------------------------------------------------- returnable tools
   /** which tool is with whom, for which project and deliverable (in-charges: their own deliverables) */
+  /** hand a tool straight to a person for a deliverable (store keeper / store manager) - they accept it, with a comment if they like */
+  @Post('tools/allocate') @Perm('inventory.issue', 'inventory.store_manager')
+  allocateTool(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: AllocateToolDto) {
+    return this.requests.allocateTool(eid, u, b);
+  }
+  @Get('tools/allocations') @Perm(...ANY_FURNITURE)
+  toolAllocations(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: ToolQuery) {
+    return this.requests.allocations(eid, u, q);
+  }
   @Get('tools') @Perm(...ANY_FURNITURE)
   toolHoldings(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: ToolQuery) {
     return this.tools.holdings(eid, u, q);

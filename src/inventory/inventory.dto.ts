@@ -183,6 +183,19 @@ export class CreateReturnDto {
   /** tools only: the state it comes back in; lost = it does not come back (needs a reason, approved as a write-off) */
   @IsOptional() @IsIn(['good', 'damaged', 'lost']) condition?: 'good' | 'damaged' | 'lost';
 }
+export class AllocateToolDto {
+  @IsMongoId() deliverableId: string;
+  @IsMongoId() itemId: string;
+  @IsNumber() @pos() qty: number;
+  /** the person who will receive and answer for the tool */
+  @IsMongoId() receiverId: string;
+  /** store it is taken from (default: the plant's main store) */
+  @IsOptional() @IsMongoId() storeId?: string;
+  @IsOptional() @IsString() comment?: string;
+}
+export class ReceiveDto {
+  @IsOptional() @IsString() comment?: string;
+}
 export class ApproveReturnDto {
   /** the approver may send it to another store */
   @IsOptional() @IsMongoId() storeId?: string;

@@ -239,23 +239,86 @@ export class RequestsService {
     });
   }
 
-  /** Only the original requester can close the loop on dispatched stock. */
-  async receive(eid: string, actor: AuthUser, movementId: string) {
+  /**
+   * Hands a returnable tool straight to a person for a deliverable, with no material request. Whoever issues for the store
+   * does it; the tool goes out at no cost to the deliverable, and only the named person can accept it.
+   */
+  async allocateTool(eid: string, actor: AuthUser, dto: { deliverableId: string; itemId: string; qty: number; receiverId: string; storeId?: string; comment?: string }) {
+    return this.tx.run(async (session) => {
+      const item = await this.items.findOne({ _id: oid(dto.itemId), enterpriseId: oid(eid) }).session(session ?? null).lean();
+      if (!item) throw new NotFoundException('Item not found');
+      if (!item.isTool) throw new BadRequestException(`${item.name} is not a returnable tool - mark it as a tool in the catalog first`);
+      const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
+      if (!t.deliverable) throw new NotFoundException('Deliverable not found');
+      if ((t.deliverable as any).kind !== 'furniture') throw new BadRequestException('Tools can only be allocated to factory deliverables');
+      if (!(await this.users.isActive(eid, dto.receiverId))) throw new BadRequestException('The person receiving the tool is not an active user');
+      const plantId = (t.deliverable as any).plantId ?? (await this.plants.onlyPlant(eid)) ?? null;
+      const store = dto.storeId ? await this.plants.storeOrFail(eid, dto.storeId) : await this.plants.defaultStoreFor(eid, plantId);
+      await this.plants.assertStoreHand(eid, actor, 'inventory.issue', store._id, 'allocate tools from this store');
+      const comment = dto.comment?.trim() || undefined;
+      const { unitCost } = await this.engine.decrease(
+        eid,
+        { itemId: item._id, locationId: store._id, qty: dto.qty, type: 'tool_issue', refType: 'tool_allocation', refId: item._id, projectId: t.projectId, deliverableId: t.deliverableId, plantId: plantId ? oid(plantId) : null, userId: actor.sub, note: comment ? `Allocated: ${comment}` : 'Allocated to a deliverable' },
+        session,
+      );
+      const [mv] = await this.movements.create(
+        [{ enterpriseId: oid(eid), type: 'issue', itemId: item._id, qty: dto.qty, unitCost, fromLocationId: store._id, toLocationId: null, projectId: t.projectId ?? null, deliverableId: t.deliverableId ?? null, plantId: plantId ? oid(plantId) : null, sourceType: 'tool_allocation', status: 'dispatched', dispatchedBy: oid(actor.sub), dispatchedAt: new Date(), toUserId: oid(dto.receiverId), note: comment }],
+        { session },
+      );
+      await this.notifications.notify(eid, [oid(dto.receiverId)], { type: 'inventory.tool_allocated', title: `${item.name} allocated to you`, body: `${dto.qty} ${item.unit} for ${t.deliverable.name}${t.project ? ` · ${t.project.name}` : ''}${comment ? ` - ${comment}` : ''}. Please confirm when you receive it.`, link: '/inventory/tools?tab=allocations' });
+      this.audit.record(actor, 'inventory.tool_allocated', 'goods_movement', mv._id, { item: item.name, qty: dto.qty, deliverableId: dto.deliverableId, receiverId: dto.receiverId });
+      return mv;
+    });
+  }
+
+  /** The requester closes the loop on dispatched stock; a directly allocated tool is accepted by the person it was handed to. */
+  async receive(eid: string, actor: AuthUser, movementId: string, comment?: string) {
     return this.tx.run(async (session) => {
       const mv = await this.movements.findOne({ _id: oid(movementId), enterpriseId: oid(eid), type: 'issue' }).session(session ?? null);
       if (!mv) throw new NotFoundException('Movement not found');
       if (mv.status !== 'dispatched') throw new BadRequestException('This movement is not awaiting receipt');
       const req = mv.requestId ? await this.requests.findById(mv.requestId).session(session ?? null) : null;
-      if (!req || !eq(req.requestedBy, actor.sub)) throw new ForbiddenException('Only the original requester can mark this received');
+      if (mv.requestId) {
+        if (!req || !eq(req.requestedBy, actor.sub)) throw new ForbiddenException('Only the original requester can mark this received');
+      } else if (!mv.toUserId || !eq(mv.toUserId, actor.sub)) throw new ForbiddenException('Only the person this was allocated to can mark it received');
 
-      const claimed = await this.movements.findOneAndUpdate({ _id: mv._id, status: 'dispatched' }, { status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date() }, { new: true, session });
+      const claimed = await this.movements.findOneAndUpdate({ _id: mv._id, status: 'dispatched' }, { status: 'received', receivedBy: oid(actor.sub), receivedAt: new Date(), ...(comment?.trim() ? { receiveComment: comment.trim() } : {}) }, { new: true, session });
       if (!claimed) throw new BadRequestException('Already received');
-      const rl = req.lines.find((l) => eq(l._id, mv.lineId));
-      await this.requests.updateOne({ _id: mv.requestId, 'lines._id': mv.lineId }, { $inc: { 'lines.$.receivedQty': mv.qty }, $push: { history: historyEntry(actor, 'received', `Received ${mv.qty} ${rl?.unit ?? ''} of ${rl?.itemName ?? 'material'}`.replace('  ', ' '), undefined, { item: rl?.itemName, qty: mv.qty, movementId: String(mv._id) }) } }, { session });
-      await this.refreshLine(mv.requestId!, mv.lineId!, session);
+      if (req) {
+        const rl = req.lines.find((l) => eq(l._id, mv.lineId));
+        await this.requests.updateOne({ _id: mv.requestId, 'lines._id': mv.lineId }, { $inc: { 'lines.$.receivedQty': mv.qty }, $push: { history: historyEntry(actor, 'received', `Received ${mv.qty} ${rl?.unit ?? ''} of ${rl?.itemName ?? 'material'}`.replace('  ', ' '), comment?.trim() || undefined, { item: rl?.itemName, qty: mv.qty, movementId: String(mv._id) }) } }, { session });
+        await this.refreshLine(mv.requestId!, mv.lineId!, session);
+      } else {
+        await this.notifications.notify(eid, [mv.dispatchedBy!], { type: 'inventory.tool_received', title: 'Tool accepted', body: `${mv.qty} accepted${comment?.trim() ? ` - ${comment.trim()}` : ''}`, link: '/inventory/tools?tab=allocations' });
+      }
       this.audit.record(actor, 'inventory.received', 'goods_movement', mv._id, { qty: mv.qty });
       return claimed;
     });
+  }
+
+  /** Tools allocated straight to a deliverable: who sent them, who has to accept, and the comments on both sides. */
+  async allocations(eid: string, actor: AuthUser, q: { projectId?: string; deliverableId?: string } = {}) {
+    const filter: any = { enterpriseId: oid(eid), type: 'issue', sourceType: 'tool_allocation' };
+    if (q.projectId) filter.projectId = oid(q.projectId);
+    if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
+    const sees = ['inventory.view', 'inventory.issue', 'inventory.approve', 'inventory.plant_head', 'inventory.store_manager'].some((p) => actor.permissions.has(p));
+    if (!sees) filter.$or = [{ toUserId: oid(actor.sub) }, { dispatchedBy: oid(actor.sub) }];
+    const mvs = await this.movements.find(filter).sort({ dispatchedAt: -1 }).limit(300).lean();
+    const [items, dels, projs] = await Promise.all([
+      this.items.find({ _id: { $in: mvs.map((m) => m.itemId) } }).select('name unit').lean(),
+      this.deliverables.find({ _id: { $in: mvs.map((m) => m.deliverableId).filter(Boolean) } }).select('name').lean(),
+      this.projects.find({ _id: { $in: mvs.map((m) => m.projectId).filter(Boolean) } }).select('name').lean(),
+    ]);
+    const im = new Map(items.map((i: any) => [String(i._id), i])), dm = new Map(dels.map((d: any) => [String(d._id), d.name])), pm = new Map(projs.map((p: any) => [String(p._id), p.name]));
+    const people = await this.users.refs(mvs.flatMap((m) => [m.dispatchedBy, m.toUserId, m.receivedBy]));
+    const { storeName } = await this.plants.names(eid);
+    const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
+    return mvs.map((m: any) => ({
+      id: String(m._id), itemId: String(m.itemId), itemName: im.get(String(m.itemId))?.name, unit: im.get(String(m.itemId))?.unit, qty: m.qty, status: m.status,
+      projectName: m.projectId ? pm.get(String(m.projectId)) ?? null : null, deliverableName: m.deliverableId ? dm.get(String(m.deliverableId)) ?? null : null, storeName: m.fromLocationId ? storeName.get(String(m.fromLocationId)) ?? null : null,
+      allocatedBy: nm(m.dispatchedBy), allocatedAt: m.dispatchedAt, comment: m.note ?? null, receiverId: m.toUserId ? String(m.toUserId) : null, receiverName: nm(m.toUserId),
+      receivedByName: nm(m.receivedBy), receivedAt: m.receivedAt ?? null, receiveComment: m.receiveComment ?? null, canReceive: m.status === 'dispatched' && eq(m.toUserId, actor.sub),
+    }));
   }
 
   /**
@@ -410,11 +473,12 @@ export class RequestsService {
     const filter: any = { enterpriseId: oid(eid), status: 'dispatched' };
     {
       const myReqs = await this.requests.find({ enterpriseId: oid(eid), requestedBy: oid(actor.sub) }).select('_id').lean();
-      filter.requestId = { $in: myReqs.map((x) => x._id) };
+      filter.$or = [{ requestId: { $in: myReqs.map((x) => x._id) } }, { toUserId: oid(actor.sub) }];
     }
     const mvs = await this.movements.find(filter).sort({ dispatchedAt: 1 }).limit(200).lean();
     const items = new Map((await this.items.find({ _id: { $in: mvs.map((m) => m.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
     const reqs = new Map((await this.requests.find({ _id: { $in: mvs.map((m) => m.requestId).filter(Boolean) } }).select('number deliverableName projectName').lean()).map((r) => [String(r._id), r]));
-    return mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, itemName: items.get(String(m.itemId))?.name, unit: items.get(String(m.itemId))?.unit, requestNumber: reqs.get(String(m.requestId))?.number, forName: reqs.get(String(m.requestId))?.deliverableName ?? reqs.get(String(m.requestId))?.projectName }));
+    const dels = new Map((await this.deliverables.find({ _id: { $in: mvs.map((m) => m.deliverableId).filter(Boolean) } }).select('name').lean()).map((d: any) => [String(d._id), d.name as string]));
+    return mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, itemName: items.get(String(m.itemId))?.name, unit: items.get(String(m.itemId))?.unit, requestNumber: reqs.get(String(m.requestId))?.number, forName: reqs.get(String(m.requestId))?.deliverableName ?? reqs.get(String(m.requestId))?.projectName ?? (m.deliverableId ? dels.get(String(m.deliverableId)) : undefined), allocated: m.sourceType === 'tool_allocation' || undefined, comment: m.note ?? undefined }));
   }
 }
