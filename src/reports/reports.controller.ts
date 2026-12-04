@@ -3,6 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { AuthUser, CurrentUser, Eid, Perm, RequireModule } from '../common/decorators';
 import { canViewLine } from '../projects/lines';
+import { ValuationQuery } from './reports.dto';
 import { ReportsService, tableFile } from './reports.service';
 
 /** Purchases, stock, pending receipts and wastage are furniture inventory: only for people who may see the furniture line. */
@@ -64,9 +65,10 @@ export class ReportsController {
     res.send(f.buffer);
   }
   @Get('stock-valuation') @Perm('reports.cost')
-  async valuation(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
+  async valuation(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query() q: ValuationQuery, @Res() res: Response) {
     furniture(u);
-    const t = await this.svc.stockValuation(eid);
+    const format = q.format ?? 'json';
+    const t = await this.svc.stockValuation(eid, { ...q, lowOnly: q.lowOnly === 'true', activeOnly: q.activeOnly === 'true' });
     if (format === 'json') return res.json(t);
     const f = await tableFile(t, format);
     res.setHeader('Content-Type', f.contentType);

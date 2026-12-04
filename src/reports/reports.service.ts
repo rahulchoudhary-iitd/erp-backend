@@ -4,6 +4,7 @@ import ExcelJS from 'exceljs';
 import { Model, Types } from 'mongoose';
 import { oid } from '../common/db/objectid';
 import { toCsv } from '../common/utils/csv';
+import { escapeRegex } from '../common/utils/pagination';
 import { r2, r4 } from '../common/utils/num';
 import { InventoryCategory, InventoryGroup, InventoryItem, LedgerEntry, Movement, StockAdjustment, StockBalance, StockLocation } from '../inventory/inventory.schemas';
 import { ToolsService } from '../inventory/tools.service';
@@ -281,11 +282,35 @@ export class ReportsService {
     return { title: 'Vendor-wise purchase orders', columns: ['Vendor', 'POs', 'Open POs', 'Order amount', 'Credits', 'Net amount', 'Pending value'], rows, totals: { netAmount: r2(rows.reduce((a, r) => a + (r[5] as number), 0)) } };
   }
 
-  async stockValuation(eid: string): Promise<Table & { totals: { value: number } }> {
-    const bal = await this.balances.find({ enterpriseId: oid(eid), qty: { $ne: 0 } }).lean();
-    const items = new Map((await this.items.find({ _id: { $in: bal.map((b) => b.itemId) } }).lean()).map((i) => [String(i._id), i]));
-    const groups = new Map((await this.groups.find({ enterpriseId: oid(eid) }).lean()).map((g) => [String(g._id), g.name]));
-    const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).lean()).map((l) => [String(l._id), l.name]));
+  /** Stock valuation; takes the same filters as the Stock page so the file matches what is on screen. */
+  async stockValuation(eid: string, f: { q?: string; groupId?: string; categoryId?: string; plantId?: string; locationId?: string; kind?: string; lowOnly?: boolean; activeOnly?: boolean } = {}): Promise<Table & { totals: { value: number } }> {
+    const E = oid(eid);
+    const itemFilter: any = { enterpriseId: E };
+    if (f.kind === 'tools') itemFilter.isTool = true;
+    else if (f.kind === 'materials') itemFilter.isTool = { $ne: true };
+    if (f.activeOnly) itemFilter.active = true;
+    if (f.groupId) itemFilter.groupId = oid(f.groupId);
+    if (f.categoryId) itemFilter.categoryId = oid(f.categoryId);
+    const term = f.q?.trim();
+    if (term) { const rx = new RegExp(escapeRegex(term), 'i'); itemFilter.$or = [{ name: rx }, { sku: rx }]; }
+    const filtered = !!(f.kind || f.activeOnly || f.groupId || f.categoryId || term);
+    const itemDocs = filtered ? await this.items.find(itemFilter).lean() : null;
+    // a plant means the stock in that plant's stores; a store narrows it further
+    const plantStores = f.plantId && !f.locationId ? (await this.locations.find({ enterpriseId: E, plantId: oid(f.plantId) }).select('_id').lean()).map((l) => l._id) : null;
+    const match: any = { enterpriseId: E, qty: { $ne: 0 } };
+    if (itemDocs) match.itemId = { $in: itemDocs.map((i) => i._id) };
+    if (f.locationId) match.locationId = oid(f.locationId);
+    else if (plantStores) match.locationId = { $in: plantStores };
+    let bal = await this.balances.find(match).lean();
+    const items = new Map((itemDocs ?? (await this.items.find({ _id: { $in: bal.map((b) => b.itemId) } }).lean())).map((i) => [String(i._id), i]));
+    if (f.lowOnly) {
+      // low = what the filtered stock holds of an item is at or under its reorder level (as on the Stock page)
+      const qty = new Map<string, number>();
+      for (const b of bal) qty.set(String(b.itemId), (qty.get(String(b.itemId)) ?? 0) + b.qty);
+      bal = bal.filter((b) => { const lvl = (items.get(String(b.itemId)) as any)?.reorderLevel; return lvl !== null && lvl !== undefined && (qty.get(String(b.itemId)) ?? 0) <= lvl; });
+    }
+    const groups = new Map((await this.groups.find({ enterpriseId: E }).lean()).map((g) => [String(g._id), g.name]));
+    const locs = new Map((await this.locations.find({ enterpriseId: E }).lean()).map((l) => [String(l._id), l.name]));
     const rows = bal.map((b) => {
       const i: any = items.get(String(b.itemId));
       return [groups.get(String(i?.groupId)) ?? '', i?.name ?? '', locs.get(String(b.locationId)) ?? '', i?.unit ?? '', b.qty, b.avgCost, r2(b.qty * b.avgCost)] as Array<string | number | null>;
