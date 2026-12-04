@@ -44,6 +44,15 @@ export class ReportsController {
     res.setHeader('Content-Disposition', `attachment; filename="${f.filename}"`);
     res.send(f.buffer);
   }
+  @Get('daily-progress') @Perm('reports.cost')
+  async dailyProgress(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('date') date: string, @Query('projectId') projectId: string | undefined, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
+    furniture(u);
+    if (format === 'json') return res.json(await this.svc.dailyProgress(eid, date, projectId || undefined));
+    const f = await tableFile(await this.svc.dailyProgressTable(eid, date, projectId || undefined), format);
+    res.setHeader('Content-Type', f.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${f.filename}"`);
+    res.send(f.buffer);
+  }
   @Get('vendor-orders') @Perm('reports.cost')
   async vendorOrders(@Eid() eid: string, @CurrentUser() u: AuthUser, @Query('from') from: string, @Query('to') to: string, @Query('format') format: 'json' | 'csv' | 'xlsx' = 'json', @Res() res: Response) {
     furniture(u);

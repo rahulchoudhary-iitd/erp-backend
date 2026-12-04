@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import ExcelJS from 'exceljs';
 import { Model, Types } from 'mongoose';
@@ -13,6 +13,10 @@ import { ExecCostEntry } from '../execution/execution.schemas';
 import { canViewLine, enabledLines, LineKey, lineLabel, viewableLines } from '../projects/lines';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { LabourLog } from '../timetracking/time.schemas';
+import { WorkCalendarService } from '../hr/attendance/calendar.service';
+import { Comment } from '../projects/projects.schemas';
+import { deliverablePct } from '../projects/progress';
+import { zonedToInstant } from '../common/utils/dates';
 
 export interface Table {
   title: string;
@@ -47,7 +51,9 @@ export class ReportsService {
     @InjectModel(InventoryGroup.name) private readonly groups: Model<InventoryGroup>,
     @InjectModel(InventoryCategory.name) private readonly categoriesModel: Model<InventoryCategory>,
     @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
+    @InjectModel(Comment.name) private readonly comments: Model<Comment>,
     private readonly toolsSvc: ToolsService,
+    private readonly cal: WorkCalendarService,
   ) {}
 
   /** Tools used on a project or deliverable: shown on their own and never part of its cost (they come back to the store). */
@@ -189,6 +195,70 @@ export class ReportsService {
     const items = new Map((await this.items.find({ _id: { $in: rows.map((r) => r.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
     const out = rows.map((r) => [(r as any).createdAt ? new Date((r as any).createdAt).toISOString().slice(0, 10) : '', items.get(String(r.itemId))?.name ?? '', items.get(String(r.itemId))?.unit ?? '', r.qtyDelta, r.unitCost, r2(r.qtyDelta * r.unitCost), r.note ?? ''] as Array<string | number | null>);
     return { title: 'Purchases', columns: ['Date', 'Item', 'Unit', 'Qty', 'Unit cost', 'Amount', 'Reference'], rows: out, totals: { amount: r2(out.reduce((a, r) => a + (r[5] as number), 0)) } };
+  }
+
+  /**
+   * What happened on each factory deliverable on one day: progress moved, stage changes, hours and units logged by workers,
+   * material issued, and the notes people left. Progress and stage changes come from the system entries on the deliverable's thread.
+   */
+  async dailyProgress(eid: string, date: string, projectId?: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('Give the day as YYYY-MM-DD');
+    const tz = await this.cal.timezone(eid);
+    const from = zonedToInstant(`${date} 00:00:00`, tz);
+    const next = new Date(Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10) + 1));
+    const to = zonedToInstant(`${next.toISOString().slice(0, 10)} 00:00:00`, tz);
+    const E = oid(eid);
+    const scope: any = { enterpriseId: E, kind: 'furniture', isHidden: { $ne: true } };
+    if (projectId) scope.projectId = oid(projectId);
+    const dels = await this.deliverables.find(scope).select('name projectId status statusCategory progressDone progressTotal progressUnit ownerId').lean();
+    const ids = dels.map((d) => d._id);
+    const [notes, logs, issues] = await Promise.all([
+      this.comments.find({ enterpriseId: E, entityType: 'deliverable', entityId: { $in: ids }, createdAt: { $gte: from, $lt: to } } as any).sort({ createdAt: 1 }).lean(),
+      this.labour.find({ enterpriseId: E, deliverableId: { $in: ids }, date }).lean(),
+      this.ledger.aggregate([{ $match: { enterpriseId: E, deliverableId: { $in: ids }, type: 'issue', createdAt: { $gte: from, $lt: to } } }, { $group: { _id: '$deliverableId', value: { $sum: { $multiply: [{ $abs: '$qtyDelta' }, '$unitCost'] } }, lines: { $sum: 1 } } }]),
+    ]);
+    const pm = new Map((await this.projects.find({ _id: { $in: dels.map((d) => d.projectId) } }).select('name').lean()).map((p: any) => [String(p._id), p.name as string]));
+    const pctOf = (txt: string) => { const m = /^([\d.]+) of ([\d.]+)/.exec(txt.trim()); return m && +m[2] > 0 ? Math.round((+m[1] / +m[2]) * 1000) / 10 : 0; };
+    const rows = [];
+    for (const d of dels as any[]) {
+      const mine = notes.filter((c: any) => String(c.entityId) === String(d._id));
+      const prog = mine.filter((c: any) => c.system && c.body.startsWith('Progress: '));
+      const stage = mine.filter((c: any) => c.system && c.body.startsWith('Status changed: '));
+      const said = mine.filter((c: any) => !c.system && c.body?.trim());
+      const work = logs.filter((l: any) => String(l.deliverableId) === String(d._id));
+      const iss = issues.find((x: any) => String(x._id) === String(d._id));
+      if (!prog.length && !stage.length && !said.length && !work.length && !iss) continue;
+      let moved: string | null = null, points = 0;
+      if (prog.length) {
+        const first = (prog[0] as any).body.slice(10).split(' → ')[0], last = (prog[prog.length - 1] as any).body.split(' → ').slice(1).join(' → ');
+        moved = `${first} → ${last}`;
+        points = Math.round((pctOf(last) - pctOf(first)) * 10) / 10;
+      }
+      const workers = [...new Set(work.map((l: any) => l.workerName).filter(Boolean))];
+      rows.push({
+        deliverableId: String(d._id), projectId: String(d.projectId), project: pm.get(String(d.projectId)) ?? '', deliverable: d.name, stage: d.status,
+        stageChanges: stage.map((c: any) => c.body.replace('Status changed: ', '')),
+        progressMoved: moved, progressPoints: points, progressNow: deliverablePct(d),
+        workers, hours: r2(work.reduce((a: number, l: any) => a + (l.hours ?? 0), 0)), unitsDone: r2(work.reduce((a: number, l: any) => a + (l.unitsCompleted ?? 0), 0)),
+        materialIssued: r2(iss?.value ?? 0),
+        notes: said.map((c: any) => `${c.authorName ?? ''}: ${c.body.trim()}`),
+      });
+    }
+    rows.sort((a, b) => a.project.localeCompare(b.project) || a.deliverable.localeCompare(b.deliverable));
+    return {
+      date, rows,
+      summary: { projects: new Set(rows.map((r) => r.projectId)).size, deliverables: rows.length, progressed: rows.filter((r) => r.progressMoved).length, hours: r2(rows.reduce((a, r) => a + r.hours, 0)), workers: new Set(rows.flatMap((r) => r.workers)).size, materialIssued: r2(rows.reduce((a, r) => a + r.materialIssued, 0)) },
+    };
+  }
+
+  /** The daily report as a downloadable sheet. */
+  async dailyProgressTable(eid: string, date: string, projectId?: string): Promise<Table> {
+    const r = await this.dailyProgress(eid, date, projectId);
+    return {
+      title: `Daily progress ${date}`,
+      columns: ['Project', 'Deliverable', 'Stage', 'Stage changes', 'Progress today', 'Progress points', 'Progress now %', 'Workers', 'Hours', 'Units done', 'Material issued value', 'Notes'],
+      rows: r.rows.map((x) => [x.project, x.deliverable, x.stage, x.stageChanges.join('; '), x.progressMoved, x.progressPoints, x.progressNow, x.workers.join(', '), x.hours, x.unitsDone, x.materialIssued, x.notes.join(' | ')] as Array<string | number | null>),
+    };
   }
 
   /** Purchase orders added up per vendor: what was ordered, credited back, and what is still to arrive. */
