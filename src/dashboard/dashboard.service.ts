@@ -19,6 +19,7 @@ import { PurchaseOrder } from '../procurement/procurement.schemas';
 import { Deliverable, Project } from '../projects/projects.schemas';
 import { TimeEntry } from '../timetracking/time.schemas';
 import { UsersService } from '../org/users.service';
+import { ReportsService } from '../reports/reports.service';
 
 @Injectable()
 export class DashboardService {
@@ -41,6 +42,7 @@ export class DashboardService {
     private readonly attendance: AttendanceService,
     private readonly cal: WorkCalendarService,
     private readonly users: UsersService,
+    private readonly reports: ReportsService,
   ) {}
 
   async summary(eid: string, u: AuthUser) {
@@ -110,6 +112,11 @@ export class DashboardService {
       const from = new Date(Date.UTC(y, m - 1, 1)), to = new Date(Date.UTC(y, m, 1));
       const [r] = await this.pos.aggregate([{ $match: { enterpriseId: E, createdAt: { $gte: from, $lt: to }, status: { $in: ['approved', 'partially_received', 'fully_received', 'closed'] } } }, { $group: { _id: null, amount: { $sum: { $subtract: ['$totalAmount', { $ifNull: ['$creditTotal', 0] }] } }, count: { $sum: 1 } } }]);
       return { amount: r2(r?.amount ?? 0), count: r?.count ?? 0 };
+    });
+    // what the factory did today (the same figures as Reports > Daily progress, so the same permission)
+    if (has('costing') && can('reports.cost') && canViewLine(u, 'furniture')) add('factoryToday', async () => {
+      const r = await this.reports.dailyProgress(eid, today);
+      return { date: r.date, summary: r.summary, rows: r.rows.slice(0, 6).map((x) => ({ deliverableId: x.deliverableId, projectId: x.projectId, deliverable: x.deliverable, project: x.project, stage: x.stage, progressMoved: x.progressMoved, progressPoints: x.progressPoints, progressNow: x.progressNow, hours: x.hours })), more: Math.max(0, r.rows.length - 6) };
     });
     if (has('billing') && billViewableLines(u).length) add('receivables', async () => {
       const open = await this.invoices.find({ enterpriseId: E, kind: { $in: billViewableLines(u) }, status: { $in: ['issued', 'partially_paid'] } }).select('totalAmount paidAmount dueDate').lean();

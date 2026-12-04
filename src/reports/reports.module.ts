@@ -7,5 +7,5 @@ import { TimeModule } from '../timetracking/time.module';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
 
-@Module({ imports: [HrModule, ProcurementModule, TimeModule, MongooseModule.forFeature([{ name: ExecCostEntry.name, schema: ExecCostEntrySchema }])], controllers: [ReportsController], providers: [ReportsService] })
+@Module({ imports: [HrModule, ProcurementModule, TimeModule, MongooseModule.forFeature([{ name: ExecCostEntry.name, schema: ExecCostEntrySchema }])], controllers: [ReportsController], providers: [ReportsService], exports: [ReportsService] })
 export class ReportsModule {}

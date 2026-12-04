@@ -35,6 +35,10 @@ describe('daily factory progress report (e2e)', () => {
     expect(r.summary).toMatchObject({ projects: 1, deliverables: 1, progressed: 1, materialIssued: 4000 });
     expect(idle).toBeTruthy();
 
+    // the dashboard carries today's summary for people who may see the report
+    const dash = (await a.get('/dashboard').expect(200)).body;
+    expect(dash.factoryToday).toMatchObject({ summary: { deliverables: 1, progressed: 1 }, more: 0, rows: [expect.objectContaining({ deliverable: 'Reception desk', progressNow: 50 })] });
+
     // another day is empty; the sheet downloads; a bad date is refused
     expect((await a.get('/reports/daily-progress?date=2020-01-01').expect(200)).body.rows).toEqual([]);
     await a.get(`/reports/daily-progress?date=${today}&format=xlsx`).expect(200);
