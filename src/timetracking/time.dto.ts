@@ -40,7 +40,9 @@ export class UpdateWorkerDto {
 
 export class LogDto {
   @IsMongoId() workerId: string;
-  @IsMongoId() deliverableId: string;
+  /** optional: a log can be made first and given its project / deliverable later */
+  @IsOptional() @IsMongoId() projectId?: string | null;
+  @IsOptional() @IsMongoId() deliverableId?: string | null;
   @IsString() startTime: string;
   @IsOptional() @IsString() endTime?: string;
   @IsOptional() @IsNumber() @Min(0) unitsCompleted?: number;
@@ -49,6 +51,9 @@ export class LogDto {
 }
 
 export class UpdateLogDto {
+  /** when either is sent, the two together are the log's new target (null clears); a deliverable implies its project */
+  @IsOptional() @IsMongoId() projectId?: string | null;
+  @IsOptional() @IsMongoId() deliverableId?: string | null;
   @IsOptional() @IsString() startTime?: string;
   @IsOptional() @IsString() endTime?: string;
   @IsOptional() @IsNumber() @Min(0) unitsCompleted?: number;

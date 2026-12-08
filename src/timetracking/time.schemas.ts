@@ -55,14 +55,17 @@ export class Worker {
 export const WorkerSchema = SchemaFactory.createForClass(Worker);
 WorkerSchema.index({ enterpriseId: 1, code: 1 }, { unique: true });
 
-/** Time or piece-rate work by a (login-less) worker on a deliverable. Rate and stage are snapshotted at log time. */
+/**
+ * Time or piece-rate work by a (login-less) worker, on a deliverable. Rate and stage are snapshotted at log time. The project
+ * and deliverable may be filled in later: the cost is booked to the deliverable only once the log has one.
+ */
 @Schema({ collection: 'labour_logs', ...baseOptions })
 export class LabourLog {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) workerId: Types.ObjectId;
   @Prop() workerName?: string;
-  @Prop({ type: Types.ObjectId, required: true }) deliverableId: Types.ObjectId;
-  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
   @Prop({ required: true }) date: string;
   @Prop({ type: Date, required: true }) startTime: Date;
   @Prop({ type: Date, default: null }) endTime?: Date | null;

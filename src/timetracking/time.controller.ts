@@ -64,8 +64,8 @@ export class LabourController {
     return this.svc.update(eid, u, id, b);
   }
   @Get('logs') @Perm('labour.view', 'labour.log')
-  logs(@Eid() eid: string, @Query('workerId') workerId?: string, @Query('deliverableId') deliverableId?: string, @Query('projectId') projectId?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('page') page?: string) {
-    return this.svc.listLogs(eid, { workerId, deliverableId, projectId, from, to, page: Number(page) || 1 });
+  logs(@Eid() eid: string, @Query('workerId') workerId?: string, @Query('deliverableId') deliverableId?: string, @Query('projectId') projectId?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('page') page?: string, @Query('unassigned') unassigned?: string) {
+    return this.svc.listLogs(eid, { workerId, deliverableId, projectId, from, to, page: Number(page) || 1, unassigned: unassigned === 'true' || unassigned === '1' });
   }
   @Post('logs') @Perm('labour.log')
   log(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: LogDto) {
