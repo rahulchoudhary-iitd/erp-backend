@@ -50,6 +50,14 @@ describe('labour: work logged first, project and deliverable given later (e2e)',
     rows = (await a.get('/labour/logs?unassigned=true').expect(200)).body.items;
     expect(rows).toHaveLength(2);
 
+    // a disabled worker cannot have work logged until enabled again; their existing logs can still be edited
+    await a.patch(`/labour/workers/${wid}`, { status: 'inactive' }).expect(200);
+    await a.post('/labour/logs', { workerId: wid, startTime: start, endTime: end }).expect(400);
+    await a.put(`/labour/logs/${id(projOnly)}`, { note: 'checked' }).expect(200);
+    expect((await a.get('/labour/workers?status=inactive').expect(200)).body.map((w: any) => w.name)).toEqual(['Ramesh']);
+    await a.patch(`/labour/workers/${wid}`, { status: 'active' }).expect(200);
+    await a.post('/labour/logs', { workerId: wid, startTime: start, endTime: end }).expect(201);
+
     // deleting an unassigned log books nothing
     await a.del(`/labour/logs/${id(projOnly)}`).expect(200);
     await a.put(`/labour/logs/${id(log)}`, { deliverableId: d1 }).expect(200);
