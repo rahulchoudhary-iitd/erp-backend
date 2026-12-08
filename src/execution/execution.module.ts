@@ -58,6 +58,7 @@ export class ExecutionModule implements OnModuleInit {
   async onModuleInit() {
     await this.once('exec-approvals-v1', () => this.approvalLevels());
     await this.once('exec-stores-roles-v1', () => this.storesAndRoles());
+    await this.once('exec-site-supervisors-v1', () => this.manySupervisors());
   }
 
   private async once(key: string, run: () => Promise<void>) {
@@ -81,6 +82,14 @@ export class ExecutionModule implements OnModuleInit {
     await add({ name: /^execution head$/i }, ['execution.boq_approve', 'execution.wo_approve', 'execution.view_costs', 'execution.configure']);
     await add({ name: /^execution site supervisor$/i }, ['execution.wo_progress']);
     await add({ name: { $not: /^execution project manager$/i }, permissions: 'execution.allocate' }, ['execution.approve_procurement']);
+  }
+
+  /** A site can have several supervisors: the one supervisor each site had becomes the first of its list. */
+  private async manySupervisors() {
+    await this.conn.db!.collection('exec_sites').updateMany({ supervisorId: { $exists: true } }, [
+      { $set: { supervisorIds: { $cond: [{ $ifNull: ['$supervisorId', false] }, ['$supervisorId'], []] } } },
+      { $unset: 'supervisorId' },
+    ]);
   }
 
   /**

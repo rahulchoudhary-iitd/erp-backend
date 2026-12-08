@@ -7,7 +7,7 @@ import { eq, oid } from '../common/db/objectid';
 import { NotificationsService } from '../notifications/notifications.service';
 import { User } from '../org/org.schemas';
 import { P } from './exec-access';
-import { ExecSite, ExecStore } from './execution.schemas';
+import { ExecSite, ExecStore, supervises } from './execution.schemas';
 
 /**
  * The people a site or store can be given. A person is eligible for a role when their role carries the matching
@@ -62,8 +62,8 @@ export class ExecScopeService {
 
   async scope(eid: string, a: AuthUser): Promise<ExecScope> {
     const uid = oid(a.sub);
-    const rows = await this.sites.find({ enterpriseId: oid(eid), $or: [{ supervisorId: uid }, { managerId: uid }, { procurementManagerId: uid }] }).select('projectId supervisorId managerId procurementManagerId').lean();
-    const supervised = rows.filter((s) => eq(s.supervisorId ?? '', a.sub)).map((s) => s.projectId);
+    const rows = await this.sites.find({ enterpriseId: oid(eid), $or: [{ supervisorIds: uid }, { managerId: uid }, { procurementManagerId: uid }] }).select('projectId supervisorIds managerId procurementManagerId').lean();
+    const supervised = rows.filter((s) => supervises(s, a.sub)).map((s) => s.projectId);
     const managed = rows.filter((s) => eq(s.managerId ?? '', a.sub)).map((s) => s.projectId);
     const procured = has(a, ...EXEC_ROLE.procurement_manager.perms) ? rows.filter((s) => eq(s.procurementManagerId ?? '', a.sub)).map((s) => s.projectId) : [];
     const stores = has(a, ...EXEC_ROLE.store_manager.perms) ? (await this.stores.find({ enterpriseId: oid(eid), managerId: uid }).select('_id').lean()).map((s) => s._id) : [];

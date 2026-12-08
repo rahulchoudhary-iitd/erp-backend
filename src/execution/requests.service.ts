@@ -15,7 +15,7 @@ import { ExecBoqService } from './boq.service';
 import { ExecCatalogService } from './catalog.service';
 import { ExecCostService } from './cost.service';
 import { P, notSelf } from './exec-access';
-import { ExecFulfilment, ExecItem, ExecPurchase, ExecRequest, ExecRequestComment, ExecSite, ExecStore, ExecStoreQuery, ExecStoreStock } from './execution.schemas';
+import { ExecFulfilment, ExecItem, ExecPurchase, ExecRequest, ExecRequestComment, ExecSite, ExecStore, ExecStoreQuery, ExecStoreStock, supervises } from './execution.schemas';
 import { refreshLine, unallocatedOf } from './line-state';
 import { ExecLoansService } from './loans.service';
 import { ExecPoService } from './po.service';
@@ -92,14 +92,14 @@ export class ExecRequestsService {
   // ---------------------------------------------------------------- raising
 
   /**
-   * Only the supervisor assigned to a site can raise requests for it, only for items in its approved BOQ, and never beyond
+   * Only a supervisor assigned to a site can raise requests for it, only for items in its approved BOQ, and never beyond
    * the BOQ: held at the site + everything still pending + this request may not exceed the item's BOQ quantity.
    */
   async create(eid: string, actor: AuthUser, dto: { projectId: string; lines: Array<{ itemId: string; qty: number; notes?: string; image?: { key: string; name: string } }> }) {
     const project = await this.projects.findOne({ _id: oid(dto.projectId), enterpriseId: oid(eid) }).lean();
     if (!project) throw new NotFoundException('Project not found');
     const site = await this.catalog.siteFor(eid, project._id);
-    if (!site?.supervisorId || !eq(site.supervisorId, actor.sub)) throw new ForbiddenException('Only the site supervisor of this project can raise material requests');
+    if (!site || !supervises(site, actor.sub)) throw new ForbiddenException('Only a site supervisor of this project can raise material requests');
     // level 1 is the site's project manager - without one the request would wait for nobody
     if (!site.managerId) throw new BadRequestException(`${project.name} has no project manager assigned, so nobody can approve its requests. Ask an administrator to assign one in Sites & stock.`);
     if (!(await this.users.isActive(eid, site.managerId))) throw new BadRequestException(`The project manager of ${project.name} is no longer active. Ask an administrator to assign a new one in Sites & stock.`);
@@ -347,7 +347,7 @@ export class ExecRequestsService {
     await f.save();
     await this.requests.updateOne({ _id: f.requestId }, { $push: { history: historyEntry(actor, approve ? 'transfer_approved' : 'transfer_rejected', `${f.fromSiteName} ${approve ? 'approved' : 'refused'} ${f.qty} ${f.unit} ${f.itemName}${f.transferType === 'loan' ? ' (loan)' : ''}`, note) } });
     if (approve) {
-      await this.notifications.notify(eid, [from.supervisorId], { type: 'execution.dispatch_needed', title: `Send ${f.qty} ${f.unit} ${f.itemName} to ${f.projectName}`, body: `Request #${f.requestNumber}`, link: '/execution/dispatches' });
+      await this.notifications.notify(eid, from.supervisorIds ?? [], { type: 'execution.dispatch_needed', title: `Send ${f.qty} ${f.unit} ${f.itemName} to ${f.projectName}`, body: `Request #${f.requestNumber}`, link: '/execution/dispatches' });
     } else {
       await refreshLine(this.requests, this.fulfilments, f.requestId, f.lineId);
       await this.scope.notifyProcurement(eid, f.projectId, { type: 'execution.transfer_rejected', title: `${f.fromSiteName} will not provide ${f.qty} ${f.unit} ${f.itemName}`, body: `Request #${f.requestNumber} - allocate it another way`, link: `/execution/requests/${f.requestId}` }, actor.sub);
@@ -369,7 +369,7 @@ export class ExecRequestsService {
       await this.scope.assertManagesStore(eid, actor, f.storeId ?? (await this.scope.defaultStore(eid))._id, 'dispatch from it');
     } else {
       const from = await this.catalog.siteFor(eid, f.fromSiteId!);
-      if (!from?.supervisorId || !eq(from.supervisorId, actor.sub)) throw new ForbiddenException('Only the supervisor of the providing site can dispatch this');
+      if (!supervises(from, actor.sub)) throw new ForbiddenException('Only a supervisor of the providing site can dispatch this');
     }
     f.status = 'dispatched';
     f.dispatchedBy = oid(actor.sub);
@@ -385,14 +385,14 @@ export class ExecRequestsService {
   }
 
   /**
-   * The requesting supervisor books what actually arrived, channel by channel and in as many instalments as it takes.
+   * The site's supervisors (or whoever raised the request) book what actually arrived, channel by channel and in as many instalments as it takes.
    * Stock moves now and its cost is booked to the project: store issues at the store's average cost, transfers at the
    * providing site's average cost (credited to it), local purchases at the bill amount, PO deliveries at the PO price.
    */
   async receive(eid: string, actor: AuthUser, id: string, lineId: string, input: ReceiveInput) {
     return this.tx.run(async (session) => {
       const r = await this.load(eid, id, session);
-      if (!eq(r.requestedBy, actor.sub)) throw new ForbiddenException('Only the site supervisor who raised the request can book receipts');
+      if (!eq(r.requestedBy, actor.sub) && !supervises(await this.catalog.siteFor(eid, r.projectId), actor.sub)) throw new ForbiddenException('Only a supervisor of this site can book receipts');
       const line = this.lineOf(r, lineId);
       if (line.status !== 'approved') throw new BadRequestException('Nothing is awaiting receipt on this line');
       const fs = await this.fulfilments.find({ enterpriseId: oid(eid), requestId: r._id, lineId: line._id, status: { $nin: ['cancelled', 'awaiting_provider'] } }).session(session ?? null);
@@ -561,7 +561,7 @@ export class ExecRequestsService {
       parentId: parent ? parent.parentId ?? parent._id : null, replyToName: parent?.authorName,
     });
     const site = await this.catalog.siteFor(eid, r.projectId);
-    const who = [r.requestedBy, site?.supervisorId, site?.managerId, site?.procurementManagerId, parent?.authorId].filter((x) => x && !eq(x, actor.sub));
+    const who = [r.requestedBy, ...(site?.supervisorIds ?? []), site?.managerId, site?.procurementManagerId, parent?.authorId].filter((x) => x && !eq(x, actor.sub));
     await this.notifications.notify(eid, who, { type: 'execution.request_comment', title: `${actor.name} ${parent ? 'replied on' : 'commented on'} site request #${r.number} (${r.projectName})`, body: text.slice(0, 200), link: `/execution/requests/${r._id}` });
     return { id: String(c._id), parentId: c.parentId ? String(c.parentId) : null, replyToName: c.replyToName ?? null, authorId: String(c.authorId), authorName: c.authorName ?? null, body: c.body, createdAt: (c as any).createdAt };
   }
@@ -637,7 +637,7 @@ export class ExecRequestsService {
     }
     const fs = await this.fulfilments.find({ enterpriseId: oid(eid), requestId: r._id }).sort({ createdAt: 1 }).lean();
     const site = await this.catalog.siteFor(eid, r.projectId);
-    const people = await this.users.refs([r.requestedBy, site?.supervisorId, site?.managerId, site?.procurementManagerId, ...r.lines.flatMap((l) => [l.processedBy, l.cancelledBy, l.pmApprovedBy]), ...fs.flatMap((f) => [f.dispatchedBy, f.receivedBy, f.providerDecidedBy])]);
+    const people = await this.users.refs([r.requestedBy, ...(site?.supervisorIds ?? []), site?.managerId, site?.procurementManagerId, ...r.lines.flatMap((l) => [l.processedBy, l.cancelledBy, l.pmApprovedBy]), ...fs.flatMap((f) => [f.dispatchedBy, f.receivedBy, f.providerDecidedBy])]);
     const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     const boq = await this.boq.approved(eid, r.projectId);
     const usage = await this.boq.usage(eid, r.projectId);
@@ -654,10 +654,10 @@ export class ExecRequestsService {
     const canDispatchById = new Map<string, boolean>();
     for (const f of fs) canDispatchById.set(String(f._id), await canDispatch(f));
     return {
-      ...json, status: requestStatus(r.lines), requestedByName: nm(r.requestedBy), supervisorName: nm(site?.supervisorId), managerName: nm(site?.managerId), managerId: site?.managerId ? String(site.managerId) : null,
+      ...json, status: requestStatus(r.lines), requestedByName: nm(r.requestedBy), supervisorName: (site?.supervisorIds ?? []).map(nm).filter(Boolean).join(', ') || null, managerName: nm(site?.managerId), managerId: site?.managerId ? String(site.managerId) : null,
       procurementManagerName: nm(site?.procurementManagerId), procurementManagerId: site?.procurementManagerId ? String(site.procurementManagerId) : null,
       // what this person may do with the request, so screens show actions only to the people who can use them
-      can: { pmDecide: !!site?.managerId && eq(site.managerId, actor.sub) && !eq(r.requestedBy, actor.sub), procurementDecide: procurement && !eq(r.requestedBy, actor.sub), receive: eq(r.requestedBy, actor.sub), cancel: eq(r.requestedBy, actor.sub) },
+      can: { pmDecide: !!site?.managerId && eq(site.managerId, actor.sub) && !eq(r.requestedBy, actor.sub), procurementDecide: procurement && !eq(r.requestedBy, actor.sub), receive: eq(r.requestedBy, actor.sub) || supervises(site, actor.sub), cancel: eq(r.requestedBy, actor.sub) },
       lines: json.lines.map((l: any) => {
         const bl = boq?.lines.find((x) => x.kind === 'material' && x.itemId && eq(x.itemId, l.itemId));
         const lfs = fs.filter((f) => String(f.lineId) === String(l.id));

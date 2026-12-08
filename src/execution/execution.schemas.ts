@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+import { eq } from '../common/db/objectid';
 import { baseOptions } from '../common/db/schema-utils';
 import { HistoryEntry, HistoryEntrySchema } from '../common/history';
 
@@ -69,18 +70,22 @@ export const ExecStoreStockSchema = SchemaFactory.createForClass(ExecStoreStock)
 ExecStoreStockSchema.index({ enterpriseId: 1, storeId: 1, itemId: 1 }, { unique: true });
 ExecStoreStockSchema.index({ enterpriseId: 1, itemId: 1 });
 
-/** A project that is run as a site: who supervises it, who manages it (level 1) and who procures for it (level 2). */
+/** A project that is run as a site: who supervises it (one or more people), who manages it (level 1) and who procures for it (level 2). */
 @Schema({ collection: 'exec_sites', ...baseOptions })
 export class ExecSite {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
-  @Prop({ type: Types.ObjectId, default: null }) supervisorId?: Types.ObjectId | null;
+  /** the site supervisors: any of them raises the site's requests and returns, dispatches from it and receives what arrives */
+  @Prop({ type: [Types.ObjectId], default: [] }) supervisorIds: Types.ObjectId[];
   @Prop({ type: Types.ObjectId, default: null }) managerId?: Types.ObjectId | null;
   /** level 2: approves the site's requests and decides how, and from which store, they are provided */
   @Prop({ type: Types.ObjectId, default: null }) procurementManagerId?: Types.ObjectId | null;
 }
 export const ExecSiteSchema = SchemaFactory.createForClass(ExecSite);
 ExecSiteSchema.index({ enterpriseId: 1, projectId: 1 }, { unique: true });
+
+/** Is this person one of the site's supervisors? */
+export const supervises = (site: { supervisorIds?: unknown[] | null } | null | undefined, userId: unknown) => (site?.supervisorIds ?? []).some((x) => eq(x, userId));
 
 /** Material currently held at a site. */
 @Schema({ collection: 'exec_site_stock', ...baseOptions })

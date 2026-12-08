@@ -13,7 +13,7 @@ import { UsersService } from '../org/users.service';
 import { Project } from '../projects/projects.schemas';
 import { ExecCatalogService } from './catalog.service';
 import { ExecCostService } from './cost.service';
-import { ExecItem, ExecPurchase, ExecReturn, ExecSite } from './execution.schemas';
+import { ExecItem, ExecPurchase, ExecReturn, ExecSite, supervises } from './execution.schemas';
 import { ExecScopeService } from './scope.service';
 
 /** Purchase requests (store restocking and vendor buys for a site): quotes, approval, receipt, invoices. */
@@ -165,7 +165,7 @@ export class ExecReturnsService {
 
   async create(eid: string, actor: AuthUser, dto: { projectId: string; itemId: string; qty: number; reason?: string }) {
     const site = await this.catalog.siteFor(eid, dto.projectId);
-    if (!site?.supervisorId || !eq(site.supervisorId, actor.sub)) throw new ForbiddenException('Only the site supervisor can raise returns for this site');
+    if (!supervises(site, actor.sub)) throw new ForbiddenException('Only the site supervisor can raise returns for this site');
     const item = await this.items.findOne({ _id: oid(dto.itemId), enterpriseId: oid(eid) });
     const project = await this.projects.findOne({ _id: oid(dto.projectId), enterpriseId: oid(eid) }).select('name').lean();
     if (!item || !project) throw new NotFoundException('Item or project not found');

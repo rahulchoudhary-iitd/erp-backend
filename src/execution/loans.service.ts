@@ -13,7 +13,7 @@ import { UsersService } from '../org/users.service';
 import { ExecCatalogService } from './catalog.service';
 import { ExecCostService } from './cost.service';
 import { P, notSelf, seesCosts, strip } from './exec-access';
-import { ExecLoan, ExecSite } from './execution.schemas';
+import { ExecLoan, ExecSite, supervises } from './execution.schemas';
 import { ExecScopeService } from './scope.service';
 
 /** Still out on a loan (not returned, not made permanent). */
@@ -76,14 +76,14 @@ export class ExecLoansService {
   async sendBack(eid: string, actor: AuthUser, id: string, qty: number, note?: string) {
     const l = await this.load(eid, id);
     const to = await this.site(eid, l.toProjectId);
-    if (!to?.supervisorId || !eq(to.supervisorId, actor.sub)) throw new ForbiddenException('Only the supervisor of the borrowing site can send a loan back');
+    if (!supervises(to, actor.sub)) throw new ForbiddenException('Only the supervisor of the borrowing site can send a loan back');
     const free = r4(loanOutstanding(l) - l.returningQty - (l.permanentRequest?.qty ?? 0));
     if (!(qty > 0) || qty > free + 1e-9) throw new BadRequestException(`At most ${free} ${l.unit} can be sent back`);
     l.returningQty = r4(l.returningQty + qty);
     l.history.push(historyEntry(actor, 'sent_back', `${qty} ${l.unit} sent back to ${l.fromName}`, note));
     await l.save();
     const from = await this.site(eid, l.fromProjectId);
-    await this.notifications.notify(eid, [from?.supervisorId], { type: 'execution.loan_returning', title: `${qty} ${l.unit} ${l.itemName} coming back from ${l.toName}`, body: `Loan #${l.number} - confirm when it arrives`, link: `/execution/loans?open=${l._id}` });
+    await this.notifications.notify(eid, from?.supervisorIds ?? [], { type: 'execution.loan_returning', title: `${qty} ${l.unit} ${l.itemName} coming back from ${l.toName}`, body: `Loan #${l.number} - confirm when it arrives`, link: `/execution/loans?open=${l._id}` });
     return l;
   }
 
@@ -92,7 +92,7 @@ export class ExecLoansService {
     return this.tx.run(async (session) => {
       const l = await this.load(eid, id, session);
       const from = await this.site(eid, l.fromProjectId);
-      if (!from?.supervisorId || !eq(from.supervisorId, actor.sub)) throw new ForbiddenException('Only the supervisor of the lending site can receive a loan back');
+      if (!supervises(from, actor.sub)) throw new ForbiddenException('Only the supervisor of the lending site can receive a loan back');
       if (!(qty > 0) || qty > l.returningQty + 1e-9) throw new BadRequestException(`Only ${l.returningQty} ${l.unit} is on its way back`);
       const amount = r2(qty * l.unitCost);
       const ref = { actor, refType: 'exec_loan', refId: l._id, refNumber: l.number };
@@ -114,7 +114,7 @@ export class ExecLoansService {
   async requestPermanent(eid: string, actor: AuthUser, id: string, qty: number, reason?: string) {
     const l = await this.load(eid, id);
     const to = await this.site(eid, l.toProjectId);
-    const mine = !!to && (eq(to.supervisorId ?? '', actor.sub) || eq(to.managerId ?? '', actor.sub) || eq(to.procurementManagerId ?? '', actor.sub));
+    const mine = !!to && (supervises(to, actor.sub) || eq(to.managerId ?? '', actor.sub) || eq(to.procurementManagerId ?? '', actor.sub));
     if (!mine && !(await this.scope.isProcurementOf(eid, actor, l.toProjectId))) throw new ForbiddenException('Only the borrowing site or procurement can ask for this');
     if (l.permanentRequest) throw new BadRequestException('A request to make this loan permanent is already waiting');
     const free = r4(loanOutstanding(l) - l.returningQty);

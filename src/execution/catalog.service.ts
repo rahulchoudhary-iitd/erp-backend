@@ -10,7 +10,7 @@ import { AuditService } from '../audit/audit.service';
 import { UsersService } from '../org/users.service';
 import { Project } from '../projects/projects.schemas';
 import { itemKey } from '../inventory/catalog.service';
-import { ExecItem, ExecSite, ExecSiteStock, ExecStockTxn, ExecStore, ExecStoreStock, ExecVendor } from './execution.schemas';
+import { ExecItem, ExecSite, ExecSiteStock, ExecStockTxn, ExecStore, ExecStoreStock, ExecVendor, supervises } from './execution.schemas';
 import { ExecScopeService } from './scope.service';
 
 const tidy = (name: string) => name.trim().replace(/\s+/g, ' ');
@@ -412,14 +412,16 @@ export class ExecCatalogService {
     const projects = await this.projects.find({ enterpriseId: oid(eid), status: { $ne: 'cancelled' } }).select('name code').sort({ name: 1 }).lean();
     const stock = await this.siteStock.aggregate([{ $match: { enterpriseId: oid(eid), qty: { $gt: 0 } } }, { $group: { _id: '$projectId', items: { $sum: 1 } } }]);
     const items = new Map(stock.map((s) => [String(s._id), s.items]));
-    const people = await this.users.refs(sites.flatMap((s) => [s.supervisorId, s.managerId, s.procurementManagerId]));
+    const people = await this.users.refs(sites.flatMap((s) => [...(s.supervisorIds ?? []), s.managerId, s.procurementManagerId]));
     const person = (id?: Types.ObjectId | null) => (id ? people.get(String(id)) ?? null : null);
     let rows = projects.map((p: any) => {
       const s = byProject.get(String(p._id));
       return {
         projectId: String(p._id), name: p.name, code: p.code,
-        supervisor: person(s?.supervisorId), manager: person(s?.managerId), procurementManager: person(s?.procurementManagerId),
-        supervisorId: s?.supervisorId ? String(s.supervisorId) : null, managerId: s?.managerId ? String(s.managerId) : null, procurementManagerId: s?.procurementManagerId ? String(s.procurementManagerId) : null,
+        supervisors: (s?.supervisorIds ?? []).map((id) => person(id)).filter(Boolean), supervisorIds: (s?.supervisorIds ?? []).map(String),
+        // the first supervisor, for screens that show one
+        supervisor: person(s?.supervisorIds?.[0]), supervisorId: s?.supervisorIds?.[0] ? String(s.supervisorIds[0]) : null,
+        manager: person(s?.managerId), procurementManager: person(s?.procurementManagerId), managerId: s?.managerId ? String(s.managerId) : null, procurementManagerId: s?.procurementManagerId ? String(s.procurementManagerId) : null,
         stockedItems: items.get(String(p._id)) ?? 0,
       };
     });
@@ -430,12 +432,22 @@ export class ExecCatalogService {
     return rows;
   }
 
-  /** Sets who supervises, manages (level 1) and procures for (level 2) a site. Fields left out are unchanged; null clears one. */
-  async assignSite(eid: string, actor: AuthUser, projectId: string, a: { supervisorId?: string | null; managerId?: string | null; procurementManagerId?: string | null }) {
+  /**
+   * Sets who supervises, manages (level 1) and procures for (level 2) a site. Fields left out are unchanged; null clears one.
+   * supervisorIds replaces the list of supervisors (the older supervisorId sets a list of one, or clears it with null).
+   */
+  async assignSite(eid: string, actor: AuthUser, projectId: string, a: { supervisorIds?: string[]; supervisorId?: string | null; managerId?: string | null; procurementManagerId?: string | null }) {
     if (!(await this.projects.exists({ _id: oid(projectId), enterpriseId: oid(eid) }))) throw new NotFoundException('Project not found');
     const cur = await this.sites.findOne({ enterpriseId: oid(eid), projectId: oid(projectId) }).lean();
     const patch: any = {};
-    for (const [key, role] of [['supervisorId', 'supervisor'], ['managerId', 'project_manager'], ['procurementManagerId', 'procurement_manager']] as const) {
+    const sups = a.supervisorIds ?? (a.supervisorId === undefined ? undefined : a.supervisorId ? [a.supervisorId] : []);
+    if (sups) {
+      const unique = [...new Set(sups.map(String))];
+      // people already on the site stay even if they have since lost the role; anyone new must be eligible
+      for (const v of unique) if (!supervises(cur, v)) await this.scope.assertEligible(eid, v, 'supervisor');
+      patch.supervisorIds = unique.map((v) => oid(v));
+    }
+    for (const [key, role] of [['managerId', 'project_manager'], ['procurementManagerId', 'procurement_manager']] as const) {
       const v = (a as any)[key];
       if (v === undefined) continue;
       if (v && !eq((cur as any)?.[key] ?? '', v)) await this.scope.assertEligible(eid, v, role);

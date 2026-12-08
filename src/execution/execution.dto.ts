@@ -87,6 +87,9 @@ export class ExecVendorDto {
   @IsOptional() @IsBoolean() active?: boolean;
 }
 export class AssignSiteDto {
+  /** the site supervisors; replaces the list */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) @IsMongoId({ each: true }) supervisorIds?: string[];
+  /** older form: one supervisor (null clears them); ignored when supervisorIds is given */
   @IsOptional() @IsMongoId() supervisorId?: string | null;
   /** level 1 approver */
   @IsOptional() @IsMongoId() managerId?: string | null;
