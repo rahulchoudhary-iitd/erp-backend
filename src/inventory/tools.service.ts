@@ -40,6 +40,17 @@ export class ToolsService {
     return m;
   }
 
+  /** Tool lines of returns, per deliverable and item: the return's own filters, with the item filter applied to its lines. */
+  private returnLines(match: any, header: any, line: any) {
+    const { itemId, ...rest } = match;
+    return [
+      { $match: { ...rest, ...header } },
+      { $unwind: '$lines' },
+      { $match: { 'lines.isTool': true, ...(itemId ? { 'lines.itemId': itemId } : {}), ...line } },
+      { $group: { _id: { d: '$deliverableId', i: '$lines.itemId' }, qty: { $sum: '$lines.qty' } } },
+    ];
+  }
+
   /** Per deliverable and tool: issued (and at what cost), back in the store, lost. */
   private async counts(eid: string, s: Scope, session?: ClientSession) {
     const [led, lost] = await Promise.all([
@@ -47,7 +58,8 @@ export class ToolsService {
         { $match: { ...this.match(eid, s), type: { $in: TOOL_LEDGER_TYPES }, deliverableId: s.deliverableId ? oid(s.deliverableId) : s.deliverableIds ? { $in: s.deliverableIds } : { $ne: null } } },
         { $group: { _id: { d: '$deliverableId', p: '$projectId', i: '$itemId' }, issued: { $sum: { $cond: [{ $eq: ['$type', 'tool_issue'] }, { $abs: '$qtyDelta' }, 0] } }, issuedValue: { $sum: { $cond: [{ $eq: ['$type', 'tool_issue'] }, { $multiply: [{ $abs: '$qtyDelta' }, '$unitCost'] }, 0] } }, returned: { $sum: { $cond: [{ $eq: ['$type', 'tool_return'] }, '$qtyDelta', 0] } }, last: { $max: '$createdAt' } } },
       ]).session(session ?? null),
-      this.returns.aggregate([{ $match: { ...this.match(eid, s), isTool: true, status: 'lost' } }, { $group: { _id: { d: '$deliverableId', i: '$itemId' }, qty: { $sum: '$qty' } } }]).session(session ?? null),
+      // lost tools are written off line by line when their return is approved
+      this.returns.aggregate(this.returnLines(this.match(eid, s), {}, { 'lines.writtenOff': true })).session(session ?? null),
     ]);
     const lostBy = new Map(lost.map((x) => [`${x._id.d}|${x._id.i}`, x.qty as number]));
     return led.map((x) => {
@@ -95,7 +107,7 @@ export class ToolsService {
       // issued by the store, not yet accepted by the requester
       this.movements.aggregate([{ $match: { ...base, itemId: q.itemId ? oid(q.itemId) : { $in: toolIds }, type: 'issue', status: 'dispatched' } }, { $group: { _id: { d: '$deliverableId', i: '$itemId' }, qty: { $sum: '$qty' } } }]),
       // on their way back (asked, approved or sent)
-      this.returns.aggregate([{ $match: { ...base, isTool: true, status: { $in: ['pending', 'approved', 'dispatched'] } } }, { $group: { _id: { d: '$deliverableId', i: '$itemId' }, qty: { $sum: '$qty' } } }]),
+      this.returns.aggregate(this.returnLines(base, { status: { $in: ['pending', 'approved', 'dispatched'] } }, { 'lines.writtenOff': { $ne: true } })),
       // who accepted them
       this.movements.aggregate([{ $match: { ...base, itemId: q.itemId ? oid(q.itemId) : { $in: toolIds }, type: 'issue', status: 'received' } }, { $group: { _id: { d: '$deliverableId', i: '$itemId' }, by: { $addToSet: '$receivedBy' } } }]),
     ]);

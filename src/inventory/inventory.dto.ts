@@ -172,15 +172,24 @@ export class RequestQuery extends PageQuery {
   @IsOptional() @IsMongoId() storeId?: string;
 }
 
-export class CreateReturnDto {
+export class ReturnLineDto {
   @IsMongoId() itemId: string;
   @IsNumber() @pos() qty: number;
+  /** tools only: the state it comes back in; lost = it does not come back (the return needs a reason, approved as a write-off) */
+  @IsOptional() @IsIn(['good', 'damaged', 'lost']) condition?: 'good' | 'damaged' | 'lost';
+}
+export class CreateReturnDto {
+  /** the items coming back, each once */
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => ReturnLineDto) lines?: ReturnLineDto[];
+  /** older form: a single item (used when lines is not given) */
+  @IsOptional() @IsMongoId() itemId?: string;
+  @IsOptional() @IsNumber() @pos() qty?: number;
   @IsOptional() @IsMongoId() deliverableId?: string;
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsString() reason?: string;
   /** store it goes back to (default: the store it was issued from) */
   @IsOptional() @IsMongoId() storeId?: string;
-  /** tools only: the state it comes back in; lost = it does not come back (needs a reason, approved as a write-off) */
+  /** older form: the single item's condition */
   @IsOptional() @IsIn(['good', 'damaged', 'lost']) condition?: 'good' | 'damaged' | 'lost';
 }
 export class AllocateToolDto {

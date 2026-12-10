@@ -233,14 +233,31 @@ MaterialRequestSchema.index({ enterpriseId: 1, requestedBy: 1 });
 MaterialRequestSchema.index({ enterpriseId: 1, deliverableId: 1 });
 MaterialRequestSchema.index({ enterpriseId: 1, projectId: 1 });
 
-@Schema({ collection: 'stock_returns', ...baseOptions })
-export class StockReturn {
-  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
-  @Prop({ required: true }) number: number;
+/** One item coming back on a return. */
+@Schema({ _id: true, timestamps: false })
+export class ReturnLine {
+  _id?: Types.ObjectId;
   @Prop({ type: Types.ObjectId, required: true }) itemId: Types.ObjectId;
   @Prop() itemName?: string;
   @Prop() unit?: string;
   @Prop({ required: true }) qty: number;
+  /** a returnable tool coming back: never part of the deliverable's cost */
+  @Prop({ default: false }) isTool: boolean;
+  /** tools: the state it comes back in; lost = it does not come back */
+  @Prop({ type: String, enum: TOOL_CONDITIONS }) condition?: ToolCondition;
+  /** a lost tool, written off when the return was approved: nothing of this line comes back */
+  @Prop({ default: false }) writtenOff: boolean;
+  /** cost per unit: set when received (or, for a written-off tool, when approved) */
+  @Prop({ type: Number, default: null }) unitCost?: number | null;
+}
+export const ReturnLineSchema = SchemaFactory.createForClass(ReturnLine);
+
+/** Items coming back from one deliverable to one store: approved, sent and received together. */
+@Schema({ collection: 'stock_returns', ...baseOptions })
+export class StockReturn {
+  @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
+  @Prop({ required: true }) number: number;
+  @Prop({ type: [ReturnLineSchema], default: [] }) lines: ReturnLine[];
   /** work-origin (consumed by a deliverable) or location-origin (stock sitting at a location) */
   @Prop() deliverableName?: string;
   @Prop() projectName?: string;
@@ -253,12 +270,8 @@ export class StockReturn {
   @Prop({ type: Types.ObjectId, default: null }) toLocationId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) vendorId?: Types.ObjectId | null;
   @Prop() reason?: string;
-  /** lost: a tool reported lost - approved as a write-off, nothing comes back */
+  /** lost: every line was a tool reported lost - approved as a write-off, nothing comes back */
   @Prop({ enum: ['pending', 'approved', 'dispatched', 'received', 'rejected', 'cancelled', 'lost'], default: 'pending' }) status: 'pending' | 'approved' | 'dispatched' | 'received' | 'rejected' | 'cancelled' | 'lost';
-  /** a returnable tool coming back: never part of the deliverable's cost */
-  @Prop({ default: false }) isTool: boolean;
-  /** tools: the state it comes back in; lost = it does not come back */
-  @Prop({ type: String, enum: TOOL_CONDITIONS }) condition?: ToolCondition;
   @Prop({ type: Types.ObjectId, required: true }) requestedBy: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) decidedBy?: Types.ObjectId;
   @Prop() decidedAt?: Date;
@@ -266,8 +279,6 @@ export class StockReturn {
   @Prop() dispatchedAt?: Date;
   @Prop({ type: Types.ObjectId }) receivedBy?: Types.ObjectId;
   @Prop() receivedAt?: Date;
-  /** cost per unit locked at dispatch (location-origin) */
-  @Prop({ type: Number, default: null }) unitCost?: number | null;
   @Prop({ type: Types.ObjectId }) dispatchedBy?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) cancelledBy?: Types.ObjectId;
   @Prop() cancelledAt?: Date;
@@ -276,7 +287,7 @@ export class StockReturn {
 export const StockReturnSchema = SchemaFactory.createForClass(StockReturn);
 StockReturnSchema.index({ enterpriseId: 1, number: 1 }, { unique: true });
 StockReturnSchema.index({ enterpriseId: 1, status: 1 });
-StockReturnSchema.index({ enterpriseId: 1, deliverableId: 1, itemId: 1 });
+StockReturnSchema.index({ enterpriseId: 1, deliverableId: 1, 'lines.itemId': 1 });
 
 @Schema({ collection: 'stock_adjustments', ...baseOptions })
 export class StockAdjustment {

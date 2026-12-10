@@ -514,7 +514,7 @@ describe('projects, inventory and procurement (e2e)', () => {
     await a.post('/inventory/returns', { itemId: ply.id, deliverableId: dlId, qty: 1, condition: 'good' }).expect(400); // conditions are for tools
     await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 3 }).expect(400); // holds 2
     const ret = (await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 1, condition: 'damaged', reason: 'chuck loose' }).expect(201)).body;
-    expect(ret).toMatchObject({ isTool: true, condition: 'damaged' });
+    expect(ret.lines[0]).toMatchObject({ isTool: true, condition: 'damaged' });
     expect((await a.get('/inventory/tools').expect(200)).body.items[0]).toMatchObject({ returningQty: 1, outQty: 2 });
     await a.post(`/inventory/returns/${id(ret)}/approve`).expect(201);
     await a.post(`/inventory/returns/${id(ret)}/dispatch`).expect(201);
@@ -527,7 +527,8 @@ describe('projects, inventory and procurement (e2e)', () => {
     await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 1, condition: 'lost' }).expect(400);
     const lost = (await a.post('/inventory/returns', { itemId: drill.id, deliverableId: dlId, qty: 1, condition: 'lost', reason: 'stolen from site' }).expect(201)).body;
     const done = (await a.post(`/inventory/returns/${id(lost)}/approve`).expect(201)).body;
-    expect(done).toMatchObject({ status: 'lost', unitCost: 5000 });
+    expect(done).toMatchObject({ status: 'lost' });
+    expect(done.lines[0]).toMatchObject({ writtenOff: true, unitCost: 5000 });
     await a.post(`/inventory/returns/${id(lost)}/dispatch`).expect(400);
     expect((await a.get('/inventory/tools').expect(200)).body.items).toEqual([]); // nothing out any more
     const all = (await a.get('/inventory/tools?status=all').expect(200)).body;

@@ -55,6 +55,23 @@ export class InventoryModule implements OnModuleInit {
       await this.locations.updateMany({ enterpriseId: eid, plantId: null }, { $set: { plantId: plant._id } });
     });
     await this.plantsV1().catch(() => undefined); // retried on the next start
+    await this.returnLinesV1().catch(() => undefined); // retried on the next start
+  }
+
+  /** A return can carry several items: each existing return becomes a return of one line. */
+  private async returnLinesV1() {
+    const db = this.locations.db;
+    if (await db.collection('_migrations').findOne({ key: 'return-lines-v1' })) return;
+    const col = db.collection('stock_returns');
+    const ops: any[] = [];
+    for await (const r of col.find({ lines: { $exists: false } })) {
+      const line = { _id: new Types.ObjectId(), itemId: r.itemId, itemName: r.itemName, unit: r.unit, qty: r.qty, isTool: !!r.isTool, condition: r.condition, writtenOff: r.status === 'lost', unitCost: r.unitCost ?? null };
+      ops.push({ updateOne: { filter: { _id: r._id }, update: { $set: { lines: [line] }, $unset: { itemId: '', itemName: '', unit: '', qty: '', isTool: '', condition: '', unitCost: '' } } } });
+      if (ops.length >= 500) await col.bulkWrite(ops.splice(0));
+    }
+    if (ops.length) await col.bulkWrite(ops);
+    await col.dropIndex('enterpriseId_1_deliverableId_1_itemId_1').catch(() => undefined);
+    await db.collection('_migrations').insertOne({ key: 'return-lines-v1', at: new Date() });
   }
 
   /**
