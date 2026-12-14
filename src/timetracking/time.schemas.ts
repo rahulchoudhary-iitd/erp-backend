@@ -66,6 +66,8 @@ export class LabourLog {
   @Prop() workerName?: string;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
+  /** work on a production order (products) instead of a deliverable */
+  @Prop({ type: Types.ObjectId, default: null }) productionOrderId?: Types.ObjectId | null;
   @Prop({ required: true }) date: string;
   @Prop({ type: Date, required: true }) startTime: Date;
   @Prop({ type: Date, default: null }) endTime?: Date | null;
@@ -85,3 +87,4 @@ export const LabourLogSchema = SchemaFactory.createForClass(LabourLog);
 LabourLogSchema.index({ enterpriseId: 1, deliverableId: 1, startTime: -1 });
 LabourLogSchema.index({ enterpriseId: 1, workerId: 1, startTime: -1 });
 LabourLogSchema.index({ enterpriseId: 1, date: 1 });
+LabourLogSchema.index({ enterpriseId: 1, productionOrderId: 1 }, { partialFilterExpression: { productionOrderId: { $type: 'objectId' } } });

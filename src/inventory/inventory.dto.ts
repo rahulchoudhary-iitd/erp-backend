@@ -58,8 +58,8 @@ export class StockQuery extends PageQuery {
   @IsOptional() @IsMongoId() locationId?: string;
   @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsString() lowOnly?: string;
-  /** tools | materials (default both) */
-  @IsOptional() @IsIn(['tools', 'materials']) kind?: string;
+  /** tools | materials (default both) | products (finished products' stock only) */
+  @IsOptional() @IsIn(['tools', 'materials', 'products']) kind?: string;
   @IsOptional() @IsString() includeInactive?: string;
 }
 
@@ -139,12 +139,16 @@ export class RequestLineDto {
 export class CreateRequestDto {
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
+  /** material for a production order (products) instead of a deliverable */
+  @IsOptional() @IsMongoId() productionOrderId?: string;
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => RequestLineDto) lines: RequestLineDto[];
   @IsOptional() @IsString() notes?: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) neededBy?: string;
 }
 export class FromBomDto {
-  @IsMongoId() deliverableId: string;
+  @IsOptional() @IsMongoId() deliverableId?: string;
+  /** a production order (products): its bill of materials × the pieces it makes */
+  @IsOptional() @IsMongoId() productionOrderId?: string;
 }
 export class ApproveLineDto {
   @IsMongoId() lineId: string;
@@ -167,6 +171,7 @@ export class RequestQuery extends PageQuery {
   @IsOptional() @IsString() mine?: string;
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
+  @IsOptional() @IsMongoId() productionOrderId?: string;
   @IsOptional() @IsString() actionable?: string;
   @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsMongoId() storeId?: string;
@@ -185,6 +190,8 @@ export class CreateReturnDto {
   @IsOptional() @IsMongoId() itemId?: string;
   @IsOptional() @IsNumber() @pos() qty?: number;
   @IsOptional() @IsMongoId() deliverableId?: string;
+  /** coming back from a production order (products) */
+  @IsOptional() @IsMongoId() productionOrderId?: string;
   @IsOptional() @IsMongoId() projectId?: string;
   @IsOptional() @IsString() reason?: string;
   /** store it goes back to (default: the store it was issued from) */
@@ -216,6 +223,8 @@ export class CreateAdjustmentDto {
   @IsNumber() @pos() qty: number;
   @IsString() @IsNotEmpty() reason: string;
   @IsOptional() @IsMongoId() deliverableId?: string;
+  /** wastage of material already issued to a production order (products) */
+  @IsOptional() @IsMongoId() productionOrderId?: string;
   /** the store whose stock changes (default: the main store) */
   @IsOptional() @IsMongoId() storeId?: string;
 }

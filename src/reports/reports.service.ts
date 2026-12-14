@@ -286,6 +286,8 @@ export class ReportsService {
   async stockValuation(eid: string, f: { q?: string; groupId?: string; categoryId?: string; plantId?: string; locationId?: string; kind?: string; lowOnly?: boolean; activeOnly?: boolean } = {}): Promise<Table & { totals: { value: number } }> {
     const E = oid(eid);
     const itemFilter: any = { enterpriseId: E };
+    // as on the Stock page: finished products only when asked for
+    itemFilter.isProduct = f.kind === 'products' ? true : { $ne: true };
     if (f.kind === 'tools') itemFilter.isTool = true;
     else if (f.kind === 'materials') itemFilter.isTool = { $ne: true };
     if (f.activeOnly) itemFilter.active = true;
@@ -293,7 +295,7 @@ export class ReportsService {
     if (f.categoryId) itemFilter.categoryId = oid(f.categoryId);
     const term = f.q?.trim();
     if (term) { const rx = new RegExp(escapeRegex(term), 'i'); itemFilter.$or = [{ name: rx }, { sku: rx }]; }
-    const filtered = !!(f.kind || f.activeOnly || f.groupId || f.categoryId || term);
+    const filtered = true; // the product / material split always narrows the items
     const itemDocs = filtered ? await this.items.find(itemFilter).lean() : null;
     // a plant means the stock in that plant's stores; a store narrows it further
     const plantStores = f.plantId && !f.locationId ? (await this.locations.find({ enterpriseId: E, plantId: oid(f.plantId) }).select('_id').lean()).map((l) => l._id) : null;

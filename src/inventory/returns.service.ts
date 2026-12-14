@@ -14,7 +14,9 @@ import { ProjectsService } from '../projects/projects.service';
 import { CatalogService, itemKey } from './catalog.service';
 import { PlantsService, stockChangeDenied } from './plants.service';
 import { InventoryItem, LedgerEntry, MaterialRequest, Movement, StockAdjustment, StockBalance, StockLocation, StockReturn } from './inventory.schemas';
-import { StockEngine } from './stock.engine';
+import { StockEngine, WorkRef, workMatch } from './stock.engine';
+import { ProductionOrder } from '../products/products.schemas';
+import { openProductionOrder } from '../products/production-target';
 import { ToolsService } from './tools.service';
 
 @Injectable()
@@ -26,6 +28,7 @@ export class ReturnsService {
     @InjectModel(LedgerEntry.name) private readonly ledger: Model<LedgerEntry>,
     @InjectModel(Movement.name) private readonly movements: Model<Movement>,
     @InjectModel(MaterialRequest.name) private readonly requests: Model<MaterialRequest>,
+    @InjectModel(ProductionOrder.name) private readonly productionOrders: Model<ProductionOrder>,
     private readonly engine: StockEngine,
     private readonly catalog: CatalogService,
     private readonly projectsSvc: ProjectsService,
@@ -61,30 +64,41 @@ export class ReturnsService {
 
   /** Net quantity of an item currently "held" by a deliverable: issued - returned. */
   async heldByDeliverable(eid: string, deliverableId: string, itemId: string): Promise<number> {
+    return this.heldByWork(eid, { deliverableId }, itemId);
+  }
+
+  /** The same for any work: a deliverable or a production order (products). */
+  async heldByWork(eid: string, work: WorkRef, itemId: string): Promise<number> {
     const rows = await this.ledger.aggregate([
-      { $match: { enterpriseId: oid(eid), deliverableId: oid(deliverableId), itemId: oid(itemId), type: { $in: ['issue', 'consume', 'return_in'] } } },
+      { $match: { enterpriseId: oid(eid), ...workMatch(work), itemId: oid(itemId), type: { $in: ['issue', 'consume', 'return_in'] } } },
       { $group: { _id: null, q: { $sum: { $multiply: ['$qtyDelta', -1] } } } },
     ]);
     return r4(rows[0]?.q ?? 0);
   }
 
-  /** What a deliverable holds of an item and may return: tools by the tool account, material by issues less returns. */
-  async heldForReturn(eid: string, deliverableId: string, itemId: string) {
+  /** What a deliverable (or production order) holds of an item and may return: tools by the tool account, material by issues less returns. */
+  async heldForReturn(eid: string, work: WorkRef, itemId: string) {
     const item = await this.items.findOne({ _id: oid(itemId), enterpriseId: oid(eid) }).select('isTool').lean();
-    return { qty: item?.isTool ? await this.tools.held(eid, deliverableId, itemId) : await this.heldByDeliverable(eid, deliverableId, itemId), isTool: !!item?.isTool };
+    if (item?.isTool) return { qty: work.deliverableId ? await this.tools.held(eid, String(work.deliverableId), itemId) : 0, isTool: true };
+    return { qty: await this.heldByWork(eid, work, itemId), isTool: false };
   }
 
   /** Furniture rule: material comes back from a deliverable to its store, several items on one return. Cost is reversed when the store confirms receipt. */
-  async create(eid: string, actor: AuthUser, dto: { lines?: Array<{ itemId: string; qty: number; condition?: 'good' | 'damaged' | 'lost' }>; itemId?: string; qty?: number; deliverableId?: string; reason?: string; storeId?: string; condition?: 'good' | 'damaged' | 'lost' }) {
+  async create(eid: string, actor: AuthUser, dto: { lines?: Array<{ itemId: string; qty: number; condition?: 'good' | 'damaged' | 'lost' }>; itemId?: string; qty?: number; deliverableId?: string; productionOrderId?: string; reason?: string; storeId?: string; condition?: 'good' | 'damaged' | 'lost' }) {
     const asked = dto.lines?.length ? dto.lines : dto.itemId && dto.qty ? [{ itemId: dto.itemId, qty: dto.qty, condition: dto.condition }] : [];
     if (!asked.length) throw new BadRequestException('Add at least one item to return');
-    if (!dto.deliverableId) throw new BadRequestException('Choose the deliverable the material is coming back from');
-    const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
+    if (!dto.deliverableId && !dto.productionOrderId) throw new BadRequestException('Choose the deliverable or production order the material is coming back from');
+    // a production order (products) returns material the same way a deliverable does
+    const order = dto.productionOrderId ? await openProductionOrder(this.productionOrders, eid, dto.productionOrderId) : null;
+    const t = order
+      ? { deliverable: { name: order.label, plantId: order.plantId } as any, project: null as any, deliverableId: null, projectId: null }
+      : await this.projectsSvc.resolveTarget(eid, dto.deliverableId!, undefined);
     if (!t.deliverable) throw new NotFoundException('Deliverable not found');
+    const work: WorkRef = order ? { productionOrderId: order._id } : { deliverableId: dto.deliverableId };
     const items = new Map((await this.items.find({ _id: { $in: asked.map((l) => oid(l.itemId)) }, enterpriseId: oid(eid) }).lean()).map((i) => [String(i._id), i]));
     // already on its way back from this deliverable, per item
     const pending = new Map((await this.returns.aggregate([
-      { $match: { enterpriseId: oid(eid), deliverableId: oid(dto.deliverableId), status: { $in: ['pending', 'approved', 'dispatched'] } } },
+      { $match: { enterpriseId: oid(eid), ...workMatch(work), status: { $in: ['pending', 'approved', 'dispatched'] } } },
       { $unwind: '$lines' },
       { $match: { 'lines.writtenOff': { $ne: true } } },
       { $group: { _id: '$lines.itemId', q: { $sum: '$lines.qty' } } },
@@ -101,19 +115,20 @@ export class ReturnsService {
       if (l.condition && !isTool) throw new BadRequestException(`${item.name} is not a tool - material comes back as it is`);
       const condition = isTool ? l.condition ?? 'good' : undefined;
       if (condition === 'lost' && !dto.reason?.trim()) throw new BadRequestException(`Say how ${item.name} was lost`);
-      const held = isTool ? await this.tools.held(eid, dto.deliverableId, String(item._id)) : await this.heldByDeliverable(eid, dto.deliverableId, String(item._id));
+      const held = (await this.heldForReturn(eid, work, String(item._id))).qty;
       const free = r4(held - (pending.get(String(item._id)) ?? 0));
-      if (l.qty > free + 1e-9) throw new BadRequestException(`Only ${free} ${item.unit} of ${item.name} can still be returned from this deliverable`);
+      if (l.qty > free + 1e-9) throw new BadRequestException(`Only ${free} ${item.unit} of ${item.name} can still be returned from this ${order ? 'production order' : 'deliverable'}`);
       lines.push({ itemId: item._id, itemName: item.name, unit: item.unit, qty: l.qty, isTool, condition, writtenOff: false, unitCost: null });
     }
     const plantId = (t.deliverable as any).plantId ?? (await this.plants.onlyPlant(eid));
     // back to the store the items came from unless told otherwise
-    const lastIssue = await this.ledger.findOne({ enterpriseId: oid(eid), deliverableId: oid(dto.deliverableId), itemId: { $in: lines.map((l) => l.itemId) }, type: { $in: ['issue', 'tool_issue'] } }).sort({ createdAt: -1 }).select('locationId').lean();
+    const lastIssue = await this.ledger.findOne({ enterpriseId: oid(eid), ...workMatch(work), itemId: { $in: lines.map((l) => l.itemId) }, type: { $in: ['issue', 'tool_issue'] } }).sort({ createdAt: -1 }).select('locationId').lean();
     const store = dto.storeId ? await this.plants.storeOrFail(eid, dto.storeId) : lastIssue ? await this.plants.storeOrFail(eid, lastIssue.locationId).catch(() => this.plants.defaultStoreFor(eid, plantId)) : await this.plants.defaultStoreFor(eid, plantId);
     const number = await this.counters.next(oid(eid), 'STOCK_RETURN');
     const allLost = lines.every((l) => l.condition === 'lost');
     const r = await this.returns.create({
-      enterpriseId: oid(eid), number, lines, deliverableId: t.deliverableId, projectId: t.projectId, plantId: plantId ? oid(plantId) : null, deliverableName: t.deliverable.name, projectName: t.project?.name,
+      enterpriseId: oid(eid), number, lines, deliverableId: t.deliverableId, projectId: t.projectId, plantId: plantId ? oid(plantId) : null,
+      ...(order ? { productionOrderId: order._id, productionLabel: order.label } : { deliverableName: t.deliverable.name, projectName: t.project?.name }),
       fromLocationId: null, returnTo: 'store', toLocationId: store._id, reason: dto.reason, requestedBy: oid(actor.sub), status: 'pending',
       history: [historyEntry(actor, 'created', allLost ? `Reported ${describe(lines)} lost on ${t.deliverable.name}` : `Asked to return ${describe(lines)} from ${t.deliverable.name} to ${store.name}`, dto.reason, { items: lines.length, store: store.name })],
     });
@@ -216,9 +231,10 @@ export class ReturnsService {
       for (const l of coming) {
         // the deliverable gets back exactly what it paid on average, and the store regains the stock at that same rate;
         // a tool cost the deliverable nothing, so it only goes back on the shelf at the cost it left at
-        const unitCost = l.isTool ? await this.tools.avgIssueCost(eid, r.deliverableId!, l.itemId, session) : await this.engine.deliverableAvgIssueCost(oid(eid), r.deliverableId!, l.itemId, session);
-        if (!l.isTool) await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId }, { material: -l.qty * unitCost }, session);
-        await this.engine.increase(eid, { itemId: l.itemId, locationId: r.toLocationId!, qty: l.qty, type: l.isTool ? 'tool_return' : 'return_in', refType: 'return', refId: r._id, projectId: r.projectId, deliverableId: r.deliverableId, plantId: r.plantId, userId: actor.sub, note: `Return #${r.number}` }, unitCost, session);
+        const work: WorkRef = r.productionOrderId ? { productionOrderId: r.productionOrderId } : { deliverableId: r.deliverableId };
+        const unitCost = l.isTool ? await this.tools.avgIssueCost(eid, r.deliverableId!, l.itemId, session) : await this.engine.workAvgIssueCost(oid(eid), work, l.itemId, session);
+        if (!l.isTool) await this.projectsSvc.bookCost(eid, work, { material: -l.qty * unitCost }, session);
+        await this.engine.increase(eid, { itemId: l.itemId, locationId: r.toLocationId!, qty: l.qty, type: l.isTool ? 'tool_return' : 'return_in', refType: 'return', refId: r._id, projectId: r.projectId, deliverableId: r.deliverableId, productionOrderId: r.productionOrderId, plantId: r.plantId, userId: actor.sub, note: `Return #${r.number}` }, unitCost, session);
         l.unitCost = unitCost;
         value += l.qty * unitCost;
       }
@@ -234,10 +250,11 @@ export class ReturnsService {
     });
   }
 
-  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; deliverableId?: string; plantId?: string; storeId?: string; page?: number; limit?: number }) {
+  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; deliverableId?: string; productionOrderId?: string; plantId?: string; storeId?: string; page?: number; limit?: number }) {
     const filter: any = { enterpriseId: oid(eid), ...(await this.visibility(eid, actor)) };
     if (q.status) filter.status = q.status;
     if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
+    if (q.productionOrderId) filter.productionOrderId = oid(q.productionOrderId);
     if (q.plantId) filter.plantId = oid(q.plantId);
     if (q.storeId) filter.toLocationId = oid(q.storeId);
     if (q.mine) filter.requestedBy = oid(actor.sub);
@@ -285,6 +302,7 @@ export class AdjustmentsService {
     @InjectModel(InventoryItem.name) private readonly items: Model<InventoryItem>,
     @InjectModel(StockLocation.name) private readonly locations: Model<StockLocation>,
     @InjectModel(StockBalance.name) private readonly balances: Model<StockBalance>,
+    @InjectModel(ProductionOrder.name) private readonly productionOrders: Model<ProductionOrder>,
     private readonly engine: StockEngine,
     private readonly catalog: CatalogService,
     private readonly projectsSvc: ProjectsService,
@@ -297,25 +315,28 @@ export class AdjustmentsService {
     private readonly plants: PlantsService,
   ) {}
 
-  async create(eid: string, actor: AuthUser, dto: { itemId: string; kind: 'increase' | 'decrease' | 'wastage'; qty: number; reason: string; deliverableId?: string; storeId?: string }) {
+  async create(eid: string, actor: AuthUser, dto: { itemId: string; kind: 'increase' | 'decrease' | 'wastage'; qty: number; reason: string; deliverableId?: string; productionOrderId?: string; storeId?: string }) {
     const item = await this.items.findOne({ _id: oid(dto.itemId), enterpriseId: oid(eid) }).lean();
     if (!item) throw new NotFoundException('Item not found');
+    if (item.isProduct) throw new BadRequestException(`${item.name} is a finished product - change its stock from Product stock`);
+    if (dto.productionOrderId && (dto.kind !== 'wastage' || dto.deliverableId)) throw new BadRequestException('Only wastage can be recorded against a production order');
+    if (dto.productionOrderId) await openProductionOrder(this.productionOrders, eid, dto.productionOrderId);
     // the store whose stock changes: as asked, else the one store this person runs, else the main store
     const mine = dto.storeId ? [] : await this.plants.managedStoreIds(eid, actor);
     const store = dto.storeId ? await this.plants.storeOrFail(eid, dto.storeId) : mine.length === 1 ? await this.plants.storeOrFail(eid, mine[0]) : await this.plants.defaultStoreFor(eid, null);
     // a quantity change: only this store's manager (or the Admin) may ask for it
     await this.plants.assertStockAuthority(eid, actor, store._id, 'raise adjustments for this store');
     const locationId = String(store._id);
-    if (dto.kind === 'wastage' && dto.deliverableId) {
-      const held = await this.returnsSvc.heldByDeliverable(eid, dto.deliverableId, dto.itemId);
-      if (dto.qty > held + 1e-9) throw new BadRequestException(`That deliverable only holds ${held} ${item.unit} of ${item.name}`);
+    if (dto.kind === 'wastage' && (dto.deliverableId || dto.productionOrderId)) {
+      const held = await this.returnsSvc.heldByWork(eid, dto.productionOrderId ? { productionOrderId: dto.productionOrderId } : { deliverableId: dto.deliverableId }, dto.itemId);
+      if (dto.qty > held + 1e-9) throw new BadRequestException(`That ${dto.productionOrderId ? 'production order' : 'deliverable'} only holds ${held} ${item.unit} of ${item.name}`);
     } else if (dto.kind !== 'increase') {
       const avail = await this.engine.available(dto.itemId, locationId);
       if (dto.qty > avail + 1e-9) throw new BadRequestException(`Only ${avail} ${item.unit} in stock`);
     }
     await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
     const number = await this.counters.next(oid(eid), 'STOCK_ADJUSTMENT');
-    const a = await this.adj.create({ enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, locationId: oid(locationId), plantId: store.plantId ?? null, kind: dto.kind, qty: dto.qty, unitCost: null, reason: dto.reason, deliverableId: dto.deliverableId ? oid(dto.deliverableId) : null, requestedBy: oid(actor.sub), status: 'pending', history: [historyEntry(actor, 'created', `${dto.kind === 'wastage' ? 'Wastage' : dto.kind === 'increase' ? 'Stock increase' : 'Stock decrease'} of ${dto.qty} ${item.unit} of ${item.name} requested`, dto.reason, { item: item.name, qty: dto.qty, kind: dto.kind })] });
+    const a = await this.adj.create({ enterpriseId: oid(eid), number, itemId: item._id, itemName: item.name, locationId: oid(locationId), plantId: store.plantId ?? null, kind: dto.kind, qty: dto.qty, unitCost: null, reason: dto.reason, deliverableId: dto.deliverableId ? oid(dto.deliverableId) : null, productionOrderId: dto.productionOrderId ? oid(dto.productionOrderId) : null, requestedBy: oid(actor.sub), status: 'pending', history: [historyEntry(actor, 'created', `${dto.kind === 'wastage' ? 'Wastage' : dto.kind === 'increase' ? 'Stock increase' : 'Stock decrease'} of ${dto.qty} ${item.unit} of ${item.name} requested`, dto.reason, { item: item.name, qty: dto.qty, kind: dto.kind })] });
     const plant = store.plantId ? await this.plants.plantOrFail(eid, store.plantId).catch(() => null) : null;
     const n = { type: 'inventory.adjustment_requested', title: `${dto.kind === 'wastage' ? 'Wastage' : 'Stock adjustment'} #${number} needs approval`, body: `${dto.qty} ${item.unit} ${item.name} at ${store.name} · ${dto.reason}`, link: '/inventory/requests?tab=adjustments' };
     if (plant?.headId && !eq(plant.headId, actor.sub)) await this.notifications.notify(eid, [plant.headId], n);
@@ -330,7 +351,7 @@ export class AdjustmentsService {
   async planUpload(eid: string, actor: AuthUser, rows: AdjustmentRowIn[], ignoredColumns: string[] = []) {
     if (rows.length > 2000) throw new BadRequestException('Upload at most 2,000 rows at a time');
     const [items, stores, mine] = await Promise.all([
-      this.items.find({ enterpriseId: oid(eid) }).select('name sku unit active').lean(),
+      this.items.find({ enterpriseId: oid(eid) }).select('name sku unit active isProduct').lean(),
       this.locations.find({ enterpriseId: oid(eid), active: { $ne: false } }).select('name code plantId').lean(),
       this.plants.managedStoreIds(eid, actor),
     ]);
@@ -356,6 +377,7 @@ export class AdjustmentsService {
       if (!itemText) errors.push('Item is missing');
       else if (!item) errors.push(`"${itemText}" is not in the catalog`);
       else if (item.active === false) errors.push(`${item.name} is switched off`);
+      else if (item.isProduct) errors.push(`${item.name} is a finished product - change its stock from Product stock`);
       // the store: as written, else the one store this person runs
       const storeText = String(r.store ?? '').trim();
       const store = storeText ? storeOf(storeText) : mine.length === 1 ? stores.find((s) => eq(s._id, mine[0])) : undefined;
@@ -447,9 +469,9 @@ export class AdjustmentsService {
           const cost = a.unitCost ?? bal?.avgCost ?? 0;
           await this.engine.increase(eid, { itemId: a.itemId, locationId: a.locationId, qty: a.qty, type: 'adjustment', refType: 'adjustment', refId: a._id, userId: actor.sub, note: a.reason }, cost, session);
           a.valueImpact = r2(a.qty * cost);
-        } else if (a.kind === 'wastage' && a.deliverableId) {
-          // material already costed to the deliverable: record the loss at that deliverable's own average cost
-          const cost = await this.engine.deliverableAvgIssueCost(oid(eid), a.deliverableId, a.itemId, session);
+        } else if (a.kind === 'wastage' && (a.deliverableId || a.productionOrderId)) {
+          // material already costed to the deliverable (or production order): record the loss at its own average cost
+          const cost = await this.engine.workAvgIssueCost(oid(eid), a.productionOrderId ? { productionOrderId: a.productionOrderId } : { deliverableId: a.deliverableId }, a.itemId, session);
           a.valueImpact = -r2(a.qty * cost);
         } else {
           const { unitCost } = await this.engine.decrease(eid, { itemId: a.itemId, locationId: a.locationId, qty: a.qty, type: 'adjustment', refType: 'adjustment', refId: a._id, userId: actor.sub, note: a.reason }, session);
@@ -500,8 +522,9 @@ export class AdjustmentsService {
     const nm = (x: any) => (x ? people.get(String(x))?.name ?? null : null);
     const locs = new Map((await this.locations.find({ enterpriseId: oid(eid) }).select('name').lean()).map((l) => [String(l._id), l.name]));
     const dels = new Map((await this.projectsSvc.deliverableNames(items.map((i: any) => i.deliverableId).filter(Boolean))).entries());
+    const orders = new Map((await this.productionOrders.find({ _id: { $in: items.map((i: any) => i.productionOrderId).filter(Boolean) } }).select('label').lean()).map((o) => [String(o._id), o.label]));
     const { plantName } = await this.plants.names(eid);
     const headSet = new Set(headed.map(String));
-    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, plantName: r.plantId ? plantName.get(String(r.plantId)) ?? null : null, can: { decide: r.status === 'pending' && (actor.permissions.has('inventory.adjust_approve') || headSet.has(String(r.plantId))) && (!eq(r.requestedBy, actor.sub) || actor.permissions.has('inventory.adjust_approve')) }, requestedByUser: people.get(String(r.requestedBy)) ?? null, requestedByName: nm(r.requestedBy), decidedByName: nm(r.decidedBy), cancelledByName: nm(r.cancelledBy), locationName: locs.get(String(r.locationId)), deliverableName: r.deliverableId ? dels.get(String(r.deliverableId)) ?? null : null })), total, page, limit };
+    return { items: items.map((r: any) => ({ ...r, id: String(r._id), _id: undefined, plantName: r.plantId ? plantName.get(String(r.plantId)) ?? null : null, can: { decide: r.status === 'pending' && (actor.permissions.has('inventory.adjust_approve') || headSet.has(String(r.plantId))) && (!eq(r.requestedBy, actor.sub) || actor.permissions.has('inventory.adjust_approve')) }, requestedByUser: people.get(String(r.requestedBy)) ?? null, requestedByName: nm(r.requestedBy), decidedByName: nm(r.decidedBy), cancelledByName: nm(r.cancelledBy), locationName: locs.get(String(r.locationId)), deliverableName: r.deliverableId ? dels.get(String(r.deliverableId)) ?? null : r.productionOrderId ? orders.get(String(r.productionOrderId)) ?? null : null })), total, page, limit };
   }
 }

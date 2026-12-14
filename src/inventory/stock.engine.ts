@@ -5,6 +5,11 @@ import { oid } from '../common/db/objectid';
 import { r4 } from '../common/utils/num';
 import { InventoryItem, LedgerEntry, LedgerType, StockBalance, StockLocation } from './inventory.schemas';
 
+/** The work material is issued to: a project deliverable, or a production order (products). */
+export type WorkRef = { deliverableId?: Types.ObjectId | string | null; productionOrderId?: Types.ObjectId | string | null };
+/** Ledger / movement filter for that work. */
+export const workMatch = (w: WorkRef): Record<string, Types.ObjectId> => (w.productionOrderId ? { productionOrderId: oid(w.productionOrderId) } : { deliverableId: oid(w.deliverableId!) });
+
 export interface StockOp {
   itemId: Types.ObjectId | string;
   locationId: Types.ObjectId | string;
@@ -14,6 +19,8 @@ export interface StockOp {
   refId?: Types.ObjectId | string;
   projectId?: Types.ObjectId | string | null;
   deliverableId?: Types.ObjectId | string | null;
+  /** material for a production order (products) */
+  productionOrderId?: Types.ObjectId | string | null;
   /** issues / returns: the receiving plant; defaults to the store's plant */
   plantId?: Types.ObjectId | string | null;
   note?: string;
@@ -107,12 +114,34 @@ export class StockEngine {
     return { unitCost: out.unitCost, runningQty: out.runningQty, runningAvg: out.runningAvg };
   }
 
-  private async append(e: Types.ObjectId, op: StockOp, delta: number, unitCost: number, run: { runningQty: number; runningAvg: number }, session?: ClientSession) {
+  /**
+   * Changes the value of what a store holds of an item without changing the quantity: the average moves so that
+   * qty × avg grows (or shrinks) by `amount`. Used when a production order's real cost replaces the estimate its pieces
+   * went into stock at. Nothing on the shelf = nothing to revalue; returns the amount actually applied.
+   */
+  async revalue(eid: string | Types.ObjectId, op: Omit<StockOp, 'qty'>, amount: number, session?: ClientSession) {
+    const e = oid(eid);
+    const itemId = oid(op.itemId);
+    const locationId = oid(op.locationId);
+    const out = await this.mutate(e, itemId, locationId, session, (qty, avg) => {
+      if (qty <= 1e-9 || Math.abs(amount) < 1e-9) return { qty, avg, out: { applied: 0, runningQty: qty, runningAvg: r4(avg) } };
+      // the value cannot go below zero
+      const applied = Math.max(amount, -qty * avg);
+      const next = (qty * avg + applied) / qty;
+      return { qty, avg: next, out: { applied: r4(applied), runningQty: qty, runningAvg: r4(next) } };
+    });
+    if (out.applied) await this.append(e, { ...op, qty: 0 }, 0, 0, out, session, out.applied);
+    return out;
+  }
+
+  private async append(e: Types.ObjectId, op: StockOp, delta: number, unitCost: number, run: { runningQty: number; runningAvg: number }, session?: ClientSession, valueDelta?: number) {
     const [entry] = await this.ledger.create(
       [{
         enterpriseId: e, itemId: oid(op.itemId), locationId: oid(op.locationId), type: op.type, qtyDelta: delta, unitCost: r4(unitCost),
         runningQty: run.runningQty, runningAvg: run.runningAvg, refType: op.refType, refId: op.refId ? oid(op.refId) : undefined,
-        projectId: op.projectId ? oid(op.projectId) : undefined, deliverableId: op.deliverableId ? oid(op.deliverableId) : undefined, plantId: op.plantId ? oid(op.plantId) : await this.plantOfStore(oid(op.locationId), session),
+        projectId: op.projectId ? oid(op.projectId) : undefined, deliverableId: op.deliverableId ? oid(op.deliverableId) : undefined, productionOrderId: op.productionOrderId ? oid(op.productionOrderId) : undefined,
+        plantId: op.plantId ? oid(op.plantId) : await this.plantOfStore(oid(op.locationId), session),
+        valueDelta: valueDelta === undefined ? undefined : r4(valueDelta),
         note: op.note, createdBy: op.userId ? oid(op.userId) : undefined,
       }],
       { session },
@@ -127,8 +156,13 @@ export class StockEngine {
 
   /** What a deliverable has paid on average per unit for an item (issues minus cost-reversing returns). */
   async deliverableAvgIssueCost(eid: Types.ObjectId, deliverableId: Types.ObjectId, itemId: Types.ObjectId, session?: ClientSession): Promise<number> {
+    return this.workAvgIssueCost(eid, { deliverableId }, itemId, session);
+  }
+
+  /** The same for any piece of work: a deliverable, or a production order. */
+  async workAvgIssueCost(eid: Types.ObjectId, work: WorkRef, itemId: Types.ObjectId, session?: ClientSession): Promise<number> {
     const rows = await this.ledger.aggregate([
-      { $match: { enterpriseId: eid, deliverableId, itemId, type: 'issue' } },
+      { $match: { enterpriseId: eid, ...workMatch(work), itemId, type: 'issue' } },
       { $group: { _id: null, qty: { $sum: { $abs: '$qtyDelta' } }, value: { $sum: { $multiply: [{ $abs: '$qtyDelta' }, '$unitCost'] } } } },
     ]).session(session ?? null);
     return rows[0]?.qty ? rows[0].value / rows[0].qty : 0;

@@ -7,6 +7,9 @@ import { baseOptions } from '../common/db/schema-utils';
 export class InvoiceLine {
   _id: Types.ObjectId;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  /** a sales order line (products) this line bills */
+  @Prop({ type: Types.ObjectId, default: null }) salesLineId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId, default: null }) variantId?: Types.ObjectId | null;
   @Prop({ required: true }) description: string;
   @Prop() hsn?: string;
   @Prop({ required: true }) qty: number;
@@ -46,8 +49,11 @@ const PaymentSchema = SchemaFactory.createForClass(Payment);
 @Schema({ collection: 'invoices', ...baseOptions })
 export class Invoice {
   @Prop({ type: Types.ObjectId, required: true }) enterpriseId: Types.ObjectId;
-  @Prop({ type: Types.ObjectId, required: true }) projectId: Types.ObjectId;
+  /** the project billed - absent for a product sale, which bills a sales order instead */
+  @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
   @Prop() projectName?: string;
+  @Prop({ type: Types.ObjectId, default: null }) salesOrderId?: Types.ObjectId | null;
+  @Prop() salesOrderNumber?: string;
   /** the business line this invoice belongs to - each line has its own numbering, people and receivables */
   @Prop({ enum: ['studio', 'furniture', 'execution'], default: 'studio', index: true }) kind: 'studio' | 'furniture' | 'execution';
   @Prop() invoiceNumber?: string;
@@ -84,4 +90,5 @@ export class Invoice {
 export const InvoiceSchema = SchemaFactory.createForClass(Invoice);
 InvoiceSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });
 InvoiceSchema.index({ enterpriseId: 1, projectId: 1 });
+InvoiceSchema.index({ enterpriseId: 1, salesOrderId: 1 }, { partialFilterExpression: { salesOrderId: { $type: 'objectId' } } });
 InvoiceSchema.index({ enterpriseId: 1, invoiceNumber: 1 }, { unique: true, partialFilterExpression: { invoiceNumber: { $type: 'string' } } });

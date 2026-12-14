@@ -9,6 +9,9 @@ export class InvoiceLineDto {
   @IsNumber() @Min(0) unitPrice: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) taxPercent?: number;
   @IsOptional() @IsMongoId() deliverableId?: string;
+  /** product sales: the sales order line this line bills (kept when a sales invoice is edited) */
+  @IsOptional() @IsMongoId() salesLineId?: string;
+  @IsOptional() @IsMongoId() variantId?: string;
   /** price this line from the deliverable's cost plus the invoice's wastage / overhead / profit percentages */
   @IsOptional() @IsBoolean() fromCost?: boolean;
   /** execution invoices: price from the project's real cost (with fromCost) */

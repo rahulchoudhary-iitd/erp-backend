@@ -167,6 +167,7 @@ export class CatalogService {
   }
 
   async updateItem(eid: string, actor: AuthUser, id: string, dto: any) {
+    if (await this.items.exists({ _id: oid(id), enterpriseId: oid(eid), isProduct: true })) throw new BadRequestException('This is a finished product\'s stock - edit it from Products');
     const patch: any = { ...dto };
     await this.assertUnique(eid, dto.name, dto.sku, id);
     if (dto.name !== undefined) patch.name = tidy(dto.name);
@@ -199,6 +200,9 @@ export class CatalogService {
   /** Items with stock per location, total value and a low-stock flag. */
   async stock(eid: string, q: { q?: string; categoryId?: string; groupId?: string; locationId?: string; plantId?: string; lowOnly?: boolean; page?: number; limit?: number; includeInactive?: boolean; kind?: string }) {
     const filter: any = { enterpriseId: oid(eid) };
+    // finished products' stock is listed only when asked for: material lists and pickers never offer it
+    if (q.kind === 'products') filter.isProduct = true;
+    else filter.isProduct = { $ne: true };
     if (q.kind === 'tools') filter.isTool = true;
     else if (q.kind === 'materials') filter.isTool = { $ne: true };
     if (!q.includeInactive) filter.active = true;
@@ -244,7 +248,9 @@ export class CatalogService {
 
   /** Furniture-style summary: what the store holds, what is on its way to requesters and what is running low. */
   async valueSummary(eid: string) {
-    const bal = await this.balances.find({ enterpriseId: oid(eid), qty: { $ne: 0 } }).lean();
+    // finished products are valued on the Products screens
+    const productItems = await this.items.find({ enterpriseId: oid(eid), isProduct: true }).distinct('_id');
+    const bal = await this.balances.find({ enterpriseId: oid(eid), qty: { $ne: 0 }, ...(productItems.length ? { itemId: { $nin: productItems } } : {}) }).lean();
     const storeValue = r2(bal.reduce((a, b) => a + b.qty * b.avgCost, 0));
     const transit = await this.movements.aggregate([{ $match: { enterpriseId: oid(eid), type: 'issue', status: 'dispatched' } }, { $group: { _id: null, qty: { $sum: 1 }, value: { $sum: { $multiply: ['$qty', '$unitCost'] } } } }]);
     const stock = await this.stock(eid, { limit: 1 });

@@ -8,7 +8,7 @@ export class ValuationQuery {
   @IsOptional() @IsMongoId() categoryId?: string;
   @IsOptional() @IsMongoId() plantId?: string;
   @IsOptional() @IsMongoId() locationId?: string;
-  @IsOptional() @IsIn(['tools', 'materials']) kind?: string;
+  @IsOptional() @IsIn(['tools', 'materials', 'products']) kind?: string;
   @IsOptional() @IsString() lowOnly?: string;
   @IsOptional() @IsString() activeOnly?: string;
 }

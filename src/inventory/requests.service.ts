@@ -17,6 +17,8 @@ import { CatalogService } from './catalog.service';
 import { PlantsService } from './plants.service';
 import { Bom, InventoryItem, MaterialRequest, Movement, RequestLine } from './inventory.schemas';
 import { StockEngine } from './stock.engine';
+import { ProductionOrder } from '../products/products.schemas';
+import { openProductionOrder } from '../products/production-target';
 
 type LineCounters = Pick<RequestLine, 'approvedQty' | 'providedQty' | 'directQty' | 'purchaseRequestedQty' | 'receivedQty'> & { closedQty?: number };
 
@@ -49,6 +51,7 @@ export class RequestsService {
     @InjectModel(Bom.name) private readonly boms: Model<Bom>,
     @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
     @InjectModel(Project.name) private readonly projects: Model<Project>,
+    @InjectModel(ProductionOrder.name) private readonly productionOrders: Model<ProductionOrder>,
     private readonly engine: StockEngine,
     private readonly catalog: CatalogService,
     private readonly projectsSvc: ProjectsService,
@@ -82,14 +85,25 @@ export class RequestsService {
 
   // ---------------------------------------------------------------- create / approve
 
-  /** Furniture rule: material is always requested against a deliverable, and only that deliverable's owner may request it. */
-  async create(eid: string, actor: AuthUser, dto: { deliverableId?: string; lines: Array<{ itemId: string; qty: number; note?: string; storeId?: string }>; notes?: string; neededBy?: string }) {
-    if (!dto.deliverableId) throw new BadRequestException('Choose the deliverable this material is for');
-    const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
-    if (!t.deliverable || !t.projectId) throw new NotFoundException('Deliverable not found');
-    if ((t.deliverable as any).kind !== 'furniture') throw new BadRequestException('Material can only be requested for factory deliverables');
-    if (!eq(t.deliverable.ownerId, actor.sub)) throw new ForbiddenException('You can only request material for a deliverable you are the production in-charge of');
-    const plantId = (t.deliverable as any).plantId ?? (await this.plants.onlyPlant(eid));
+  /**
+   * Furniture rule: material is always requested against a deliverable - or a production order (products) - and only its
+   * production in-charge may request it.
+   */
+  async create(eid: string, actor: AuthUser, dto: { deliverableId?: string; productionOrderId?: string; lines: Array<{ itemId: string; qty: number; note?: string; storeId?: string }>; notes?: string; neededBy?: string }) {
+    if (dto.deliverableId && dto.productionOrderId) throw new BadRequestException('Material is for a deliverable or a production order, not both');
+    let target: { projectId: Types.ObjectId | null; deliverableId: Types.ObjectId | null; productionOrderId: Types.ObjectId | null; projectName?: string; deliverableName?: string; productionLabel?: string; forName: string; plantId: any };
+    if (dto.productionOrderId) {
+      const o = await openProductionOrder(this.productionOrders, eid, dto.productionOrderId, actor, { inchargeOnly: true, what: 'request its material' });
+      target = { projectId: null, deliverableId: null, productionOrderId: o._id, productionLabel: o.label, forName: o.label, plantId: o.plantId };
+    } else {
+      if (!dto.deliverableId) throw new BadRequestException('Choose the deliverable or production order this material is for');
+      const t = await this.projectsSvc.resolveTarget(eid, dto.deliverableId, undefined);
+      if (!t.deliverable || !t.projectId) throw new NotFoundException('Deliverable not found');
+      if ((t.deliverable as any).kind !== 'furniture') throw new BadRequestException('Material can only be requested for factory deliverables');
+      if (!eq(t.deliverable.ownerId, actor.sub)) throw new ForbiddenException('You can only request material for a deliverable you are the production in-charge of');
+      target = { projectId: t.projectId as Types.ObjectId, deliverableId: t.deliverableId as Types.ObjectId, productionOrderId: null, projectName: t.project?.name, deliverableName: t.deliverable.name, forName: t.deliverable.name, plantId: (t.deliverable as any).plantId };
+    }
+    const plantId = target.plantId ?? (await this.plants.onlyPlant(eid));
     if (!plantId) throw new BadRequestException('Set the plant producing this deliverable first');
     // each line names the store it comes from (any store, in any plant); by default the plant's primary store
     const fallback = await this.plants.defaultStoreFor(eid, plantId);
@@ -100,16 +114,22 @@ export class RequestsService {
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Each item can appear only once per request');
     const items = await this.items.find({ _id: { $in: ids.map(oid) }, enterpriseId: oid(eid), active: true }).lean();
     if (items.length !== ids.length) throw new BadRequestException('One or more items were not found');
+    const product = items.find((i) => i.isProduct);
+    if (product) throw new BadRequestException(`${product.name} is a finished product, not material`);
+    // tools are handed out against deliverables only
+    const tool = target.productionOrderId ? items.find((i) => i.isTool) : null;
+    if (tool) throw new BadRequestException(`${tool.name} is a returnable tool - tools are not issued to production orders`);
     const byId = new Map(items.map((i) => [String(i._id), i]));
 
     const number = await this.counters.next(oid(eid), 'MATERIAL_REQUEST');
     const req = await this.requests.create({
-      enterpriseId: oid(eid), number, projectId: t.projectId, deliverableId: t.deliverableId, plantId: oid(plantId), projectName: t.project?.name, deliverableName: t.deliverable.name,
+      enterpriseId: oid(eid), number, projectId: target.projectId, deliverableId: target.deliverableId, productionOrderId: target.productionOrderId, productionLabel: target.productionLabel,
+      plantId: oid(plantId), projectName: target.projectName, deliverableName: target.deliverableName,
       destination: { kind: 'work', locationId: null }, requestedBy: oid(actor.sub), notes: dto.notes, neededBy: dto.neededBy,
       lines: dto.lines.map((l) => ({ itemId: oid(l.itemId), itemName: byId.get(l.itemId)!.name, unit: byId.get(l.itemId)!.unit, isTool: !!byId.get(l.itemId)!.isTool, requestedQty: l.qty, storeId: storeOf.get(l.itemId), note: l.note, status: 'pending' })),
-      history: [historyEntry(actor, 'created', `Requested ${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'} for ${t.deliverable.name}`, dto.notes, { needed: dto.neededBy })],
+      history: [historyEntry(actor, 'created', `Requested ${dto.lines.length} item${dto.lines.length === 1 ? '' : 's'} for ${target.forName}`, dto.notes, { needed: dto.neededBy })],
     });
-    await this.tellApprover(eid, oid(plantId), { type: 'inventory.request_created', title: `Material request #${number} needs approval`, body: `${actor.name} · ${t.deliverable.name}`, link: `/inventory/requests/${req._id}` }, actor.sub);
+    await this.tellApprover(eid, oid(plantId), { type: 'inventory.request_created', title: `Material request #${number} needs approval`, body: `${actor.name} · ${target.forName}`, link: `/inventory/requests/${req._id}` }, actor.sub);
     this.audit.record(actor, 'inventory.request_created', 'material_request', req._id, { number });
     return req;
   }
@@ -122,6 +142,15 @@ export class RequestsService {
     const bom = await this.boms.findOne({ _id: d.bomId, enterpriseId: oid(eid) }).lean();
     if (!bom?.lines.length) throw new BadRequestException('The BOM is empty');
     return this.create(eid, actor, { deliverableId, lines: bom.lines.map((l) => ({ itemId: String(l.itemId), qty: r4(l.qtyPerUnit * d.bomQuantity!) })), notes: `Generated from BOM "${bom.name}" × ${d.bomQuantity}` });
+  }
+
+  /** A production order's material from its bill of materials × the pieces still to make. */
+  async createFromBomForOrder(eid: string, actor: AuthUser, productionOrderId: string) {
+    const o = await openProductionOrder(this.productionOrders, eid, productionOrderId, actor, { inchargeOnly: true, what: 'request its material' });
+    if (!o.bomId) throw new BadRequestException(`${o.label} has no bill of materials - set one on the product or variant, or request the items by hand`);
+    const bom = await this.boms.findOne({ _id: o.bomId, enterpriseId: oid(eid) }).lean();
+    if (!bom?.lines.length) throw new BadRequestException('The bill of materials is empty');
+    return this.create(eid, actor, { productionOrderId, lines: bom.lines.map((l) => ({ itemId: String(l.itemId), qty: r4(l.qtyPerUnit * o.qty) })), notes: `Generated from BOM "${bom.name}" × ${o.qty}` });
   }
 
   private async load(eid: string, id: string, session?: ClientSession) {
@@ -172,8 +201,8 @@ export class RequestsService {
     const cut = r.lines.filter((l) => (l.approvedQty ?? 0) < l.requestedQty - 1e-9);
     r.history.push(historyEntry(actor, r.status === 'rejected' ? 'rejected' : 'approved', r.status === 'rejected' ? 'Rejected - every line was set to 0' : cut.length || moved.length ? `Approved with changes (${[cut.length && `${cut.length} line${cut.length === 1 ? '' : 's'} reduced`, moved.length && `store changed: ${moved.join(', ')}`].filter(Boolean).join('; ')})` : 'Approved as requested', undefined, { lines: r.lines.map((l) => ({ item: l.itemName, requested: l.requestedQty, approved: l.approvedQty, unit: l.unit })) }));
     await r.save();
-    await this.notifications.notify(eid, [r.requestedBy], { type: `inventory.request_${r.status}`, title: `Material request #${r.number} ${r.status}`, body: r.deliverableName ?? r.projectName, link: `/inventory/requests/${r._id}`, email: true });
-    if (r.status === 'approved') await this.tellStores(eid, r.lines.filter((l) => (l.approvedQty ?? 0) > 0).map((l) => l.storeId), { type: 'inventory.request_approved', title: `Request #${r.number} approved - ready to fulfil`, body: `${r.lines.length} line(s) · ${r.deliverableName ?? r.projectName ?? ''}`, link: `/inventory/requests/${r._id}` }, actor.sub);
+    await this.notifications.notify(eid, [r.requestedBy], { type: `inventory.request_${r.status}`, title: `Material request #${r.number} ${r.status}`, body: r.productionLabel ?? r.deliverableName ?? r.projectName, link: `/inventory/requests/${r._id}`, email: true });
+    if (r.status === 'approved') await this.tellStores(eid, r.lines.filter((l) => (l.approvedQty ?? 0) > 0).map((l) => l.storeId), { type: 'inventory.request_approved', title: `Request #${r.number} approved - ready to fulfil`, body: `${r.lines.length} line(s) · ${r.productionLabel ?? r.deliverableName ?? r.projectName ?? ''}`, link: `/inventory/requests/${r._id}` }, actor.sub);
     this.audit.record(actor, 'inventory.request_approved', 'material_request', r._id, { number: r.number });
     return r;
   }
@@ -213,6 +242,7 @@ export class RequestsService {
       const line = r.lines.find((l) => String(l._id) === lineId);
       if (!line) throw new NotFoundException('Line not found');
       if (line.approvedQty === null || line.approvedQty === undefined) throw new BadRequestException('This line has no approved quantity');
+      if (r.productionOrderId) await openProductionOrder(this.productionOrders, eid, String(r.productionOrderId));
       // a returnable tool goes out on the deliverable's account but at no cost to it, and comes back through a return
       const isTool = !!(await this.items.findById(line.itemId).select('isTool').session(session ?? null).lean())?.isTool;
       // capacity is approved - closed - provided; "out for purchase" is only a tracker and never blocks issuing what is on the shelf
@@ -223,12 +253,13 @@ export class RequestsService {
       await this.plants.assertStoreHand(eid, actor, 'inventory.issue', store._id, 'issue from this store');
       const { unitCost } = await this.engine.decrease(
         eid,
-        { itemId: line.itemId, locationId: store._id, qty: dto.qty, type: isTool ? 'tool_issue' : 'issue', refType: 'request_line', refId: line._id, projectId: r.projectId, deliverableId: r.deliverableId, plantId: r.plantId, userId: actor.sub, note: `Request #${r.number}` },
+        { itemId: line.itemId, locationId: store._id, qty: dto.qty, type: isTool ? 'tool_issue' : 'issue', refType: 'request_line', refId: line._id, projectId: r.projectId, deliverableId: r.deliverableId, productionOrderId: r.productionOrderId, plantId: r.plantId, userId: actor.sub, note: `Request #${r.number}` },
         session,
       );
-      if (!isTool) await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId, projectId: r.projectId }, { material: dto.qty * unitCost }, session);
+      if (!isTool) await this.projectsSvc.bookCost(eid, { deliverableId: r.deliverableId, projectId: r.projectId, productionOrderId: r.productionOrderId }, { material: dto.qty * unitCost }, session);
+      if (r.productionOrderId) await this.productionOrders.updateOne({ _id: r.productionOrderId, status: 'planned' }, { $set: { status: 'in_progress' } }, { session });
       const [mv] = await this.movements.create(
-        [{ enterpriseId: oid(eid), type: 'issue', itemId: line.itemId, qty: dto.qty, unitCost, fromLocationId: store._id, toLocationId: null, projectId: r.projectId ?? null, deliverableId: r.deliverableId ?? null, plantId: r.plantId ?? null, sourceType: 'request_line', requestId: r._id, lineId: line._id, sourceId: line._id, status: 'dispatched', dispatchedBy: oid(actor.sub), dispatchedAt: new Date() }],
+        [{ enterpriseId: oid(eid), type: 'issue', itemId: line.itemId, qty: dto.qty, unitCost, fromLocationId: store._id, toLocationId: null, projectId: r.projectId ?? null, deliverableId: r.deliverableId ?? null, productionOrderId: r.productionOrderId ?? null, plantId: r.plantId ?? null, sourceType: 'request_line', requestId: r._id, lineId: line._id, sourceId: line._id, status: 'dispatched', dispatchedBy: oid(actor.sub), dispatchedAt: new Date() }],
         { session },
       );
       await this.requests.updateOne({ _id: r._id, 'lines._id': line._id }, { $inc: { 'lines.$.providedQty': dto.qty }, $push: { history: historyEntry(actor, 'dispatched', `Issued ${dto.qty} ${line.unit} of ${line.itemName}${isTool ? ' (tool - to be returned)' : ''} from ${store.name}`, undefined, { item: line.itemName, qty: dto.qty, unit: line.unit, unitCost, value: dto.qty * unitCost, movementId: String(mv._id), tool: isTool || undefined }) } }, { session });
@@ -408,18 +439,19 @@ export class RequestsService {
     return { $or: or };
   }
 
-  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; projectId?: string; deliverableId?: string; actionable?: boolean; plantId?: string; storeId?: string; q?: string; page?: number; limit?: number }) {
+  async list(eid: string, actor: AuthUser, q: { status?: string; mine?: boolean; projectId?: string; deliverableId?: string; productionOrderId?: string; actionable?: boolean; plantId?: string; storeId?: string; q?: string; page?: number; limit?: number }) {
     const filter: any = { enterpriseId: oid(eid), ...(await this.visibility(eid, actor)) };
     const term = q.q?.trim();
     if (term) {
       const rx = new RegExp(escapeRegex(term), 'i');
       const num = /^(?:req-?)?0*(\d+)$/i.exec(term);
-      filter.$and = [{ $or: [...(num ? [{ number: +num[1] }] : []), { projectName: rx }, { deliverableName: rx }, { notes: rx }, { 'lines.itemName': rx }] }];
+      filter.$and = [{ $or: [...(num ? [{ number: +num[1] }] : []), { projectName: rx }, { deliverableName: rx }, { productionLabel: rx }, { notes: rx }, { 'lines.itemName': rx }] }];
     }
     if (q.status) filter.status = q.status;
     if (q.mine) filter.requestedBy = oid(actor.sub);
     if (q.projectId) filter.projectId = oid(q.projectId);
     if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
+    if (q.productionOrderId) filter.productionOrderId = oid(q.productionOrderId);
     if (q.plantId) filter.plantId = oid(q.plantId);
     if (q.storeId) filter['lines.storeId'] = oid(q.storeId);
     if (q.actionable) {
@@ -477,8 +509,8 @@ export class RequestsService {
     }
     const mvs = await this.movements.find(filter).sort({ dispatchedAt: 1 }).limit(200).lean();
     const items = new Map((await this.items.find({ _id: { $in: mvs.map((m) => m.itemId) } }).select('name unit').lean()).map((i) => [String(i._id), i]));
-    const reqs = new Map((await this.requests.find({ _id: { $in: mvs.map((m) => m.requestId).filter(Boolean) } }).select('number deliverableName projectName').lean()).map((r) => [String(r._id), r]));
+    const reqs = new Map((await this.requests.find({ _id: { $in: mvs.map((m) => m.requestId).filter(Boolean) } }).select('number deliverableName projectName productionLabel').lean()).map((r) => [String(r._id), r]));
     const dels = new Map((await this.deliverables.find({ _id: { $in: mvs.map((m) => m.deliverableId).filter(Boolean) } }).select('name').lean()).map((d: any) => [String(d._id), d.name as string]));
-    return mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, itemName: items.get(String(m.itemId))?.name, unit: items.get(String(m.itemId))?.unit, requestNumber: reqs.get(String(m.requestId))?.number, forName: reqs.get(String(m.requestId))?.deliverableName ?? reqs.get(String(m.requestId))?.projectName ?? (m.deliverableId ? dels.get(String(m.deliverableId)) : undefined), allocated: m.sourceType === 'tool_allocation' || undefined, comment: m.note ?? undefined }));
+    return mvs.map((m: any) => ({ ...m, id: String(m._id), _id: undefined, itemName: items.get(String(m.itemId))?.name, unit: items.get(String(m.itemId))?.unit, requestNumber: reqs.get(String(m.requestId))?.number, forName: reqs.get(String(m.requestId))?.productionLabel ?? reqs.get(String(m.requestId))?.deliverableName ?? reqs.get(String(m.requestId))?.projectName ?? (m.deliverableId ? dels.get(String(m.deliverableId)) : undefined), allocated: m.sourceType === 'tool_allocation' || undefined, comment: m.note ?? undefined }));
   }
 }

@@ -13,6 +13,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../org/users.service';
 import { PlantsService } from '../inventory/plants.service';
 import { Comment, Deliverable, Project, ReadMarker, StatusCategory, Workflow } from './projects.schemas';
+import { ProductionOrder } from '../products/products.schemas';
 
 export const DEFAULT_STATUSES = [
   { key: 'todo', name: 'To do', color: '#94a3b8', category: 'todo' },
@@ -33,6 +34,7 @@ export class ProjectsService {
     @InjectModel(Workflow.name) private readonly workflows: Model<Workflow>,
     @InjectModel(Comment.name) private readonly comments: Model<Comment>,
     @InjectModel(ReadMarker.name) private readonly markers: Model<ReadMarker>,
+    @InjectModel(ProductionOrder.name) private readonly productionOrders: Model<ProductionOrder>,
     private readonly counters: CounterService,
     private readonly users: UsersService,
     private readonly notifications: NotificationsService,
@@ -597,10 +599,20 @@ export class ProjectsService {
 
   // ---------------------------------------------------------------- cost booking (used by inventory / time / labour)
 
-  async bookCost(eid: string | Types.ObjectId, target: { deliverableId?: Types.ObjectId | string | null; projectId?: Types.ObjectId | string | null }, delta: { material?: number; labor?: number; minutes?: number }, session?: ClientSession) {
+  /**
+   * Adds material / labour cost (and minutes) to the work it was spent on: a deliverable, a production order (products,
+   * same rules), or - material only - a project directly.
+   */
+  async bookCost(eid: string | Types.ObjectId, target: { deliverableId?: Types.ObjectId | string | null; projectId?: Types.ObjectId | string | null; productionOrderId?: Types.ObjectId | string | null }, delta: { material?: number; labor?: number; minutes?: number }, session?: ClientSession) {
     const inc: any = {};
     const total = (delta.material ?? 0) + (delta.labor ?? 0);
-    if (target.deliverableId) {
+    if (target.productionOrderId) {
+      if (delta.material) inc.materialCost = r4(delta.material);
+      if (delta.labor) inc.laborCost = r4(delta.labor);
+      if (total) inc.totalCost = r4(total);
+      if (delta.minutes) inc.trackedMinutes = delta.minutes;
+      if (Object.keys(inc).length) await this.productionOrders.updateOne({ _id: oid(target.productionOrderId), enterpriseId: oid(eid) }, { $inc: inc }, { session });
+    } else if (target.deliverableId) {
       if (delta.material) inc.materialCost = r4(delta.material);
       if (delta.labor) inc.laborCost = r4(delta.labor);
       if (total) inc.totalCost = r4(total);

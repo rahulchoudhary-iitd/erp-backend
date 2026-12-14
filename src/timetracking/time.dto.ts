@@ -43,6 +43,8 @@ export class LogDto {
   /** optional: a log can be made first and given its project / deliverable later */
   @IsOptional() @IsMongoId() projectId?: string | null;
   @IsOptional() @IsMongoId() deliverableId?: string | null;
+  /** work on a production order (products) instead of a project / deliverable */
+  @IsOptional() @IsMongoId() productionOrderId?: string | null;
   @IsString() startTime: string;
   @IsOptional() @IsString() endTime?: string;
   @IsOptional() @IsNumber() @Min(0) unitsCompleted?: number;
@@ -54,6 +56,7 @@ export class UpdateLogDto {
   /** when either is sent, the two together are the log's new target (null clears); a deliverable implies its project */
   @IsOptional() @IsMongoId() projectId?: string | null;
   @IsOptional() @IsMongoId() deliverableId?: string | null;
+  @IsOptional() @IsMongoId() productionOrderId?: string | null;
   @IsOptional() @IsString() startTime?: string;
   @IsOptional() @IsString() endTime?: string;
   @IsOptional() @IsNumber() @Min(0) unitsCompleted?: number;

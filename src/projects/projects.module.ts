@@ -7,6 +7,7 @@ import { Comment, CommentSchema, Deliverable, DeliverableSchema, Project, Projec
 import { DEFAULT_STATUSES, ProjectsService } from './projects.service';
 import { RENAMED_ROLES } from '../org/role-templates';
 import { TemplatesService } from './templates.service';
+import { ProductionOrder, ProductionOrderSchema } from '../products/products.schemas';
 
 @Global()
 @Module({
@@ -20,6 +21,8 @@ import { TemplatesService } from './templates.service';
       { name: ProjectTemplate.name, schema: ProjectTemplateSchema },
       { name: TrackerTemplate.name, schema: TrackerTemplateSchema },
       { name: ProjectTracker.name, schema: ProjectTrackerSchema },
+      // production orders (products) collect material and labour cost the way deliverables do - see bookCost
+      { name: ProductionOrder.name, schema: ProductionOrderSchema },
     ]),
   ],
   controllers: [ProjectsController],

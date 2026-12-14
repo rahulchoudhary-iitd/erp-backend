@@ -38,6 +38,11 @@ export class InventoryItem {
    * rather than consumed - never through material requests and never part of a project's or deliverable's cost.
    */
   @Prop({ default: false }) isTool: boolean;
+  /**
+   * A finished product variant's stock (see products): kept in the stores and costed like any item, but managed from the
+   * Products screens - never requested as material, never adjusted from the material screens.
+   */
+  @Prop({ default: false }) isProduct: boolean;
   @Prop({ default: true }) active: boolean;
   @Prop({ type: Types.ObjectId }) createdBy?: Types.ObjectId;
 }
@@ -105,7 +110,10 @@ StockBalanceSchema.index({ enterpriseId: 1, locationId: 1 });
 export const TOOL_CONDITIONS = ['good', 'damaged', 'lost'] as const;
 export type ToolCondition = (typeof TOOL_CONDITIONS)[number];
 
-export type LedgerType = 'opening' | 'purchase_receipt' | 'purchase_return' | 'tool_issue' | 'tool_return' | 'local_purchase' | 'issue' | 'consume' | 'return_in' | 'return_out' | 'transfer_out' | 'transfer_in' | 'adjustment';
+export type LedgerType =
+  | 'opening' | 'purchase_receipt' | 'purchase_return' | 'tool_issue' | 'tool_return' | 'local_purchase' | 'issue' | 'consume' | 'return_in' | 'return_out' | 'transfer_out' | 'transfer_in' | 'adjustment'
+  // finished products
+  | 'production_receipt' | 'revaluation' | 'sale_dispatch';
 
 /** Append-only. Balances can always be re-derived from this. */
 @Schema({ collection: 'stock_ledger', ...baseOptions, timestamps: { createdAt: true, updatedAt: false } })
@@ -122,6 +130,10 @@ export class LedgerEntry {
   @Prop({ type: Types.ObjectId }) refId?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) projectId?: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) deliverableId?: Types.ObjectId;
+  /** material issued to / returned from a production order (products), the way deliverableId works for project work */
+  @Prop({ type: Types.ObjectId }) productionOrderId?: Types.ObjectId;
+  /** a revaluation: the value added to (or taken from) the stock without a quantity change */
+  @Prop({ type: Number }) valueDelta?: number;
   /** issues / returns: the plant the material went to or came back from; otherwise the store's plant */
   @Prop({ type: Types.ObjectId }) plantId?: Types.ObjectId;
   @Prop() note?: string;
@@ -131,6 +143,7 @@ export const LedgerEntrySchema = SchemaFactory.createForClass(LedgerEntry);
 LedgerEntrySchema.index({ enterpriseId: 1, itemId: 1, createdAt: -1 });
 LedgerEntrySchema.index({ enterpriseId: 1, locationId: 1, createdAt: -1 });
 LedgerEntrySchema.index({ enterpriseId: 1, deliverableId: 1, itemId: 1 });
+LedgerEntrySchema.index({ enterpriseId: 1, productionOrderId: 1, itemId: 1 }, { partialFilterExpression: { productionOrderId: { $exists: true } } });
 LedgerEntrySchema.index({ enterpriseId: 1, type: 1, locationId: 1, plantId: 1, createdAt: -1 });
 
 /** Physical hand-offs that have a "sent" and a "received" moment. */
@@ -146,6 +159,7 @@ export class Movement {
   @Prop({ type: Types.ObjectId, default: null }) toLocationId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  @Prop({ type: Types.ObjectId, default: null }) productionOrderId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) plantId?: Types.ObjectId | null;
   @Prop() sourceType?: string;
   @Prop({ type: Types.ObjectId }) requestId?: Types.ObjectId;
@@ -213,6 +227,9 @@ export class MaterialRequest {
   @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop() projectName?: string;
   @Prop() deliverableName?: string;
+  /** material for a production order (products) instead of a deliverable */
+  @Prop({ type: Types.ObjectId, default: null }) productionOrderId?: Types.ObjectId | null;
+  @Prop() productionLabel?: string;
   @Prop({ type: Destination, required: true }) destination: Destination;
   @Prop({ type: Types.ObjectId, required: true }) requestedBy: Types.ObjectId;
   @Prop({ enum: ['pending', 'approved', 'rejected', 'cancelled'], default: 'pending' }) status: 'pending' | 'approved' | 'rejected' | 'cancelled';
@@ -232,6 +249,7 @@ MaterialRequestSchema.index({ enterpriseId: 1, status: 1, createdAt: -1 });
 MaterialRequestSchema.index({ enterpriseId: 1, requestedBy: 1 });
 MaterialRequestSchema.index({ enterpriseId: 1, deliverableId: 1 });
 MaterialRequestSchema.index({ enterpriseId: 1, projectId: 1 });
+MaterialRequestSchema.index({ enterpriseId: 1, productionOrderId: 1 }, { partialFilterExpression: { productionOrderId: { $type: 'objectId' } } });
 
 /** One item coming back on a return. */
 @Schema({ _id: true, timestamps: false })
@@ -263,6 +281,9 @@ export class StockReturn {
   @Prop() projectName?: string;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) projectId?: Types.ObjectId | null;
+  /** coming back from a production order (products) instead of a deliverable */
+  @Prop({ type: Types.ObjectId, default: null }) productionOrderId?: Types.ObjectId | null;
+  @Prop() productionLabel?: string;
   /** the deliverable's plant: its head approves the return */
   @Prop({ type: Types.ObjectId, default: null, index: true }) plantId?: Types.ObjectId | null;
   @Prop({ type: Types.ObjectId, default: null }) fromLocationId?: Types.ObjectId | null;
@@ -304,6 +325,8 @@ export class StockAdjustment {
   @Prop({ type: Number, default: null }) unitCost?: number | null;
   @Prop({ required: true }) reason: string;
   @Prop({ type: Types.ObjectId, default: null }) deliverableId?: Types.ObjectId | null;
+  /** wastage on a production order (products) */
+  @Prop({ type: Types.ObjectId, default: null }) productionOrderId?: Types.ObjectId | null;
   @Prop({ enum: ['pending', 'approved', 'rejected', 'cancelled'], default: 'pending' }) status: 'pending' | 'approved' | 'rejected' | 'cancelled';
   @Prop({ type: Types.ObjectId, required: true }) requestedBy: Types.ObjectId;
   @Prop({ type: Types.ObjectId }) decidedBy?: Types.ObjectId;

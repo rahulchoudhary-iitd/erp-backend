@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { tableFile } from '../reports/reports.service';
 import { ApiTags } from '@nestjs/swagger';
@@ -169,6 +169,8 @@ export class InventoryController {
   }
   @Post('requests/from-bom') @Perm('inventory.request')
   requestFromBom(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: FromBomDto) {
+    if (b.productionOrderId) return this.requests.createFromBomForOrder(eid, u, b.productionOrderId);
+    if (!b.deliverableId) throw new BadRequestException('Choose the deliverable or production order');
     return this.requests.createFromBom(eid, u, b.deliverableId);
   }
   @Get('requests/:id') @Perm('inventory.request', 'inventory.approve', 'inventory.issue', 'inventory.plant_head', 'inventory.store_manager')
@@ -217,8 +219,8 @@ export class InventoryController {
     return this.returns.list(eid, u, { ...q, mine: q.mine === 'true' });
   }
   @Get('held') @Perm('inventory.request', 'inventory.view')
-  held(@Eid() eid: string, @Query('deliverableId') d: string, @Query('itemId') i: string) {
-    return this.returns.heldForReturn(eid, d, i);
+  held(@Eid() eid: string, @Query('deliverableId') d: string, @Query('itemId') i: string, @Query('productionOrderId') po?: string) {
+    return this.returns.heldForReturn(eid, po ? { productionOrderId: po } : { deliverableId: d }, i);
   }
   @Post('returns') @Perm('inventory.request')
   returnCreate(@Eid() eid: string, @CurrentUser() u: AuthUser, @Body() b: CreateReturnDto) {

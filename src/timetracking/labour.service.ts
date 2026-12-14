@@ -13,6 +13,12 @@ import { Deliverable, Project } from '../projects/projects.schemas';
 import { ProjectsService } from '../projects/projects.service';
 import { Enterprise } from '../platform/enterprise.schema';
 import { LabourLog, Worker } from './time.schemas';
+import { ProductionOrder } from '../products/products.schemas';
+import { openProductionOrder } from '../products/production-target';
+
+/** Where a log's cost goes: its deliverable, or its production order. */
+const costTarget = (l: { deliverableId?: Types.ObjectId | null; productionOrderId?: Types.ObjectId | null }) => (l.productionOrderId ? { productionOrderId: l.productionOrderId } : l.deliverableId ? { deliverableId: l.deliverableId } : null);
+const sameTarget = (a: ReturnType<typeof costTarget>, b: ReturnType<typeof costTarget>) => (!a && !b) || (!!a && !!b && eq((a as any).productionOrderId ?? (a as any).deliverableId, (b as any).productionOrderId ?? (b as any).deliverableId));
 
 export function labourCost(type: string, rate: number, hours: number, std: { standardHoursPerDay: number; standardDaysPerMonth: number }) {
   if (type === 'hourly') return rate * hours;
@@ -28,6 +34,7 @@ export class LabourService {
     @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
     @InjectModel(Project.name) private readonly projectModel: Model<Project>,
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
+    @InjectModel(ProductionOrder.name) private readonly productionOrders: Model<ProductionOrder>,
     private readonly projects: ProjectsService,
     private readonly counters: CounterService,
     private readonly tx: TxService,
@@ -79,16 +86,21 @@ export class LabourService {
    * Where a log's work went: a factory deliverable (and its project), a project only, or not decided yet. Only a deliverable
    * carries labour cost, so a log without one books nothing until it is given one.
    */
-  private async target(eid: string, deliverableId?: string | null, projectId?: string | null) {
+  private async target(eid: string, deliverableId?: string | null, projectId?: string | null, productionOrderId?: string | null) {
+    if (productionOrderId) {
+      if (deliverableId || projectId) throw new BadRequestException('Work is on a production order or a project, not both');
+      const o = await openProductionOrder(this.productionOrders, eid, productionOrderId);
+      return { deliverableId: null, projectId: null, productionOrderId: o._id as Types.ObjectId, stage: o.status as string | undefined };
+    }
     const t = await this.projects.resolveTarget(eid, deliverableId, projectId);
     const d = t.deliverable as any;
     if (d && d.kind !== 'furniture') throw new BadRequestException('Labour is logged against factory deliverables');
     if (d && projectId && !eq(d.projectId, projectId)) throw new BadRequestException('The deliverable belongs to another project');
-    return { deliverableId: (t.deliverableId as Types.ObjectId | null) ?? null, projectId: (t.projectId as Types.ObjectId | null) ?? null, stage: d?.status as string | undefined };
+    return { deliverableId: (t.deliverableId as Types.ObjectId | null) ?? null, projectId: (t.projectId as Types.ObjectId | null) ?? null, productionOrderId: null as Types.ObjectId | null, stage: d?.status as string | undefined };
   }
 
-  async log(eid: string, actor: AuthUser, dto: { workerId: string; projectId?: string | null; deliverableId?: string | null; startTime: string; endTime?: string; unitsCompleted?: number; pieceRate?: number; note?: string }) {
-    const [worker, t, std] = await Promise.all([this.workers.findOne({ _id: oid(dto.workerId), enterpriseId: oid(eid) }), this.target(eid, dto.deliverableId, dto.projectId), this.settings(eid)]);
+  async log(eid: string, actor: AuthUser, dto: { workerId: string; projectId?: string | null; deliverableId?: string | null; productionOrderId?: string | null; startTime: string; endTime?: string; unitsCompleted?: number; pieceRate?: number; note?: string }) {
+    const [worker, t, std] = await Promise.all([this.workers.findOne({ _id: oid(dto.workerId), enterpriseId: oid(eid) }), this.target(eid, dto.deliverableId, dto.projectId, dto.productionOrderId), this.settings(eid)]);
     if (!worker) throw new BadRequestException('Unknown worker');
     if (worker.status !== 'active') throw new BadRequestException(`${worker.name} is disabled - enable the worker to log work`);
     if ((dto.unitsCompleted != null) !== (dto.pieceRate != null)) throw new BadRequestException('Units completed and piece rate go together');
@@ -101,22 +113,25 @@ export class LabourService {
     const cost = this.costOf(worker, hours, dto.unitsCompleted, dto.pieceRate, std);
     return this.tx.run(async (session) => {
       const [l] = await this.logs.create(
-        [{ enterpriseId: oid(eid), workerId: worker._id, workerName: worker.name, deliverableId: t.deliverableId, projectId: t.projectId, date: toZoned(start, std.tz).date, startTime: start, endTime: end, hours, unitsCompleted: dto.unitsCompleted ?? null, pieceRate: dto.pieceRate ?? null, rateSnapshot: worker.rate, salaryTypeSnapshot: worker.salaryType, cost, stage: t.stage, note: dto.note, loggedBy: oid(actor.sub) }],
+        [{ enterpriseId: oid(eid), workerId: worker._id, workerName: worker.name, deliverableId: t.deliverableId, projectId: t.projectId, productionOrderId: t.productionOrderId, date: toZoned(start, std.tz).date, startTime: start, endTime: end, hours, unitsCompleted: dto.unitsCompleted ?? null, pieceRate: dto.pieceRate ?? null, rateSnapshot: worker.rate, salaryTypeSnapshot: worker.salaryType, cost, stage: t.stage, note: dto.note, loggedBy: oid(actor.sub) }],
         { session },
       );
-      if (cost && t.deliverableId) await this.projects.bookCost(eid, { deliverableId: t.deliverableId }, { labor: cost, minutes: hours ? Math.round(hours * 60) : 0 }, session);
+      const to = costTarget(t);
+      if (cost && to) await this.projects.bookCost(eid, to, { labor: cost, minutes: hours ? Math.round(hours * 60) : 0 }, session);
       return l;
     });
   }
 
   /** Changes a log's times, units or note, and gives it (or changes, or clears) its project and deliverable; the cost follows. */
-  async updateLog(eid: string, actor: AuthUser, id: string, dto: { projectId?: string | null; deliverableId?: string | null; startTime?: string; endTime?: string; unitsCompleted?: number; pieceRate?: number; note?: string }) {
+  async updateLog(eid: string, actor: AuthUser, id: string, dto: { projectId?: string | null; deliverableId?: string | null; productionOrderId?: string | null; startTime?: string; endTime?: string; unitsCompleted?: number; pieceRate?: number; note?: string }) {
     const std = await this.settings(eid);
-    const retarget = dto.deliverableId !== undefined || dto.projectId !== undefined;
-    const t = retarget ? await this.target(eid, dto.deliverableId, dto.projectId) : null;
+    const retarget = dto.deliverableId !== undefined || dto.projectId !== undefined || dto.productionOrderId !== undefined;
+    const t = retarget ? await this.target(eid, dto.deliverableId, dto.projectId, dto.productionOrderId) : null;
     return this.tx.run(async (session) => {
       const l = await this.logs.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!l) throw new NotFoundException('Log not found');
+      // cost already in a completed production order's stock value stays where it is
+      if (l.productionOrderId) await openProductionOrder(this.productionOrders, eid, String(l.productionOrderId));
       const start = dto.startTime ? new Date(dto.startTime) : l.startTime;
       const end = dto.endTime ? new Date(dto.endTime) : l.endTime ?? null;
       if (isNaN(start.getTime()) || (end && isNaN(end.getTime()))) throw new BadRequestException('Invalid date/time');
@@ -127,24 +142,25 @@ export class LabourService {
       if ((units != null) !== (piece != null)) throw new BadRequestException('Units completed and piece rate go together');
       const hours = end ? r4((end.getTime() - start.getTime()) / 3600_000) : null;
       const cost = this.costOf({ salaryType: l.salaryTypeSnapshot, rate: l.rateSnapshot }, hours, units, piece, std);
-      const was = { deliverableId: l.deliverableId ?? null, cost: l.cost, minutes: Math.round((l.hours ?? 0) * 60) };
-      const now = { deliverableId: t ? t.deliverableId : was.deliverableId, cost, minutes: Math.round((hours ?? 0) * 60) };
+      const was = { target: costTarget(l), deliverableId: l.deliverableId ?? null, cost: l.cost, minutes: Math.round((l.hours ?? 0) * 60) };
+      const now = { target: t ? costTarget(t) : was.target, cost, minutes: Math.round((hours ?? 0) * 60) };
       Object.assign(l, { startTime: start, endTime: end, hours, unitsCompleted: units, pieceRate: piece, cost, date: toZoned(start, std.tz).date, note: dto.note ?? l.note });
       if (t) {
         // a log moved to another deliverable takes that deliverable's current stage
-        if (!eq(was.deliverableId, t.deliverableId)) l.stage = t.stage;
+        if (!sameTarget(was.target, now.target)) l.stage = t.stage;
         l.deliverableId = t.deliverableId;
         l.projectId = t.projectId;
+        l.productionOrderId = t.productionOrderId;
       }
       await l.save({ session: session ?? undefined });
-      if (eq(was.deliverableId, now.deliverableId)) {
+      if (sameTarget(was.target, now.target)) {
         const dCost = r2(now.cost - was.cost), dMin = now.minutes - was.minutes;
-        if (now.deliverableId && (dCost || dMin)) await this.projects.bookCost(eid, { deliverableId: now.deliverableId }, { labor: dCost, minutes: dMin }, session);
+        if (now.target && (dCost || dMin)) await this.projects.bookCost(eid, now.target, { labor: dCost, minutes: dMin }, session);
       } else {
-        if (was.deliverableId) await this.projects.bookCost(eid, { deliverableId: was.deliverableId }, { labor: -was.cost, minutes: -was.minutes }, session);
-        if (now.deliverableId) await this.projects.bookCost(eid, { deliverableId: now.deliverableId }, { labor: now.cost, minutes: now.minutes }, session);
+        if (was.target) await this.projects.bookCost(eid, was.target, { labor: -was.cost, minutes: -was.minutes }, session);
+        if (now.target) await this.projects.bookCost(eid, now.target, { labor: now.cost, minutes: now.minutes }, session);
       }
-      this.audit.record(actor, 'labour.log_updated', 'labour_log', l._id, { cost, ...(t ? { deliverableId: t.deliverableId, projectId: t.projectId } : {}) });
+      this.audit.record(actor, 'labour.log_updated', 'labour_log', l._id, { cost, ...(t ? { deliverableId: t.deliverableId, projectId: t.projectId, productionOrderId: t.productionOrderId } : {}) });
       return l;
     });
   }
@@ -153,17 +169,20 @@ export class LabourService {
     return this.tx.run(async (session) => {
       const l = await this.logs.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!l) throw new NotFoundException();
-      if (l.deliverableId) await this.projects.bookCost(eid, { deliverableId: l.deliverableId }, { labor: -l.cost, minutes: -Math.round((l.hours ?? 0) * 60) }, session);
+      if (l.productionOrderId) await openProductionOrder(this.productionOrders, eid, String(l.productionOrderId));
+      const from = costTarget(l);
+      if (from) await this.projects.bookCost(eid, from, { labor: -l.cost, minutes: -Math.round((l.hours ?? 0) * 60) }, session);
       await l.deleteOne({ session: session ?? undefined });
       this.audit.record(actor, 'labour.log_deleted', 'labour_log', id, { cost: l.cost });
       return { ok: true };
     });
   }
 
-  async listLogs(eid: string, q: { workerId?: string; deliverableId?: string; projectId?: string; from?: string; to?: string; page?: number; limit?: number; unassigned?: boolean }) {
+  async listLogs(eid: string, q: { workerId?: string; deliverableId?: string; projectId?: string; productionOrderId?: string; from?: string; to?: string; page?: number; limit?: number; unassigned?: boolean }) {
     const filter: any = { enterpriseId: oid(eid) };
-    // logs still waiting for their deliverable (those with a project only included)
-    if (q.unassigned) filter.deliverableId = null;
+    // logs still waiting for their deliverable (those with a project only included); production order work is assigned
+    if (q.unassigned) Object.assign(filter, { deliverableId: null, productionOrderId: null });
+    if (q.productionOrderId) filter.productionOrderId = oid(q.productionOrderId);
     if (q.workerId) filter.workerId = oid(q.workerId);
     if (q.deliverableId) filter.deliverableId = oid(q.deliverableId);
     if (q.projectId) filter.projectId = oid(q.projectId);
@@ -174,10 +193,11 @@ export class LabourService {
     const dl = await this.names(rows.map((r) => r.deliverableId).filter(Boolean));
     // logs with a project but no deliverable yet
     const pn = new Map((await this.projectModel.find({ _id: { $in: rows.filter((r) => !r.deliverableId && r.projectId).map((r) => r.projectId) } }).select('name').lean()).map((p: any) => [String(p._id), p.name as string]));
+    const orders = new Map((await this.productionOrders.find({ _id: { $in: rows.map((r) => r.productionOrderId).filter(Boolean) } }).select('label').lean()).map((o) => [String(o._id), o.label]));
     return {
       items: rows.map((r: any) => {
         const n = r.deliverableId ? dl.get(String(r.deliverableId)) : undefined;
-        return { ...r, id: String(r._id), _id: undefined, deliverableId: r.deliverableId ? String(r.deliverableId) : null, deliverableName: n?.name, projectId: r.projectId ? String(r.projectId) : n?.projectId ?? null, projectName: n?.projectName ?? (r.projectId ? pn.get(String(r.projectId)) ?? null : null) };
+        return { ...r, id: String(r._id), _id: undefined, deliverableId: r.deliverableId ? String(r.deliverableId) : null, deliverableName: n?.name, productionOrderId: r.productionOrderId ? String(r.productionOrderId) : null, productionLabel: r.productionOrderId ? orders.get(String(r.productionOrderId)) ?? null : null, projectId: r.projectId ? String(r.projectId) : n?.projectId ?? null, projectName: n?.projectName ?? (r.projectId ? pn.get(String(r.projectId)) ?? null : null) };
       }),
       total, page, limit,
     };
@@ -195,12 +215,14 @@ export class LabourService {
     if (!w) throw new NotFoundException('Worker not found');
     const byDeliverable = await this.logs.aggregate([
       { $match: { enterpriseId: oid(eid), workerId: w._id } },
-      { $group: { _id: '$deliverableId', hours: { $sum: { $ifNull: ['$hours', 0] } }, units: { $sum: { $ifNull: ['$unitsCompleted', 0] } }, cost: { $sum: '$cost' }, logs: { $sum: 1 }, last: { $max: '$startTime' } } },
+      { $group: { _id: { $ifNull: ['$productionOrderId', '$deliverableId'] }, production: { $max: { $cond: [{ $ifNull: ['$productionOrderId', false] }, true, false] } }, hours: { $sum: { $ifNull: ['$hours', 0] } }, units: { $sum: { $ifNull: ['$unitsCompleted', 0] } }, cost: { $sum: '$cost' }, logs: { $sum: 1 }, last: { $max: '$startTime' } } },
       { $sort: { last: -1 } },
     ]);
-    const dl = await this.names(byDeliverable.map((b) => b._id));
+    const dl = await this.names(byDeliverable.filter((b) => !b.production).map((b) => b._id));
+    // production orders (products) are listed the same way, by their label
+    for (const o of await this.productionOrders.find({ _id: { $in: byDeliverable.filter((b) => b.production).map((b) => b._id) } }).select('label').lean()) dl.set(String(o._id), { name: o.label, projectId: null, projectName: null });
     const totals = byDeliverable.reduce((a, b) => ({ hours: a.hours + b.hours, units: a.units + b.units, cost: a.cost + b.cost }), { hours: 0, units: 0, cost: 0 });
-    return { worker: w, totals: { hours: r4(totals.hours), units: totals.units, cost: r2(totals.cost) }, deliverables: byDeliverable.map((b) => ({ deliverableId: b._id ? String(b._id) : null, name: dl.get(String(b._id))?.name, projectId: dl.get(String(b._id))?.projectId ?? null, projectName: dl.get(String(b._id))?.projectName ?? null, hours: r4(b.hours), units: b.units, cost: r2(b.cost), logs: b.logs, last: b.last })) };
+    return { worker: w, totals: { hours: r4(totals.hours), units: totals.units, cost: r2(totals.cost) }, deliverables: byDeliverable.map((b) => ({ deliverableId: b._id && !b.production ? String(b._id) : null, productionOrderId: b.production ? String(b._id) : null, name: dl.get(String(b._id))?.name, projectId: dl.get(String(b._id))?.projectId ?? null, projectName: dl.get(String(b._id))?.projectName ?? null, hours: r4(b.hours), units: b.units, cost: r2(b.cost), logs: b.logs, last: b.last })) };
   }
 
   /** labour cost / hours by production stage (deliverable status when logged) */

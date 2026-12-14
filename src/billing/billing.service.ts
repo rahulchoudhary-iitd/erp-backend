@@ -14,6 +14,7 @@ import { Deliverable, Project } from '../projects/projects.schemas';
 import { LINE_CODE, LINE_KEYS, LineKey, billManageableLines, billViewableLines, canBillManage, canBillView, defaultLine, lineLabel } from '../projects/lines';
 import { ExecCostEntry } from '../execution/execution.schemas';
 import { Invoice } from './billing.schemas';
+import { SalesOrder } from '../products/products.schemas';
 
 export interface Markups { wastagePercent: number; overheadPercent: number; profitPercent: number }
 
@@ -36,6 +37,9 @@ interface LineIn {
   unitPrice: number;
   taxPercent?: number | null;
   deliverableId?: string | null;
+  /** product sales: the sales order line and variant this line bills */
+  salesLineId?: string | null;
+  variantId?: string | null;
   fromCost?: boolean;
   projectCost?: boolean;
   costOverride?: number | null;
@@ -85,6 +89,7 @@ export class BillingService {
     @InjectModel(Deliverable.name) private readonly deliverables: Model<Deliverable>,
     @InjectModel(Enterprise.name) private readonly enterprises: Model<Enterprise>,
     @InjectModel(ExecCostEntry.name) private readonly execCost: Model<ExecCostEntry>,
+    @InjectModel(SalesOrder.name) private readonly salesOrders: Model<SalesOrder>,
     private readonly counters: CounterService,
     private readonly audit: AuditService,
     private readonly users: UsersService,
@@ -203,13 +208,26 @@ export class BillingService {
     if (!inv) throw new NotFoundException('Invoice not found');
     this.assertManage(actor, inv.kind ?? 'studio');
     if (inv.status !== 'draft') throw new BadRequestException('Only a draft invoice can be edited');
-    const lines = dto.lines ?? inv.lines.map((l) => ({ description: l.description, hsn: l.hsn, qty: l.qty, unitPrice: l.unitPrice, taxPercent: l.taxPercent, deliverableId: l.deliverableId ? String(l.deliverableId) : null, fromCost: l.fromCost }));
+    const lines = dto.lines ?? inv.lines.map((l) => ({ description: l.description, hsn: l.hsn, qty: l.qty, unitPrice: l.unitPrice, taxPercent: l.taxPercent, deliverableId: l.deliverableId ? String(l.deliverableId) : null, fromCost: l.fromCost, salesLineId: l.salesLineId ? String(l.salesLineId) : null, variantId: l.variantId ? String(l.variantId) : null }));
+    if (inv.salesOrderId) {
+      // a product sale's lines stay tied to the sales order lines they bill
+      const known = new Set(inv.lines.map((l) => String(l.salesLineId ?? '')));
+      if (lines.some((l: LineIn) => !l.salesLineId || !known.has(String(l.salesLineId)))) throw new BadRequestException('A sales order invoice can only bill the order\'s lines - change quantities and prices, or raise another invoice from the order');
+      // never bill more than went out, counting the order's other invoices
+      const so = await this.salesOrders.findOne({ _id: inv.salesOrderId, enterpriseId: oid(eid) }).lean();
+      const others = await this.invoices.aggregate([{ $match: { enterpriseId: oid(eid), salesOrderId: inv.salesOrderId, status: { $ne: 'cancelled' }, _id: { $ne: inv._id } } }, { $unwind: '$lines' }, { $group: { _id: '$lines.salesLineId', q: { $sum: '$lines.qty' } } }]);
+      for (const l of lines as LineIn[]) {
+        const sl = so?.lines.find((x) => String(x._id) === String(l.salesLineId));
+        const free = (sl?.dispatchedQty ?? 0) - (others.find((o) => String(o._id) === String(l.salesLineId))?.q ?? 0);
+        if (l.qty > free + 1e-9) throw new BadRequestException(`Only ${Math.max(0, r2(free))} of ${sl?.description ?? 'that product'} has been dispatched and not invoiced`);
+      }
+    }
     await this.validateLines(eid, inv.projectId, lines, inv.kind ?? 'studio');
     const treatment = dto.taxTreatment ?? inv.taxTreatment;
     const rate = dto.taxRatePercent ?? inv.taxRatePercent;
     const markups: Markups = { wastagePercent: dto.wastagePercent ?? inv.wastagePercent ?? 0, overheadPercent: dto.overheadPercent ?? inv.overheadPercent ?? 0, profitPercent: dto.profitPercent ?? inv.profitPercent ?? 0 };
     const t = computeTotals(await this.applyCosts(eid, lines, markups, inv.projectId), treatment, rate);
-    Object.assign(inv, { ...markups, taxTreatment: treatment, taxRatePercent: rate, customerName: dto.customerName ?? inv.customerName, customerContact: dto.customerContact ?? inv.customerContact, customerGstin: dto.customerGstin ?? inv.customerGstin, customerAddress: dto.customerAddress ?? inv.customerAddress, notes: dto.notes ?? inv.notes, dueDate: dto.dueDate ?? inv.dueDate, ...t, lines: t.lines.map((l) => ({ ...l, deliverableId: l.deliverableId ? oid(l.deliverableId) : null })) });
+    Object.assign(inv, { ...markups, taxTreatment: treatment, taxRatePercent: rate, customerName: dto.customerName ?? inv.customerName, customerContact: dto.customerContact ?? inv.customerContact, customerGstin: dto.customerGstin ?? inv.customerGstin, customerAddress: dto.customerAddress ?? inv.customerAddress, notes: dto.notes ?? inv.notes, dueDate: dto.dueDate ?? inv.dueDate, ...t, lines: t.lines.map((l) => ({ ...l, deliverableId: l.deliverableId ? oid(l.deliverableId) : null, salesLineId: l.salesLineId ? oid(l.salesLineId) : null, variantId: l.variantId ? oid(l.variantId) : null })) });
     inv.history.push(historyEntry(actor, 'edited', `Edited the draft (total now ${inv.totalAmount})`, undefined, { total: inv.totalAmount }));
     await inv.save();
     this.audit.record(actor, 'invoice.updated', 'invoice', inv._id, { total: inv.totalAmount });
