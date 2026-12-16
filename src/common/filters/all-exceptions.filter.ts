@@ -10,12 +10,14 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string | string[] = 'Internal server error';
     let code = 'INTERNAL';
+    let details: { errors?: unknown[]; imported?: number } = {};
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
       const r: any = exception.getResponse();
       message = typeof r === 'string' ? r : r.message || exception.message;
       code = (typeof r === 'object' && r.code) || HttpStatus[status] || 'ERROR';
+      if (typeof r === 'object' && Array.isArray(r.errors)) details = { errors: r.errors, ...(r.imported === 0 ? { imported: 0 } : {}) };
     } else if (exception?.code === 11000) {
       status = HttpStatus.CONFLICT;
       const fields = Object.keys(exception.keyPattern || {}).filter((k) => k !== 'enterpriseId');
@@ -33,6 +35,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
       this.log.error(`${req.method} ${req.url} -> ${exception?.stack || exception}`);
     }
 
-    res.status(status).json({ statusCode: status, code, message, path: req.url, timestamp: new Date().toISOString() });
+    res.status(status).json({ statusCode: status, code, message, ...details, path: req.url, timestamp: new Date().toISOString() });
   }
 }

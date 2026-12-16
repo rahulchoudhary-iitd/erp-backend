@@ -60,19 +60,19 @@ describe('time, labour, billing, content, reports, dashboard (e2e)', () => {
     // labour: hourly + piece-rate roll into the deliverable
     const w = (await a.post('/labour/workers', { name: 'Ramesh', salaryType: 'hourly', rate: 200 }).expect(201)).body;
     const wid = w._id ?? w.id;
-    const start = new Date(Date.now() - 4 * 3600_000).toISOString();
-    const end = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const start = '2026-12-10T09:00:00+05:30';
+    const end = '2026-12-10T11:00:00+05:30';
     const log1 = (await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, endTime: end }).expect(201)).body;
     expect(log1.cost).toBe(400);
     await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, endTime: end, unitsCompleted: 5 }).expect(400); // piece rate must go with units
-    await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: start, unitsCompleted: 5, pieceRate: 90 }).expect(201);
+    await a.post('/labour/logs', { workerId: wid, deliverableId: dl2Id, startTime: end, unitsCompleted: 5, pieceRate: 90 }).expect(201);
     const wl = (await a.get(`/labour/logs?workerId=${wid}`).expect(200)).body.items;
     expect(wl[0]).toMatchObject({ deliverableName: 'Wardrobe finishing', projectName: 'Show flat' });
     const wp = (await a.get(`/labour/workers/${wid}`).expect(200)).body;
     expect(wp.deliverables[0]).toMatchObject({ name: 'Wardrobe finishing', projectName: 'Show flat' });
     let d2 = (await a.get(`/deliverables/${dl2Id}`).expect(200)).body;
     expect(d2.laborCost).toBe(850);
-    await a.put(`/labour/logs/${log1._id ?? log1.id}`, { endTime: new Date(Date.now() - 3 * 3600_000).toISOString() }).expect(200);
+    await a.put(`/labour/logs/${log1._id ?? log1.id}`, { endTime: '2026-12-10T10:00:00+05:30' }).expect(200);
     d2 = (await a.get(`/deliverables/${dl2Id}`).expect(200)).body;
     expect(d2.laborCost).toBe(650);
     const prof = (await a.get(`/labour/workers/${wid}`).expect(200)).body;

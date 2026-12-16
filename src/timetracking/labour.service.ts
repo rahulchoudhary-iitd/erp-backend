@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
 import { AuthUser } from '../common/decorators';
 import { eq, oid } from '../common/db/objectid';
 import { CounterService } from '../common/counter.service';
@@ -15,6 +15,8 @@ import { Enterprise } from '../platform/enterprise.schema';
 import { LabourLog, Worker } from './time.schemas';
 import { ProductionOrder } from '../products/products.schemas';
 import { openProductionOrder } from '../products/production-target';
+import ExcelJS from 'exceljs';
+import { LogError, LogInput, LOG_HEADERS, excelFile, overlaps, readLogWorkbook, rejectLogs, timeErrors, workbookSheet } from './labour-excel';
 
 /** Where a log's cost goes: its deliverable, or its production order. */
 const costTarget = (l: { deliverableId?: Types.ObjectId | null; productionOrderId?: Types.ObjectId | null }) => (l.productionOrderId ? { productionOrderId: l.productionOrderId } : l.deliverableId ? { deliverableId: l.deliverableId } : null);
@@ -99,27 +101,147 @@ export class LabourService {
     return { deliverableId: (t.deliverableId as Types.ObjectId | null) ?? null, projectId: (t.projectId as Types.ObjectId | null) ?? null, productionOrderId: null as Types.ObjectId | null, stage: d?.status as string | undefined };
   }
 
-  async log(eid: string, actor: AuthUser, dto: { workerId: string; projectId?: string | null; deliverableId?: string | null; productionOrderId?: string | null; startTime: string; endTime?: string; unitsCompleted?: number; pieceRate?: number; note?: string }) {
-    const [worker, t, std] = await Promise.all([this.workers.findOne({ _id: oid(dto.workerId), enterpriseId: oid(eid) }), this.target(eid, dto.deliverableId, dto.projectId, dto.productionOrderId), this.settings(eid)]);
-    if (!worker) throw new BadRequestException('Unknown worker');
-    if (worker.status !== 'active') throw new BadRequestException(`${worker.name} is disabled - enable the worker to log work`);
-    if ((dto.unitsCompleted != null) !== (dto.pieceRate != null)) throw new BadRequestException('Units completed and piece rate go together');
-    const start = new Date(dto.startTime);
-    const end = dto.endTime ? new Date(dto.endTime) : null;
-    if (isNaN(start.getTime()) || (end && isNaN(end.getTime()))) throw new BadRequestException('Invalid date/time');
-    if (end && end <= start) throw new BadRequestException('End time must be after start time');
-    if (end && end.getTime() - start.getTime() > 24 * 3600_000) throw new BadRequestException('A single log cannot exceed 24 hours');
-    const hours = end ? r4((end.getTime() - start.getTime()) / 3600_000) : null;
-    const cost = this.costOf(worker, hours, dto.unitsCompleted, dto.pieceRate, std);
-    return this.tx.run(async (session) => {
-      const [l] = await this.logs.create(
-        [{ enterpriseId: oid(eid), workerId: worker._id, workerName: worker.name, deliverableId: t.deliverableId, projectId: t.projectId, productionOrderId: t.productionOrderId, date: toZoned(start, std.tz).date, startTime: start, endTime: end, hours, unitsCompleted: dto.unitsCompleted ?? null, pieceRate: dto.pieceRate ?? null, rateSnapshot: worker.rate, salaryTypeSnapshot: worker.salaryType, cost, stage: t.stage, note: dto.note, loggedBy: oid(actor.sub) }],
-        { session },
-      );
-      const to = costTarget(t);
-      if (cost && to) await this.projects.bookCost(eid, to, { labor: cost, minutes: hours ? Math.round(hours * 60) : 0 }, session);
-      return l;
+  private async lockWorkers(eid: string, ids: string[], session: ClientSession) {
+    // A stable order avoids deadlocks between batches. Every creator/editor takes the same worker lock.
+    for (const id of [...new Set(ids)].sort()) await this.workers.updateOne({ enterpriseId: oid(eid), _id: oid(id) }, { $inc: { logRevision: 1 } }, { session });
+  }
+
+  private async overlapErrors(eid: string, entries: Array<{ workerId: Types.ObjectId; startTime: Date; endTime?: Date | null; row?: number; workerCode?: string }>, session: ClientSession, exclude?: string) {
+    const errors: LogError[] = [];
+    if (!entries.length) return errors;
+    const first = new Date(Math.min(...entries.map((e) => +e.startTime)));
+    const last = new Date(Math.max(...entries.map((e) => +(e.endTime ?? e.startTime))));
+    const existing = await this.logs.find({ enterpriseId: oid(eid), workerId: { $in: entries.map((e) => e.workerId) }, ...(exclude ? { _id: { $ne: oid(exclude) } } : {}), startTime: { $lte: last }, $or: [{ endTime: { $gt: first } }, { endTime: null, startTime: { $gte: first } }] }).session(session).lean();
+    entries.forEach((entry, i) => {
+      for (const log of existing) if (eq(log.workerId, entry.workerId) && overlaps(entry, log)) errors.push({ row: entry.row, workerCode: entry.workerCode, field: 'time', code: 'OVERLAPPING_LOG', conflictingLogId: String(log._id), message: 'This worker already has a log overlapping this time. Choose a non-overlapping time.' });
+      for (let j = 0; j < i; j++) if (eq(entries[j].workerId, entry.workerId) && overlaps(entry, entries[j])) {
+        errors.push({ row: entry.row, workerCode: entry.workerCode, field: 'time', code: 'OVERLAPPING_FILE_ROWS', conflictingRow: entries[j].row, message: `This worker has overlapping times in rows ${entries[j].row} and ${entry.row}.` });
+      }
     });
+    return errors;
+  }
+
+  async log(eid: string, actor: AuthUser, dto: LogInput) {
+    const result = await this.saveLogs(eid, actor, [dto]);
+    return result.logs![0];
+  }
+
+  private async saveLogs(eid: string, actor: AuthUser, inputs: LogInput[], initialErrors: LogError[] = [], preview = false) {
+    const std = await this.settings(eid);
+    return this.tx.required(async (session) => {
+      const errors = [...initialErrors];
+      const workers = await this.workers.find({ enterpriseId: oid(eid), $or: [{ _id: { $in: inputs.filter((i) => i.workerId).map((i) => oid(i.workerId!)) } }, { code: { $in: inputs.map((i) => i.workerCode).filter(Boolean) } }] }).session(session);
+      await this.lockWorkers(eid, workers.map((w) => String(w._id)), session);
+      const prepared: any[] = [];
+      for (const input of inputs) {
+        const worker = workers.find((w) => input.workerId ? eq(w._id, input.workerId) : w.code === input.workerCode);
+        const meta = { row: input.row, workerCode: worker?.code ?? input.workerCode };
+        const error = (field: string, code: string, message: string) => errors.push({ ...meta, field, code, message });
+        if (!worker) error('workerCode', 'UNKNOWN_WORKER', 'Worker code does not exist in this company. Use a code from the Workers sheet.');
+        else {
+          if (worker.status !== 'active') error('workerCode', 'INACTIVE_WORKER', `${worker.name} is disabled. Enable the worker before logging work.`);
+          if (input.workerName && input.workerName.trim().toLowerCase() !== worker.name.trim().toLowerCase()) error('workerName', 'WORKER_NAME_MISMATCH', `Worker code ${worker.code} belongs to ${worker.name}.`);
+        }
+        const piece = input.unitsCompleted != null && input.pieceRate != null;
+        if ((input.unitsCompleted != null) !== (input.pieceRate != null)) error('pieceRate', 'PIECE_RATE_REQUIRED', 'Units completed and piece rate must be provided together.');
+        const start = new Date(input.startTime), end = input.endTime ? new Date(input.endTime) : null;
+        const invalidTime = timeErrors(start, end, std.tz, piece);
+        errors.push(...invalidTime.map((e) => ({ ...e, ...meta })));
+        let target: Awaited<ReturnType<LabourService['target']>> | undefined;
+        try { target = await this.target(eid, input.deliverableId, input.projectId, input.productionOrderId); }
+        catch (e) {
+          if (!(e instanceof BadRequestException || e instanceof NotFoundException)) throw e;
+          error('assignment', 'INVALID_ASSIGNMENT', e.message);
+        }
+        if (!worker || invalidTime.length || !target) continue;
+        const hours = end ? r4((+end - +start) / 3600_000) : null;
+        const cost = this.costOf(worker, hours, input.unitsCompleted, input.pieceRate, std);
+        prepared.push({ ...meta, enterpriseId: oid(eid), workerId: worker._id, workerName: worker.name, ...target, date: toZoned(start, std.tz).date, startTime: start, endTime: end, hours, unitsCompleted: input.unitsCompleted ?? null, pieceRate: input.pieceRate ?? null, rateSnapshot: worker.rate, salaryTypeSnapshot: worker.salaryType, cost, note: input.note, loggedBy: oid(actor.sub) });
+      }
+      errors.push(...await this.overlapErrors(eid, prepared, session));
+      if (errors.length) rejectLogs(errors);
+      if (preview) return { imported: 0, valid: true, rows: prepared.map((p) => ({ row: p.row, workerCode: p.workerCode, workerName: p.workerName, date: p.date, hours: p.hours, unitsCompleted: p.unitsCompleted, cost: p.cost, projectId: p.projectId, deliverableId: p.deliverableId, productionOrderId: p.productionOrderId })) };
+      const logs = [];
+      for (const entry of prepared) {
+        const { row, workerCode, ...data } = entry;
+        const [log] = await this.logs.create([data], { session });
+        const to = costTarget(entry);
+        if (to) await this.projects.bookCost(eid, to, { labor: entry.cost, minutes: entry.hours ? Math.round(entry.hours * 60) : 0 }, session);
+        logs.push(log);
+      }
+      return { imported: logs.length, logs };
+    });
+  }
+
+  async importExcel(eid: string, actor: AuthUser, buffer: Buffer, preview: boolean, assignment: { projectId?: string; deliverableId?: string; confirmUnassigned?: boolean } = {}) {
+    const { tz } = await this.settings(eid);
+    const { rows, errors } = await readLogWorkbook(buffer, tz);
+    // One selection applies to the whole file; never take assignments from workbook cells.
+    try { await this.target(eid, assignment.deliverableId, assignment.projectId); }
+    catch (e) {
+      if (!(e instanceof BadRequestException || e instanceof NotFoundException)) throw e;
+      rejectLogs([...errors, { field: 'assignment', code: 'INVALID_ASSIGNMENT', message: e.message }]);
+    }
+    if (!preview && !assignment.deliverableId && !assignment.confirmUnassigned) {
+      errors.push({ field: 'assignment', code: 'UNASSIGNED_CONFIRMATION_REQUIRED', message: 'Confirm importing without a deliverable. Work logs can be assigned later; their costs will not be booked to a deliverable yet.' });
+    }
+    const inputs = rows.map((row) => ({ ...row, projectId: assignment.projectId || undefined, deliverableId: assignment.deliverableId || undefined }));
+    const result = await this.saveLogs(eid, actor, inputs, errors, preview);
+    return preview ? result : { imported: result.imported };
+  }
+
+  async excelTemplate(eid: string) {
+    const [workers, std] = await Promise.all([
+      this.workers.find({ enterpriseId: oid(eid), status: 'active' }).sort({ code: 1 }).lean(),
+      this.settings(eid),
+    ]);
+    const wb = new ExcelJS.Workbook();
+    const work = workbookSheet(wb, 'Work Logs', LOG_HEADERS, []);
+    for (const i of [1, 2, 3, 4]) work.getColumn(i).numFmt = '@';
+    workbookSheet(wb, 'Examples', LOG_HEADERS, [
+      ['W-0001', '2026-12-16', '09:00', '13:00'],
+      ['W-0001', '2026-12-16', '14:00', '16:00'],
+    ]);
+    workbookSheet(wb, 'Workers', ['Worker Code', 'Worker Name', 'Designation'], workers.map((w) => [w.code, w.name, w.designation ?? '']));
+    const instructions = workbookSheet(wb, 'Instructions', ['Instructions'], [
+      ['Only Work Logs is imported. Examples are illustrative; use your actual worker codes from Workers.'],
+      ['Fill only Worker Code, Work Date, Start Time and End Time. All four fields are required.'],
+      [`All dates/times use the company timezone: ${std.tz}. Use YYYY-MM-DD and 24-hour HH:mm.`],
+      ['Work Date applies to both times. End time must be later than start time; overnight sessions are not allowed.'],
+      ['Times cannot overlap for the same worker, either in this file or existing logs. Adjacent sessions are allowed.'],
+      ['Choose project and deliverable on the upload screen to apply them to every row. No assignment references belong in this file.'],
+      ['You may leave project and deliverable blank. Confirm the warning before importing; assign the saved work logs later.'],
+      ['Amounts are calculated from the worker rate and worked hours.'],
+      ['Enter plain values, not formulas. Maximum 500 rows and 2 MB per upload.'],
+      ['Preview first. If any row has an error, the entire file is rejected and no logs or costs are saved.'],
+    ]);
+    instructions.getColumn(1).width = 120;
+    return excelFile(wb, 'worker-log-template.xlsx');
+  }
+
+  async monthlySummary(eid: string, month: string) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '') || Number(month.slice(0, 4)) < 1900) throw new BadRequestException('month must use YYYY-MM format, for example 2026-12');
+    const rows = await this.logs.aggregate([
+      { $match: { enterpriseId: oid(eid), date: { $gte: `${month}-01`, $lte: `${month}-31` } } },
+      { $group: { _id: '$workerId', workerName: { $last: '$workerName' }, hours: { $sum: { $ifNull: ['$hours', 0] } }, amount: { $sum: '$cost' }, logs: { $sum: 1 }, units: { $sum: { $ifNull: ['$unitsCompleted', 0] } } } },
+    ]);
+    const workers = await this.workers.find({ enterpriseId: oid(eid), _id: { $in: rows.map((r) => r._id) } }).lean();
+    const items = rows.map((r) => {
+      const w = workers.find((w) => eq(w._id, r._id));
+      return { workerId: String(r._id), workerCode: w?.code ?? '', workerName: w?.name ?? r.workerName ?? 'Deleted worker', hours: r4(r.hours), amount: r2(r.amount), logs: r.logs, units: r.units };
+    }).sort((a, b) => a.workerCode.localeCompare(b.workerCode) || a.workerName.localeCompare(b.workerName));
+    return { month, items, totals: { workers: items.length, hours: r4(items.reduce((n, r) => n + r.hours, 0)), amount: r2(items.reduce((n, r) => n + r.amount, 0)) } };
+  }
+
+  async monthlyExcel(eid: string, month: string) {
+    const summary = await this.monthlySummary(eid, month);
+    const wb = new ExcelJS.Workbook();
+    const ws = workbookSheet(wb, 'Monthly worker pay', ['Worker Code', 'Worker Name', 'Logs', 'Worked Hours', 'Units Completed', 'Amount to be Paid'], summary.items.map((r) => [r.workerCode, r.workerName, r.logs, r.hours, r.units, r.amount]));
+    ws.addRow(['', 'Total', summary.items.reduce((n, r) => n + r.logs, 0), summary.totals.hours, summary.items.reduce((n, r) => n + r.units, 0), summary.totals.amount]).font = { bold: true };
+    ws.getColumn(4).numFmt = '0.0000';
+    ws.getColumn(6).numFmt = '0.00';
+    workbookSheet(wb, 'Notes', ['Notes'], [[`Month: ${month}`], ['Includes every worker with at least one log in this month, including inactive workers.'], ['Amount is the sum of saved log costs, including piece-rate work; later rate changes do not recalculate past logs.'], ['Hourly, daily and monthly rates use the existing logged-hours calculation. Advances, deductions and previous payments are not subtracted.']]);
+    return excelFile(wb, `worker-pay-${month}.xlsx`);
   }
 
   /** Changes a log's times, units or note, and gives it (or changes, or clears) its project and deliverable; the cost follows. */
@@ -127,19 +249,20 @@ export class LabourService {
     const std = await this.settings(eid);
     const retarget = dto.deliverableId !== undefined || dto.projectId !== undefined || dto.productionOrderId !== undefined;
     const t = retarget ? await this.target(eid, dto.deliverableId, dto.projectId, dto.productionOrderId) : null;
-    return this.tx.run(async (session) => {
+    return this.tx.required(async (session) => {
       const l = await this.logs.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!l) throw new NotFoundException('Log not found');
+      await this.lockWorkers(eid, [String(l.workerId)], session);
       // cost already in a completed production order's stock value stays where it is
       if (l.productionOrderId) await openProductionOrder(this.productionOrders, eid, String(l.productionOrderId));
       const start = dto.startTime ? new Date(dto.startTime) : l.startTime;
       const end = dto.endTime ? new Date(dto.endTime) : l.endTime ?? null;
-      if (isNaN(start.getTime()) || (end && isNaN(end.getTime()))) throw new BadRequestException('Invalid date/time');
-      if (end && end <= start) throw new BadRequestException('End time must be after start time');
-      if (end && end.getTime() - start.getTime() > 24 * 3600_000) throw new BadRequestException('A single log cannot exceed 24 hours');
       const units = dto.unitsCompleted ?? l.unitsCompleted ?? null;
       const piece = dto.pieceRate ?? l.pieceRate ?? null;
       if ((units != null) !== (piece != null)) throw new BadRequestException('Units completed and piece rate go together');
+      const errors = timeErrors(start, end, std.tz, units != null && piece != null);
+      if (!errors.length) errors.push(...await this.overlapErrors(eid, [{ workerId: l.workerId, startTime: start, endTime: end }], session, id));
+      if (errors.length) rejectLogs(errors);
       const hours = end ? r4((end.getTime() - start.getTime()) / 3600_000) : null;
       const cost = this.costOf({ salaryType: l.salaryTypeSnapshot, rate: l.rateSnapshot }, hours, units, piece, std);
       const was = { target: costTarget(l), deliverableId: l.deliverableId ?? null, cost: l.cost, minutes: Math.round((l.hours ?? 0) * 60) };
@@ -166,9 +289,10 @@ export class LabourService {
   }
 
   async removeLog(eid: string, actor: AuthUser, id: string) {
-    return this.tx.run(async (session) => {
+    return this.tx.required(async (session) => {
       const l = await this.logs.findOne({ _id: oid(id), enterpriseId: oid(eid) }).session(session ?? null);
       if (!l) throw new NotFoundException();
+      await this.lockWorkers(eid, [String(l.workerId)], session);
       if (l.productionOrderId) await openProductionOrder(this.productionOrders, eid, String(l.productionOrderId));
       const from = costTarget(l);
       if (from) await this.projects.bookCost(eid, from, { labor: -l.cost, minutes: -Math.round((l.hours ?? 0) * 60) }, session);

@@ -73,7 +73,7 @@ describe('factory products: catalog, production for stock, approvals, sales (e2e
     await a.post(`/inventory/returns/${id(ret)}/receive`).expect(201);
     // labour: 10 hours at 100 an hour
     const w = (await a.post('/labour/workers', { name: 'Kamal', salaryType: 'hourly', rate: 100 }).expect(201)).body;
-    await ravi.api.post('/labour/logs', { workerId: id(w), productionOrderId: order.id, startTime: '2026-12-01T09:00:00Z', endTime: '2026-12-01T19:00:00Z' }).expect(201);
+    await ravi.api.post('/labour/logs', { workerId: id(w), productionOrderId: order.id, startTime: '2026-12-01T03:00:00Z', endTime: '2026-12-01T13:00:00Z' }).expect(201);
     o = (await a.get(`/production/orders/${order.id}`).expect(200)).body;
     expect(o).toMatchObject({ materialCost: 9500, laborCost: 1000, totalCost: 10500 });
     expect(o.labour).toHaveLength(1);

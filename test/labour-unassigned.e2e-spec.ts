@@ -20,14 +20,14 @@ describe('labour: work logged first, project and deliverable given later (e2e)',
     const labour = async (d: string) => (await a.get(`/deliverables/${d}`).expect(200)).body.laborCost ?? 0;
 
     const wid = id((await a.post('/labour/workers', { name: 'Ramesh', salaryType: 'hourly', rate: 200 }).expect(201)).body);
-    const start = new Date(Date.now() - 4 * 3600_000).toISOString();
-    const end = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const start = '2026-12-10T09:00:00+05:30';
+    const end = '2026-12-10T11:00:00+05:30';
 
     // nothing chosen: the cost is worked out but booked nowhere
     const log = (await a.post('/labour/logs', { workerId: wid, startTime: start, endTime: end }).expect(201)).body;
     expect(log).toMatchObject({ cost: 400, deliverableId: null, projectId: null });
     // a project alone is kept; a deliverable must be a factory one, of that project
-    const projOnly = (await a.post('/labour/logs', { workerId: wid, projectId: P, startTime: start, endTime: end }).expect(201)).body;
+    const projOnly = (await a.post('/labour/logs', { workerId: wid, projectId: P, startTime: '2026-12-10T12:00:00+05:30', endTime: '2026-12-10T14:00:00+05:30' }).expect(201)).body;
     await a.post('/labour/logs', { workerId: wid, deliverableId: studio, startTime: start, endTime: end }).expect(400);
     await a.post('/labour/logs', { workerId: wid, projectId: Q, deliverableId: d1, startTime: start, endTime: end }).expect(400);
 
@@ -39,7 +39,7 @@ describe('labour: work logged first, project and deliverable given later (e2e)',
     await a.put(`/labour/logs/${id(log)}`, { projectId: P, deliverableId: d1 }).expect(200);
     expect(await labour(d1)).toBe(400);
     // a time change on the same deliverable books only the difference
-    await a.put(`/labour/logs/${id(log)}`, { endTime: new Date(Date.now() - 3 * 3600_000).toISOString() }).expect(200);
+    await a.put(`/labour/logs/${id(log)}`, { endTime: '2026-12-10T10:00:00+05:30' }).expect(200);
     expect(await labour(d1)).toBe(200);
     // moved to another deliverable: the cost moves with it
     await a.put(`/labour/logs/${id(log)}`, { deliverableId: d2 }).expect(200);
@@ -56,7 +56,7 @@ describe('labour: work logged first, project and deliverable given later (e2e)',
     await a.put(`/labour/logs/${id(projOnly)}`, { note: 'checked' }).expect(200);
     expect((await a.get('/labour/workers?status=inactive').expect(200)).body.map((w: any) => w.name)).toEqual(['Ramesh']);
     await a.patch(`/labour/workers/${wid}`, { status: 'active' }).expect(200);
-    await a.post('/labour/logs', { workerId: wid, startTime: start, endTime: end }).expect(201);
+    await a.post('/labour/logs', { workerId: wid, startTime: '2026-12-11T09:00:00+05:30', endTime: '2026-12-11T11:00:00+05:30' }).expect(201);
 
     // deleting an unassigned log books nothing
     await a.del(`/labour/logs/${id(projOnly)}`).expect(200);

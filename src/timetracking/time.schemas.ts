@@ -40,6 +40,8 @@ TimeEntrySchema.index({ enterpriseId: 1, taskId: 1 });
 
 @Schema({ collection: 'workers', ...baseOptions })
 export class Worker {
+  /** Serializes log writes for this worker so concurrent overlap checks cannot both succeed. */
+  @Prop({ default: 0 }) logRevision: number;
   @Prop({ type: Types.ObjectId, required: true, index: true }) enterpriseId: Types.ObjectId;
   @Prop({ required: true }) code: string;
   @Prop({ required: true, trim: true }) name: string;

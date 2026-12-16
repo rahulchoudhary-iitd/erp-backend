@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { ClientSession, Connection } from 'mongoose';
 
@@ -13,6 +13,23 @@ export class TxService {
   private supported: boolean | null = null;
 
   constructor(@InjectConnection() private readonly conn: Connection) {}
+
+  /** For operations that must never partially commit, including labour imports. No standalone fallback. */
+  async required<T>(fn: (session: ClientSession) => Promise<T>): Promise<T> {
+    const session = await this.conn.startSession();
+    try {
+      let result!: T;
+      await session.withTransaction(async () => { result = await fn(session); });
+      return result;
+    } catch (e: any) {
+      if (/replica set|Transaction numbers/i.test(String(e?.message))) {
+        throw new ServiceUnavailableException('Work logs require database transactions. No logs were saved.');
+      }
+      throw e;
+    } finally {
+      await session.endSession();
+    }
+  }
 
   async run<T>(fn: (session: ClientSession | undefined) => Promise<T>): Promise<T> {
     if (this.supported === false) return fn(undefined);

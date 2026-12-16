@@ -91,3 +91,20 @@ npm run deploy:lambda                                         # later deploys ke
 Then build the frontend with `VITE_API_URL=<API URL>`. Limits on Lambda: uploads of about 4.5 MB per request (the Function URL payload cap),
 requests time out after 30 s, and the Function URL is HTTPS only, so eSSL devices that push plain HTTP need an ALB in front.
 MongoDB Atlas must allow connections from Lambda (no fixed egress IP without a VPC + NAT, so usually `0.0.0.0/0` with a strong password).
+
+## Worker logs: Excel import and monthly pay
+
+Factory → Workers offers **Upload Excel** (including a downloadable template and examples) and **Export monthly pay**.
+Worker codes such as `W-0001` identify workers within their company; names are looked up automatically.
+
+- `GET /api/v1/labour/logs/template` downloads `worker-log-template.xlsx` with Work Logs, Examples, Workers and Instructions sheets. Only Work Logs is imported.
+- `POST /api/v1/labour/logs/import?preview=true` validates a multipart `file` and returns preview rows without creating logs. Send the same file with `preview=false` to validate again and import. Optional `projectId` and `deliverableId` query parameters apply to the entire file. When no deliverable is selected, committing requires `confirmUnassigned=true` after the warning popup. Maximum 500 entries and 2 MB; `.xlsx` only. Both endpoints require `labour.log`.
+- `GET /api/v1/labour/logs/monthly-export?month=2026-12` downloads an Excel workbook; `format=json` returns the same per-worker totals for integrations. Requires `labour.view`.
+
+The upload sheet has exactly four columns: **Worker Code, Work Date, Start Time, End Time**. Work Date applies to both times; all four fields are required. Assignments are selected on screen, and may be left blank to assign later. The previous template is rejected with a prompt to download the new one.
+
+Start and end must be on the same calendar date in the company's timezone, with end after start. A worker's sessions cannot overlap across any assignment, including rows within an upload. Adjacent sessions are allowed. Time-based entries require an end; manually entered piece-only entries may omit it when both units and piece rate are supplied. A piece-only timestamp cannot duplicate another timestamp or fall inside a work session.
+
+Validation errors return HTTP 400 with `code: LABOUR_VALIDATION`, `imported: 0`, and an `errors` array containing `row`, `workerCode`, `field`, `code`, `message`, and (when applicable) `conflictingRow` or `conflictingLogId`. **Any invalid row rejects the entire workbook.** Log creation and cost updates commit together in a MongoDB transaction; a replica set is required. Worker-level writes serialize concurrent create/edit/import operations before checking overlap. Existing historical logs are not rewritten.
+
+Monthly exports include every worker with at least one log in the selected month, including inactive workers and unassigned/piece-only logs. Worked hours and amount to be paid sum the saved log hours/costs, preserving historical rates. Daily/monthly workers use the existing prorated logged-hours calculation. Advances, deductions, and prior payments are not subtracted.
